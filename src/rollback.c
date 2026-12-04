@@ -151,7 +151,13 @@ int safety_rollback_backup(disk_t *disk_car, const char *action_desc, char *out_
   char filename[256];
   snprintf(filename, sizeof(filename), "testdisk_undo_%s_%s.bin", clean_dev, time_str);
 
+#ifdef O_NOFOLLOW
+  int sfd = open(filename, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+  FILE *fp = (sfd >= 0) ? fdopen(sfd, "wb") : NULL;
+  if(fp == NULL && sfd >= 0) close(sfd);
+#else
   FILE *fp = fopen(filename, "wb");
+#endif
   if(fp == NULL)
   {
     log_error("[SAFETY ROLLBACK] Failed to create journal file '%s': %s\n", filename, strerror(errno));
@@ -288,6 +294,16 @@ int testdisk_rollback_restore(const char *undo_filename, const char *override_de
     return -5;
   }
 
+  if(hdr.sector_size < 512U || hdr.sector_size > 65536U ||
+     (hdr.sector_size & (hdr.sector_size - 1U)) != 0U ||
+     hdr.disk_size < hdr.sector_size)
+  {
+    fprintf(stderr, "Error: Invalid disk geometry in rollback journal (sector_size=%u, disk_size=%llu).\n",
+            hdr.sector_size, (unsigned long long)hdr.disk_size);
+    fclose(fp);
+    return -6;
+  }
+
   if(hdr.num_chunks == 0 || hdr.num_chunks > TD_ROLLBACK_MAX_CHUNKS)
   {
     fprintf(stderr, "Error: Invalid number of chunks in rollback journal: %u\n", hdr.num_chunks);
@@ -310,14 +326,19 @@ int testdisk_rollback_restore(const char *undo_filename, const char *override_de
     {
       fprintf(stderr, "Error: Failed to read chunk header #%u.\n", i);
       fclose(fp);
+      for(uint32_t k = 0; k < i; k++) free(chunks[k].data);
       return -7;
     }
 
+    uint64_t off = chunks[i].chunk_hdr.offset_bytes;
     uint32_t sz = chunks[i].chunk_hdr.size_bytes;
-    if(sz == 0 || sz > (1024 * 1024 * 64)) /* Sanity limit: 64MB */
+    if(sz == 0 || sz > (1024U * 1024U * 64U) ||
+       off > hdr.disk_size || (uint64_t)sz > hdr.disk_size - off)
     {
-      fprintf(stderr, "Error: Invalid chunk size %u in chunk #%u.\n", sz, i);
+      fprintf(stderr, "Error: Invalid chunk bounds (offset=%llu, size=%u) in chunk #%u.\n",
+              (unsigned long long)off, sz, i);
       fclose(fp);
+      for(uint32_t k = 0; k < i; k++) free(chunks[k].data);
       return -8;
     }
 
@@ -326,6 +347,7 @@ int testdisk_rollback_restore(const char *undo_filename, const char *override_de
     {
       fprintf(stderr, "Error: Out of memory reading chunk #%u.\n", i);
       fclose(fp);
+      for(uint32_t k = 0; k < i; k++) free(chunks[k].data);
       return -9;
     }
 

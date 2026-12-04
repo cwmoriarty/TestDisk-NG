@@ -28,6 +28,7 @@ struct legacyfs_dir_state
 {
   disk_t *disk_car;
   const partition_t *partition;
+  uint64_t slice_size;
   legacyfs_t *fs;
   uint64_t *ino_slots;
   uint32_t *parent_slots;
@@ -42,12 +43,16 @@ static int legacyfs_td_read_cb(void *io_ctx, uint64_t offset, size_t length, voi
   unsigned int sector_sz;
 
   if (ls == NULL || ls->disk_car == NULL || ls->partition == NULL || buffer == NULL)
-    return EINVAL;
+    return -EINVAL;
   if (length == 0)
     return 0;
-  if (ls->partition->part_size > 0 &&
-      (offset > ls->partition->part_size || ls->partition->part_size - offset < (uint64_t)length))
-    return EIO;
+  if (length > (64U << 20))
+    return -EIO;
+  if (ls->slice_size > 0 &&
+      (offset > ls->slice_size || ls->slice_size - offset < (uint64_t)length))
+    return -EIO;
+  if (UINT64_MAX - ls->partition->part_offset < offset)
+    return -EIO;
 
   abs_off = ls->partition->part_offset + offset;
   sector_sz = (ls->disk_car->sector_size >= 512U) ? ls->disk_car->sector_size : 512U;
@@ -55,7 +60,7 @@ static int legacyfs_td_read_cb(void *io_ctx, uint64_t offset, size_t length, voi
   if ((abs_off % sector_sz) == 0 && (length % sector_sz) == 0)
   {
     if ((size_t)ls->disk_car->pread(ls->disk_car, buffer, (unsigned int)length, abs_off) != length)
-      return EIO;
+      return -EIO;
     return 0;
   }
 
@@ -71,7 +76,7 @@ static int legacyfs_td_read_cb(void *io_ctx, uint64_t offset, size_t length, voi
     if (got < 0 || (size_t)got < head_skip + length)
     {
       free(bounce);
-      return EIO;
+      return -EIO;
     }
     memcpy(buffer, bounce + head_skip, length);
     free(bounce);
@@ -90,15 +95,17 @@ static uint32_t intern_lfs_ino(struct legacyfs_dir_state *ls, uint64_t lfs_ino, 
   if (ls->slot_count >= ls->slot_cap)
   {
     const uint32_t new_cap = (ls->slot_cap == 0) ? 256U : (ls->slot_cap * 2U);
-    uint64_t *new_inos = (uint64_t *)realloc(ls->ino_slots, (size_t)new_cap * sizeof(uint64_t));
-    uint32_t *new_parents = (uint32_t *)realloc(ls->parent_slots, (size_t)new_cap * sizeof(uint32_t));
-    if (new_inos == NULL || new_parents == NULL)
-    {
-      free(new_inos);
-      free(new_parents);
+    uint64_t *new_inos;
+    uint32_t *new_parents;
+    if (new_cap <= ls->slot_cap)
       return 2U;
-    }
+    new_inos = (uint64_t *)realloc(ls->ino_slots, (size_t)new_cap * sizeof(uint64_t));
+    if (new_inos == NULL)
+      return 2U;
     ls->ino_slots = new_inos;
+    new_parents = (uint32_t *)realloc(ls->parent_slots, (size_t)new_cap * sizeof(uint32_t));
+    if (new_parents == NULL)
+      return 2U;
     ls->parent_slots = new_parents;
     ls->slot_cap = new_cap;
   }
@@ -148,8 +155,17 @@ static void append_file_entry(
 {
   file_info_t *entry = (file_info_t *)MALLOC(sizeof(*entry));
   const size_t nlen = strlen(name);
+  size_t i;
   entry->name = (char *)MALLOC(nlen + 1U);
   memcpy(entry->name, name, nlen + 1U);
+  if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0)
+  {
+    for (i = 0; i < nlen; i++)
+    {
+      if (entry->name[i] == '/' || entry->name[i] == '\\')
+        entry->name[i] = '_';
+    }
+  }
   entry->st_ino = slot_ino;
   entry->st_mode = translate_lfs_mode(attr);
   entry->st_uid = attr->uid;
@@ -326,6 +342,7 @@ int is_legacyfs_browsable(const partition_t *partition)
   {
     case UP_BTRFS:
     case UP_CRAMFS:
+    case UP_F2FS:
     case UP_FREEBSD:
     case UP_ISO:
     case UP_JFS:
@@ -344,6 +361,7 @@ int is_legacyfs_browsable(const partition_t *partition)
     case UP_XFS3:
     case UP_XFS4:
     case UP_XFS5:
+    case UP_ZFS:
       return 1;
     default:
       return 0;
@@ -371,8 +389,12 @@ dir_partition_t dir_partition_legacyfs_init(
   memset(ls, 0, sizeof(*ls));
   ls->disk_car = disk_car;
   ls->partition = partition;
+  if (partition->part_size > 0)
+    ls->slice_size = partition->part_size;
+  else if (disk_car->disk_size > partition->part_offset)
+    ls->slice_size = disk_car->disk_size - partition->part_offset;
 
-  rc = legacyfs_open_io(&legacyfs_td_read_cb, ls, partition->part_size, LEGACYFS_KIND_UNKNOWN, &ls->fs);
+  rc = legacyfs_open_io(&legacyfs_td_read_cb, ls, ls->slice_size, LEGACYFS_KIND_UNKNOWN, &ls->fs);
   if (rc != 0 || ls->fs == NULL)
   {
     free(ls);

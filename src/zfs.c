@@ -39,7 +39,63 @@
 static void set_ZFS_info(const struct vdev_boot_header *sb, partition_t *partition)
 {
   partition->upart_type=UP_ZFS;
-  sprintf(partition->info,"ZFS %lu (Data size unknown)", (long unsigned)le64(sb->vb_version));
+  snprintf(partition->info, sizeof(partition->info), "ZFS %lu (Data size unknown)", (long unsigned)le64(sb->vb_version));
+}
+
+static uint64_t td_zfs_u64(const unsigned char *p, const int is_le)
+{
+  if(is_le)
+    return (uint64_t)p[0] | ((uint64_t)p[1] << 8) | ((uint64_t)p[2] << 16) | ((uint64_t)p[3] << 24) |
+           ((uint64_t)p[4] << 32) | ((uint64_t)p[5] << 40) | ((uint64_t)p[6] << 48) | ((uint64_t)p[7] << 56);
+  return ((uint64_t)p[0] << 56) | ((uint64_t)p[1] << 48) | ((uint64_t)p[2] << 40) | ((uint64_t)p[3] << 32) |
+         ((uint64_t)p[4] << 24) | ((uint64_t)p[5] << 16) | ((uint64_t)p[6] << 8) | (uint64_t)p[7];
+}
+
+static int check_openzfs_uberblocks(disk_t *disk, partition_t *partition)
+{
+  const unsigned int ring_sz = 128U * 1024U;
+  unsigned char *ring;
+  uint64_t best_txg = 0;
+  uint64_t best_ver = 0;
+  unsigned int off;
+
+  if(disk == NULL || partition == NULL)
+    return 1;
+  ring = (unsigned char *)MALLOC(ring_sz);
+  if(disk->pread(disk, ring, ring_sz, partition->part_offset + 0x20000ULL) != (ssize_t)ring_sz)
+  {
+    free(ring);
+    return 1;
+  }
+
+  for(off = 0; off + 64U <= ring_sz; off += 1024U)
+  {
+    int is_le = -1;
+    uint64_t ver;
+    uint64_t txg;
+    if(td_zfs_u64(ring + off, 1) == 0x00bab10cULL)
+      is_le = 1;
+    else if(td_zfs_u64(ring + off, 0) == 0x00bab10cULL)
+      is_le = 0;
+    if(is_le < 0)
+      continue;
+    ver = td_zfs_u64(ring + off + 8U, is_le);
+    txg = td_zfs_u64(ring + off + 16U, is_le);
+    if(ver >= 1ULL && ver <= 5000ULL && txg > best_txg)
+    {
+      best_txg = txg;
+      best_ver = ver;
+    }
+  }
+  free(ring);
+  if(best_txg == 0)
+    return 1;
+
+  partition->upart_type = UP_ZFS;
+  partition->fsname[0] = '\0';
+  snprintf(partition->info, sizeof(partition->info), "OpenZFS v%llu (txg=%llu)",
+           (unsigned long long)best_ver, (unsigned long long)best_txg);
+  return 0;
 }
 
 static int test_ZFS(const disk_t *disk, const struct vdev_boot_header *sb, const partition_t *partition, const int dump_ind)
@@ -69,7 +125,7 @@ int check_ZFS(disk_t *disk,partition_t *partition)
   if(test_ZFS(disk, (struct vdev_boot_header*)buffer, partition, 0)!=0)
   {
     free(buffer);
-    return 1;
+    return check_openzfs_uberblocks(disk, partition);
   }
   set_ZFS_info((struct vdev_boot_header*)buffer, partition);
   free(buffer);

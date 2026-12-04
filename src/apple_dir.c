@@ -48,8 +48,12 @@ static int apple_td_read_cb(void *io_ctx, uint64_t offset, size_t length, void *
     return -EINVAL;
   if (length == 0)
     return 0;
+  if (length > (64U << 20))
+    return -EIO;
   if (as->slice_size > 0 &&
       (offset > as->slice_size || as->slice_size - offset < (uint64_t)length))
+    return -EIO;
+  if (UINT64_MAX - as->partition->part_offset < offset)
     return -EIO;
 
   abs_off = as->partition->part_offset + offset;
@@ -153,6 +157,15 @@ static void append_apple_file_entry(
 
   entry->name = (char *)MALLOC(nlen + 1U);
   memcpy(entry->name, name, nlen + 1U);
+  if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0)
+  {
+    size_t i;
+    for (i = 0; i < nlen; i++)
+    {
+      if (entry->name[i] == '/' || entry->name[i] == '\\')
+        entry->name[i] = '_';
+    }
+  }
   entry->st_ino = slot_ino;
   entry->st_mode = translate_aex_mode(attr);
   entry->st_uid = attr->uid;
