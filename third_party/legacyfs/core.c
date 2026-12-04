@@ -31,9 +31,9 @@ static const legacyfs_format_desc_t k_formats[] = {
     { LEGACYFS_KIND_REISER4,    "reiser4",    "Reiser4",             NULL,            0, 0 },
     { LEGACYFS_KIND_BTRFS,      "btrfs",      "Btrfs",               "fuse-btrfs",    1, 0 },
     { LEGACYFS_KIND_XFS,        "xfs",        "XFS",                 "fuse-xfs",      1, 0 },
-    { LEGACYFS_KIND_F2FS,       "f2fs",       "F2FS",                NULL,            0, 0 },
+    { LEGACYFS_KIND_F2FS,       "f2fs",       "F2FS",                "fuse-f2fs",     1, 0 },
     { LEGACYFS_KIND_NILFS2,     "nilfs2",     "NILFS2",              NULL,            0, 0 },
-    { LEGACYFS_KIND_ZFS,        "zfs",        "ZFS",                 NULL,            0, 1 },
+    { LEGACYFS_KIND_ZFS,        "zfs",        "ZFS",                 "fuse-zfs",      1, 0 },
     { LEGACYFS_KIND_GFS2,       "gfs2",       "GFS2",                NULL,            0, 0 },
     { LEGACYFS_KIND_OCFS2,      "ocfs2",      "OCFS2",               NULL,            0, 0 },
     { LEGACYFS_KIND_BCACHEFS,   "bcachefs",   "BCacheFS",            NULL,            0, 0 },
@@ -81,6 +81,8 @@ legacyfs_kind_t legacyfs_kind_from_name(const char *name) {
     base = base ? (base + 1) : name;
     if (strncmp(base, "fuse-", 5) == 0) {
         base += 5;
+    } else if (strncmp(base, "mount.", 6) == 0) {
+        base += 6;
     }
     for (size_t i = 1; i < sizeof(k_formats) / sizeof(k_formats[0]); i++) {
         if (strcasecmp(base, k_formats[i].short_name) == 0) {
@@ -90,6 +92,7 @@ legacyfs_kind_t legacyfs_kind_from_name(const char *name) {
     if (strcasecmp(base, "ffs") == 0 || strcasecmp(base, "ufs2") == 0) return LEGACYFS_KIND_UFS;
     if (strcasecmp(base, "rfs") == 0 || strcasecmp(base, "reiser") == 0) return LEGACYFS_KIND_REISERFS;
     if (strcasecmp(base, "iso") == 0 || strcasecmp(base, "cd9660") == 0) return LEGACYFS_KIND_ISO9660;
+    if (strcasecmp(base, "openzfs") == 0) return LEGACYFS_KIND_ZFS;
     return LEGACYFS_KIND_UNKNOWN;
 }
 
@@ -280,6 +283,8 @@ static const legacyfs_ops_t *lfs_ops_for_kind(legacyfs_kind_t kind) {
     case LEGACYFS_KIND_BTRFS:    return &lfs_btrfs_ops;
     case LEGACYFS_KIND_XFS:      return &lfs_xfs_ops;
     case LEGACYFS_KIND_UDF:      return &lfs_udf_ops;
+    case LEGACYFS_KIND_F2FS:     return &lfs_f2fs_ops;
+    case LEGACYFS_KIND_ZFS:      return &lfs_zfs_ops;
     default:                     return NULL;
     }
 }

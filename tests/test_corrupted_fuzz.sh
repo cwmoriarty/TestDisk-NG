@@ -33,8 +33,8 @@ echo " Starting Corrupted-Image and Sanitizer Fuzz Suite"
 echo " Working directory: $TMP_DIR"
 echo "========================================================================"
 
-# Part 1: Compile embedded legacyfs v0.2.0 with ASan and UBSan and run 2,500 mutations
-echo -n "[Fuzz 1/3] Running 2,500 ASan/UBSan in-process legacyfs v0.2.0 mutations... "
+# Part 1: Compile embedded legacyfs v0.4.0 with ASan and UBSan and run 2,500 mutations
+echo -n "[Fuzz 1/3] Running 2,500 ASan/UBSan in-process legacyfs v0.4.0 mutations... "
 
 FUZZ_SRC="$TMP_DIR/fuzz_legacyfs_runner.c"
 FUZZ_BIN="$TMP_DIR/fuzz_legacyfs_runner"
@@ -142,7 +142,7 @@ static void fuzz_one_input(const uint8_t *data, size_t size)
       LEGACYFS_KIND_ROMFS, LEGACYFS_KIND_ISO9660, LEGACYFS_KIND_SQUASHFS,
       LEGACYFS_KIND_EROFS, LEGACYFS_KIND_UFS, LEGACYFS_KIND_JFS,
       LEGACYFS_KIND_SYSV, LEGACYFS_KIND_BTRFS, LEGACYFS_KIND_XFS,
-      LEGACYFS_KIND_UDF
+      LEGACYFS_KIND_UDF, LEGACYFS_KIND_F2FS, LEGACYFS_KIND_ZFS
     };
     legacyfs_kind_t forced = mountable[data[0] % (sizeof(mountable) / sizeof(mountable[0]))];
     legacyfs_t *fs = NULL;
@@ -342,6 +342,8 @@ LFS_SRCS=(
   "$LFS_DIR/fs_btrfs.c"
   "$LFS_DIR/fs_xfs.c"
   "$LFS_DIR/fs_udf.c"
+  "$LFS_DIR/fs_f2fs.c"
+  "$LFS_DIR/fs_zfs.c"
 )
 
 "$CC_BIN" -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
@@ -352,8 +354,8 @@ UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" \
   "$FUZZ_BIN"
 echo "PASSED"
 
-# Part 2: Compile embedded apple-explorer v0.1.0 with ASan and UBSan and run 2,500 mutations
-echo -n "[Fuzz 2/3] Running 2,500 ASan/UBSan in-process apple-explorer v0.1.0 mutations... "
+# Part 2: Compile embedded apple-explorer v0.3.0 with ASan and UBSan and run 2,500 mutations
+echo -n "[Fuzz 2/3] Running 2,500 ASan/UBSan in-process apple-explorer v0.3.0 mutations... "
 
 AEX_FUZZ_SRC="$TMP_DIR/fuzz_aex_runner.c"
 AEX_FUZZ_BIN="$TMP_DIR/fuzz_aex_runner"

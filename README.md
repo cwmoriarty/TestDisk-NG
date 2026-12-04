@@ -12,8 +12,8 @@ Built on the foundation created by Christophe GRENIER, this edition provides an 
 
 ## Features and Improvements
 
-- **Apple Filesystem Browsing (`apple-explorer` v0.1.0)**: Browse directories and copy files directly from Classic HFS, HFS+ and HFSX (including Time Machine `Backups.backupdb` directory hard-link resolution and `com.apple.decmpfs` transparent decompression), and APFS partitions (including Fletcher-64 checkpoint ring recovery and synthetic `/Snapshots` and `/Backups` Time Machine snapshot trees) using `[P] List Files` and `[C] Copy`.
-- **Legacy and Unix Filesystem Browsing (`legacyfs` v0.2.0)**: Read-only directory listing and file extraction across Btrfs, XFS (through v5), ReiserFS, CramFS, JFS, UFS/UFS2, UDF, ISO9660, and SysV partitions without kernel drivers.
+- **Apple Filesystem Browsing (`apple-explorer` v0.3.0)**: Browse directories and copy files directly from Classic HFS, HFS+ and HFSX (including Time Machine `Backups.backupdb` directory hard-link resolution and `com.apple.decmpfs` transparent decompression), and APFS partitions (including Fletcher-64 checkpoint ring recovery and synthetic `/Snapshots` and `/Backups` Time Machine snapshot trees) using `[P] List Files` and `[C] Copy`.
+- **Legacy, Linux, and Unix Filesystem Browsing (`legacyfs` v0.4.0)**: Read-only directory listing and file extraction across F2FS, OpenZFS, Btrfs, XFS (through v5), ReiserFS, CramFS, ROMFS, SquashFS, EROFS, JFS, UFS/UFS2, UDF, ISO9660, Minix, and SysV partitions without kernel drivers.
 - **Updated Terminal Interface**: Structured layout with clear borders, row highlighting, and live status bars.
 - **Media and Hardware Inspector**: Displays physical drive attributes, bus protocols (`[NVMe]`, `[USB]`, `[SATA]`, `[SD Card]`), logical and physical sector sizing (512e vs 4Kn), partition table maps, and privilege status.
 - **Automated Safety Rollback Journal**: Before writing partition tables or boot sectors to media, TestDisk-NG saves an atomic binary snapshot (`testdisk_undo_<disk>_<timestamp>.bin`) capturing critical partition sectors (head MBR/GPT and tail backup GPT).
@@ -38,14 +38,13 @@ brew install cwmoriarty/tap/testdisk-ng
 
 Pre-compiled binary archives are available on the [Releases](https://github.com/cwmoriarty/TestDisk-NG/releases/latest) page:
 
-- **macOS (Apple Silicon arm64)**: `testdisk-ng-v7.4.0-macos-arm64.tar.gz`
-- **macOS (Intel x86_64)**: `testdisk-ng-v7.4.0-macos-x86_64.tar.gz`
-- **Linux (x86_64)**: `testdisk-ng-v7.4.0-linux-x86_64.tar.gz`
+- **macOS (Apple Silicon arm64)**: `testdisk-ng-v7.5.0-ng-macos-arm64.tar.gz`
+- **Linux (x86_64)**: `testdisk-ng-v7.5.0-ng-linux-x86_64.tar.gz`
 
 Extract the archive and run the binaries directly:
 
 ```bash
-tar -xzf testdisk-ng-v7.4.0-macos-arm64.tar.gz
+tar -xzf testdisk-ng-v7.5.0-ng-macos-arm64.tar.gz
 sudo ./bin/testdisk-ng
 ```
 
@@ -148,7 +147,7 @@ fidentify sample.jpg
 - **Apple**: APFS (checkpoint ring, `/Snapshots`, Time Machine `/Backups`), HFS+ and HFSX (Catalog/Extents/Attributes B-trees, Time Machine `Backups.backupdb`, `decmpfs`), Classic HFS
 - **DOS/Windows**: FAT12, FAT16, FAT32, exFAT, NTFS, ReFS
 - **Linux**: ext2, ext3, ext4, Btrfs, CramFS, F2FS, GFS2, JFS, LUKS, LVM/LVM2, Linux RAID (MD), Linux Swap, XFS
-- **Unix, BSD, and Optical**: BeFS, BSD disklabel (FreeBSD/OpenBSD/NetBSD), ISO9660, Netware NSS, ReiserFS (3.5, 3.6, 4), Sun Solaris disklabel, Sun ZFS, SysV, UDF, UFS/UFS2
+- **Unix, BSD, and Optical**: BeFS, BSD disklabel (FreeBSD/OpenBSD/NetBSD), ISO9660, Netware NSS, OpenZFS / Sun ZFS, ReiserFS (3.5, 3.6, 4), Sun Solaris disklabel, SysV, UDF, UFS/UFS2
 - **Gaming and Virtualization**: VMware VMFS, Wii WBFS, Xbox FATX
 
 ### File Carving (PhotoRec Signature Recovery)

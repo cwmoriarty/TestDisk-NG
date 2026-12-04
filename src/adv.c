@@ -140,10 +140,12 @@ static int is_linux(const partition_t *partition)
     return 1;
   switch(partition->upart_type)
   {
+    case UP_BTRFS:
     case UP_CRAMFS:
     case UP_EXT2:
     case UP_EXT3:
     case UP_EXT4:
+    case UP_F2FS:
     case UP_JFS:
     case UP_RFS:
     case UP_RFS2:
@@ -154,6 +156,7 @@ static int is_linux(const partition_t *partition)
     case UP_XFS3:
     case UP_XFS4:
     case UP_XFS5:
+    case UP_ZFS:
       return 1;
     default:
       break;

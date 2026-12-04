@@ -3,8 +3,8 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APPLE_EXPLORER_REF="${1:-v0.1.0}"
-APPLE_EXPLORER_V010_SHA256="9ddefbdd7c3278d41cc1d03bec099c734ed71ac6c58129337c070c447053025e"
+APPLE_EXPLORER_REF="${1:-v0.3.0}"
+APPLE_EXPLORER_V030_SHA256="438afd00b4a2ec9b0d0a662b606bc7f1899216ab1aae5241a4815f662a3c9f66"
 
 TMP_WORK="$(mktemp -d /tmp/sync_apple_explorer_XXXXXX)"
 trap 'rm -rf "$TMP_WORK"' EXIT
@@ -13,10 +13,10 @@ ARCHIVE="$TMP_WORK/apple-explorer.tar.gz"
 SRC_DIR="$TMP_WORK/src_extract"
 mkdir -p "$SRC_DIR"
 
-if [ "$APPLE_EXPLORER_REF" = "v0.1.0" ]; then
-    APPLE_EXPLORER_URL="https://github.com/cwmoriarty/apple-explorer/releases/download/v0.1.0/apple-explorer-0.1.0.tar.gz"
+if [ "$APPLE_EXPLORER_REF" = "v0.3.0" ]; then
+    APPLE_EXPLORER_URL="https://github.com/cwmoriarty/apple-explorer/releases/download/v0.3.0/apple-explorer-0.3.0.tar.gz"
     curl -fsSL -o "$ARCHIVE" "$APPLE_EXPLORER_URL"
-    echo "${APPLE_EXPLORER_V010_SHA256}  ${ARCHIVE}" | shasum -a 256 -c - >/dev/null
+    echo "${APPLE_EXPLORER_V030_SHA256}  ${ARCHIVE}" | shasum -a 256 -c - >/dev/null
 else
     APPLE_EXPLORER_URL="https://github.com/cwmoriarty/apple-explorer/archive/${APPLE_EXPLORER_REF}.tar.gz"
     curl -fsSL -o "$ARCHIVE" "$APPLE_EXPLORER_URL"

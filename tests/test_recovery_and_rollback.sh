@@ -41,12 +41,12 @@ echo " FIdentify binary:  $FIDENTIFY"
 echo "========================================================================"
 
 # Test 1: Verify version strings and CLI flags
-echo -n "[Test 1/8] Checking binary versions and CLI options... "
+echo -n "[Test 1/9] Checking binary versions and CLI options... "
 TD_VER="$("$TESTDISK" /version)"
 echo "$TD_VER" | grep -q "TestDisk-NG" || { echo "FAILED: testdisk-ng /version"; exit 1; }
-echo "$TD_VER" | grep -q "Version: 7.4.0" || { echo "FAILED: expected Version: 7.4.0 in /version"; exit 1; }
-echo "$TD_VER" | grep -q "legacyfs lib: 0.2.0" || { echo "FAILED: legacyfs lib 0.2.0 missing in /version"; exit 1; }
-echo "$TD_VER" | grep -q "apple-explorer lib: 0.1.0" || { echo "FAILED: apple-explorer lib 0.1.0 missing in /version"; exit 1; }
+echo "$TD_VER" | grep -q "Version: 7.5.0" || { echo "FAILED: expected Version: 7.5.0 in /version"; exit 1; }
+echo "$TD_VER" | grep -q "legacyfs lib: 0.4.0" || { echo "FAILED: legacyfs lib 0.4.0 missing in /version"; exit 1; }
+echo "$TD_VER" | grep -q "apple-explorer lib: 0.3.0" || { echo "FAILED: apple-explorer lib 0.3.0 missing in /version"; exit 1; }
 
 PH_VER="$("$PHOTOREC" /version)"
 echo "$PH_VER" | grep -q "PhotoRec-NG" || { echo "FAILED: photorec-ng /version"; exit 1; }
@@ -59,7 +59,7 @@ echo "$HELP_OUT" | grep -q -- "--handoff-report" || { echo "FAILED: --handoff-re
 echo "PASSED"
 
 # Test 2: Create synthetic disk image with valid MBR partition table
-echo -n "[Test 2/8] Creating synthetic disk image and verifying geometry parsing... "
+echo -n "[Test 2/9] Creating synthetic disk image and verifying geometry parsing... "
 DISK_IMG="$TMP_DIR/synthetic_disk.img"
 dd if=/dev/zero of="$DISK_IMG" bs=1048576 count=10 status=none
 
@@ -83,7 +83,7 @@ echo "$LIST_OUT" | grep -q "Linux" || { echo "FAILED: Linux partition not detect
 echo "PASSED"
 
 # Test 3: Safety Rollback Journal Creation
-echo -n "[Test 3/8] Testing safety rollback journal snapshot capture... "
+echo -n "[Test 3/9] Testing safety rollback journal snapshot capture... "
 cd "$TMP_DIR"
 SNAP_OUT="$("$TESTDISK" --snapshot "$DISK_IMG" "Automated Pre-test Backup")"
 echo "$SNAP_OUT" | grep -q "Created safety rollback journal:" || { echo "FAILED: snapshot creation output"; exit 1; }
@@ -102,7 +102,7 @@ EOF
 echo "PASSED ($JOURNAL_FILE)"
 
 # Test 4: Simulate partition destruction and restore via --undo
-echo -n "[Test 4/8] Corrupting partition sectors and verifying --undo restoration... "
+echo -n "[Test 4/9] Corrupting partition sectors and verifying --undo restoration... "
 dd if="$DISK_IMG" of="$TMP_DIR/orig_head.bin" bs=512 count=64 status=none
 dd if=/dev/zero of="$DISK_IMG" bs=512 count=64 conv=notrunc status=none
 
@@ -130,7 +130,7 @@ echo "$VERIFIED_LIST" | grep -q "Linux" || { echo "FAILED: Linux partition not f
 echo "PASSED (100% byte-for-byte sector restoration)"
 
 # Test 5: One-Click Recovery Handoff Flags (--auto-snapshot and --handoff-report)
-echo -n "[Test 5/8] Testing --auto-snapshot and --handoff-report handoff flow... "
+echo -n "[Test 5/9] Testing --auto-snapshot and --handoff-report handoff flow... "
 HANDOFF_DIR="$TMP_DIR/handoff_test"
 mkdir -p "$HANDOFF_DIR"
 HANDOFF_JSON="$HANDOFF_DIR/montserrat_report.json"
@@ -155,7 +155,7 @@ echo "$TINY_OUT" | grep -qi "Warning:" || { echo "FAILED: expected warning on ti
 echo "PASSED"
 
 # Test 6: PhotoRec FIdentify Signature Verification (including zst, lz4, ivf, cr3, avif, braw)
-echo -n "[Test 6/8] Testing file signature identification with FIdentify... "
+echo -n "[Test 6/9] Testing file signature identification with FIdentify... "
 SAMPLE_DIR="$TMP_DIR/samples"
 mkdir -p "$SAMPLE_DIR"
 
@@ -270,7 +270,7 @@ echo "PASSED"
 
 # Test 7: Multi-filesystem directory listing and file extraction via legacyfs v0.2.0
 # (ReiserFS v3.6, CramFS, XFS v5, Btrfs, and UDF)
-echo -n "[Test 7/8] Testing legacyfs v0.2.0 extraction (ReiserFS, CramFS, XFS v5, Btrfs, UDF)... "
+echo -n "[Test 7/9] Testing legacyfs v0.2.0 extraction (ReiserFS, CramFS, XFS v5, Btrfs, UDF)... "
 RFS_IMG="$TMP_DIR/reiser_disk.img"
 CRAM_IMG="$TMP_DIR/cram_disk.img"
 XFS_IMG="$TMP_DIR/xfs_disk.img"
@@ -587,7 +587,7 @@ echo "PASSED"
 
 # Test 8: Apple filesystem directory listing and extraction via apple-explorer v0.1.0
 # (Classic HFS, HFS+ with Backups.backupdb hard links + decmpfs, APFS checkpoint ring + /Backups timeline)
-echo -n "[Test 8/8] Testing apple-explorer v0.1.0 extraction (Classic HFS, HFS+ Backups.backupdb, APFS snapshots)... "
+echo -n "[Test 8/9] Testing apple-explorer v0.1.0 extraction (Classic HFS, HFS+ Backups.backupdb, APFS snapshots)... "
 HFS_IMG="$TMP_DIR/classic_hfs_disk.img"
 HFSP_TM_IMG="$TMP_DIR/hfsp_tm_disk.img"
 APFS_SNAP_IMG="$TMP_DIR/apfs_snap_disk.img"
@@ -973,7 +973,216 @@ if [ "$(uname -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1; then
 fi
 echo "PASSED"
 
+# Test 9: Rollback Journal Geometry Bounds + F2FS & OpenZFS [P] List Files Recovery
+echo -n "[Test 9/9] F2FS, OpenZFS [P] List Files & Rollback Bounds Hardening... "
+F2FS_IMG="$TMP_DIR/f2fs_mbr.img"
+ZFS_IMG="$TMP_DIR/openzfs_mbr.img"
+BAD_UNDO="$TMP_DIR/bad_zero_sector.bin"
+
+python3 - << EOF
+import struct, zlib
+
+# 1. Crafted rollback journal with sector_size = 0 and valid TestDisk CRC32
+# TestDisk get_crc32(buf, len, 0xFFFFFFFF) is (~zlib.crc32(buf) & 0xFFFFFFFF) — wait: TestDisk's get_crc32 does NOT invert at the end!
+# In zlib, zlib.crc32(data, 0) == raw_crc32 ^ 0xFFFFFFFF, so raw get_crc32(data, len, 0xFFFFFFFF) == (~zlib.crc32(data)) & 0xFFFFFFFF!
+hdr_body = bytearray(796)
+hdr_body[0:8] = b"TDUNDO01"
+struct.pack_into("<QQI", hdr_body, 8, 1700000000, 1048576, 0)  # sector_size = 0!
+hdr_body[28:37] = b"/dev/null"
+struct.pack_into("<I", hdr_body, 792, 1)  # num_chunks = 1
+raw_crc = (~zlib.crc32(hdr_body)) & 0xFFFFFFFF
+with open("$BAD_UNDO", "wb") as f:
+    f.write(hdr_body + struct.pack("<I", raw_crc) + b"\x00" * 64)
+
+def wrap_mbr_linux(part_bytes):
+    lead = 2048 * 512
+    out = bytearray(lead + len(part_bytes))
+    struct.pack_into("<BBBBBBBBII", out, 446, 0x80, 0, 1, 0, 0x83, 0xFE, 0xFF, 0xFF, 2048, len(part_bytes) // 512)
+    out[510:512] = b"\x55\xAA"
+    out[lead:] = part_bytes
+    return out
+
+# 2. F2FS partition (log_blocks_per_seg = 9 -> 512 blks/seg, total 2600 blks)
+bsize = 4096
+total_blks = 2600
+f2fs = bytearray(total_blks * bsize)
+sb = 1024
+struct.pack_into("<IHHI", f2fs, sb + 0, 0xF2F52010, 1, 16, 9)
+struct.pack_into("<IIII", f2fs, sb + 12, 3, 12, 9, 1)
+struct.pack_into("<I", f2fs, sb + 28, 1)
+struct.pack_into("<Q", f2fs, sb + 36, total_blks)
+struct.pack_into("<III", f2fs, sb + 48, 5, 2, 0)
+struct.pack_into("<I", f2fs, sb + 60, 2)     # segment_count_nat = 2
+struct.pack_into("<II", f2fs, sb + 72, 512, 512)  # segment0_blkaddr=512, cp_blkaddr=512
+struct.pack_into("<I", f2fs, sb + 84, 1536)  # nat_blkaddr = 1536
+struct.pack_into("<II", f2fs, sb + 92, 2560, 3)  # main_blkaddr = 2560, root_ino = 3
+
+# Checkpoint pack 1 at blk 512 (clean umount)
+cp = 512 * bsize
+struct.pack_into("<QQQ", f2fs, cp + 0, 2, 100, 4)
+struct.pack_into("<III", f2fs, cp + 132, 0x01, 2, 1)
+struct.pack_into("<II", f2fs, cp + 156, 4, 4)
+f2fs[513 * bsize : 513 * bsize + 256] = f2fs[cp : cp + 256]
+
+# NAT block 0 at blk 1536: nid 3 (root)->2560, nid 4 (docs dir)->2562, nid 5 (flash.txt)->2564
+nat = 1536 * bsize
+for nid, ino, blk in [(3, 3, 2560), (4, 4, 2562), (5, 5, 2564)]:
+    f2fs[nat + nid * 9] = 1
+    struct.pack_into("<II", f2fs, nat + nid * 9 + 1, ino, blk)
+
+# Root dir nid=3 at blk 2560 -> dentry blk 2561 ("docs" -> ino 4, FT_DIR=2)
+rn = 2560 * bsize
+struct.pack_into("<H", f2fs, rn + 0, 0o040755)
+f2fs[rn + 3] = 0x10  # F2FS_INLINE_DOTS
+struct.pack_into("<IQQ", f2fs, rn + 12, 3, bsize, 2)
+struct.pack_into("<I", f2fs, rn + 84, 3)
+struct.pack_into("<I", f2fs, rn + 360, 2561)
+struct.pack_into("<II", f2fs, rn + 4072, 3, 3)
+
+db_root = 2561 * bsize
+f2fs[db_root] = 0x01
+struct.pack_into("<IHB", f2fs, db_root + 30 + 4, 4, 4, 2)
+f2fs[db_root + 2384 : db_root + 2388] = b"docs"
+
+# Subdir "docs" nid=4 at blk 2562 -> dentry blk 2563 ("flash.txt" -> ino 5, FT_REG=1)
+dn = 2562 * bsize
+struct.pack_into("<H", f2fs, dn + 0, 0o040755)
+f2fs[dn + 3] = 0x10
+struct.pack_into("<IQQ", f2fs, dn + 12, 2, bsize, 2)
+struct.pack_into("<I", f2fs, dn + 84, 3)
+struct.pack_into("<I", f2fs, dn + 360, 2563)
+struct.pack_into("<II", f2fs, dn + 4072, 4, 4)
+
+db_docs = 2563 * bsize
+f2fs[db_docs] = 0x01
+struct.pack_into("<IHB", f2fs, db_docs + 30 + 4, 5, 9, 1)
+f2fs[db_docs + 2384 : db_docs + 2393] = b"flash.txt"
+
+# Inline file "flash.txt" nid=5 at blk 2564
+f2fs_msg = b"f2fs-flash-recovered-payload\n"
+fn5 = 2564 * bsize
+struct.pack_into("<H", f2fs, fn5 + 0, 0o100644)
+f2fs[fn5 + 3] = 0x02 | 0x08  # INLINE_DATA | DATA_EXIST
+struct.pack_into("<IQ", f2fs, fn5 + 12, 1, len(f2fs_msg))
+f2fs[fn5 + 364 : fn5 + 364 + len(f2fs_msg)] = f2fs_msg
+struct.pack_into("<II", f2fs, fn5 + 4072, 5, 5)
+
+with open("$F2FS_IMG", "wb") as f:
+    f.write(wrap_mbr_linux(f2fs))
+
+# 3. OpenZFS partition (uberblock ring at +128 KiB, MOS->DSL->ZPL with legacy znode_phys_t + LZ4 data block)
+data_base = 0x400000
+zfs = bytearray(data_base + 128 * 1024)
+
+def zfs_make_bp(buf, bp_off, blk_off, dva_rel, lsize, psize, comp, otype, txg=9):
+    a = b = c = d = 0
+    for i in range(0, psize, 4):
+        w = struct.unpack_from("<I", buf, blk_off + i)[0]
+        a = (a + w) & 0xFFFFFFFFFFFFFFFF
+        b = (b + a) & 0xFFFFFFFFFFFFFFFF
+        c = (c + b) & 0xFFFFFFFFFFFFFFFF
+        d = (d + c) & 0xFFFFFFFFFFFFFFFF
+    struct.pack_into("<QQ", buf, bp_off + 0, psize >> 9, dva_rel >> 9)
+    prop = ((lsize >> 9) - 1) | (((psize >> 9) - 1) << 16) | (comp << 32) | (7 << 40) | (otype << 48) | (1 << 63)
+    struct.pack_into("<Q", buf, bp_off + 48, prop)
+    struct.pack_into("<QQ", buf, bp_off + 72, txg, 1)
+    struct.pack_into("<QQQQ", buf, bp_off + 96, a, b, c, d)
+
+def mzap_add(buf, blk_off, idx, name, val):
+    struct.pack_into("<Q", buf, blk_off, (1 << 63) | 3)
+    ent = blk_off + 64 + idx * 64
+    struct.pack_into("<Q", buf, ent, val)
+    nb = name.encode("utf-8")
+    buf[ent + 14 : ent + 14 + len(nb)] = nb
+
+def init_dnode(buf, arr_off, oid, ot, nbp, btype, blen, blksz):
+    dn = arr_off + oid * 512
+    buf[dn + 0] = ot; buf[dn + 1] = 17; buf[dn + 2] = 1; buf[dn + 3] = nbp; buf[dn + 4] = btype
+    struct.pack_into("<HHQ", buf, dn + 8, blksz // 512, blen, 0)
+    return dn
+
+mos_os    = data_base + 0x0000
+mos_dnarr = data_base + 0x1000
+mos_zap1  = data_base + 0x2000
+zpl_os    = data_base + 0x3000
+zpl_dnarr = data_base + 0x4000
+zpl_mn    = data_base + 0x5000
+zpl_rdir  = data_base + 0x6000
+zpl_sdir  = data_base + 0x7000
+zpl_fblk  = data_base + 0x8000
+
+zfs_msg = b"openzfs-zpl-lz4-recovered-payload\n"
+assert len(zfs_msg) >= 15
+struct.pack_into(">I", zfs, zpl_fblk, 2 + len(zfs_msg))
+zfs[zpl_fblk + 4] = 0xF0
+zfs[zpl_fblk + 5] = len(zfs_msg) - 15
+zfs[zpl_fblk + 6 : zpl_fblk + 6 + len(zfs_msg)] = zfs_msg
+
+mzap_add(zfs, zpl_mn, 0, "ROOT", 4)
+mzap_add(zfs, zpl_rdir, 0, "sub", (4 << 60) | 5)
+mzap_add(zfs, zpl_sdir, 0, "pool.txt", (8 << 60) | 6)
+
+# ZPL dnodes (using btype=17 DMU_OT_ZNODE: zp_mode=+72, zp_size=+80, zp_parent=+88, zp_links=+96)
+dn1 = init_dnode(zfs, zpl_dnarr, 1, 21, 1, 0, 0, 4096)
+zfs_make_bp(zfs, dn1 + 64, zpl_mn, 0x5000, 4096, 4096, 2, 21)
+
+dn4 = init_dnode(zfs, zpl_dnarr, 4, 20, 1, 17, 264, 4096)
+zfs_make_bp(zfs, dn4 + 64, zpl_rdir, 0x6000, 4096, 4096, 2, 20)
+struct.pack_into("<QQQQ", zfs, dn4 + 192 + 72, 0o040755, 3, 4, 3)
+
+dn5 = init_dnode(zfs, zpl_dnarr, 5, 20, 1, 17, 264, 4096)
+zfs_make_bp(zfs, dn5 + 64, zpl_sdir, 0x7000, 4096, 4096, 2, 20)
+struct.pack_into("<QQQQ", zfs, dn5 + 192 + 72, 0o040755, 3, 4, 2)
+
+dn6 = init_dnode(zfs, zpl_dnarr, 6, 19, 1, 17, 264, 4096)
+zfs_make_bp(zfs, dn6 + 64, zpl_fblk, 0x8000, 4096, 512, 15, 19)  # compress=15 (LZ4)
+struct.pack_into("<QQQQ", zfs, dn6 + 192 + 72, 0o100644, len(zfs_msg), 5, 1)
+
+dn_zpl0 = init_dnode(zfs, zpl_os, 0, 10, 1, 0, 0, 4096)
+zfs_make_bp(zfs, dn_zpl0 + 64, zpl_dnarr, 0x4000, 4096, 4096, 2, 10)
+
+mzap_add(zfs, mos_zap1, 0, "root_dataset", 2)
+m1 = init_dnode(zfs, mos_dnarr, 1, 1, 1, 0, 0, 4096)
+zfs_make_bp(zfs, m1 + 64, mos_zap1, 0x2000, 4096, 4096, 2, 1)
+m2 = init_dnode(zfs, mos_dnarr, 2, 12, 1, 12, 256, 512)
+struct.pack_into("<Q", zfs, m2 + 192 + 8, 3)
+m3 = init_dnode(zfs, mos_dnarr, 3, 16, 1, 16, 320, 512)
+zfs_make_bp(zfs, m3 + 192 + 128, zpl_os, 0x3000, 4096, 4096, 2, 11)
+
+dn_mos0 = init_dnode(zfs, mos_os, 0, 10, 1, 0, 0, 4096)
+zfs_make_bp(zfs, dn_mos0 + 64, mos_dnarr, 0x1000, 4096, 4096, 2, 10)
+
+ub = 131072
+struct.pack_into("<QQQ", zfs, ub, 0x00bab10c, 5000, 9)
+zfs_make_bp(zfs, ub + 40, mos_os, 0x0000, 4096, 4096, 2, 11)
+
+with open("$ZFS_IMG", "wb") as f:
+    f.write(wrap_mbr_linux(zfs))
+EOF
+
+set +e
+"$TESTDISK" --undo "$BAD_UNDO" --yes >/dev/null 2>&1
+BAD_RC=$?
+set -e
+if [ "$BAD_RC" -eq 0 ] || [ "$BAD_RC" -ge 128 ]; then
+  echo "FAILED: expected clean non-signal error on sector_size=0 rollback journal (got $BAD_RC)"
+  exit 1
+fi
+
+F2FS_OUT="$TMP_DIR/f2fs_extract"
+mkdir -p "$F2FS_OUT"
+(cd "$F2FS_OUT" && TERM=xterm "$TESTDISK" /log /cmd "$F2FS_IMG" advanced,list,recursive,filecopy,quit,quit >/dev/null 2>&1)
+[ -f "$F2FS_OUT/docs/flash.txt" ] || { echo "FAILED: F2FS /docs/flash.txt not extracted"; cat "$F2FS_OUT/testdisk.log" || true; exit 1; }
+grep -q "^f2fs-flash-recovered-payload$" "$F2FS_OUT/docs/flash.txt" || { echo "FAILED: F2FS content mismatch"; exit 1; }
+
+ZFS_OUT="$TMP_DIR/zfs_extract"
+mkdir -p "$ZFS_OUT"
+(cd "$ZFS_OUT" && TERM=xterm "$TESTDISK" /log /cmd "$ZFS_IMG" advanced,list,recursive,filecopy,quit,quit >/dev/null 2>&1)
+[ -f "$ZFS_OUT/sub/pool.txt" ] || { echo "FAILED: OpenZFS /sub/pool.txt not extracted"; cat "$ZFS_OUT/testdisk.log" || true; exit 1; }
+grep -q "^openzfs-zpl-lz4-recovered-payload$" "$ZFS_OUT/sub/pool.txt" || { echo "FAILED: OpenZFS content mismatch"; exit 1; }
+echo "PASSED"
+
 echo "========================================================================"
-echo " All 8 automated integration test suites passed."
+echo " All 9 automated integration test suites passed."
 echo "========================================================================"
 exit 0
