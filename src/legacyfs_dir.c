@@ -340,6 +340,7 @@ int is_legacyfs_browsable(const partition_t *partition)
     return 0;
   switch (partition->upart_type)
   {
+    case UP_BCACHEFS:
     case UP_BTRFS:
     case UP_CRAMFS:
     case UP_F2FS:

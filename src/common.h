@@ -264,6 +264,7 @@ typedef struct efi_guid_s efi_guid_t;
 enum upart_type {
   UP_UNK=0,
   UP_APFS,
+  UP_BCACHEFS,
   UP_BEOS,
   UP_BTRFS,
   UP_CRAMFS,

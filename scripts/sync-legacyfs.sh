@@ -3,9 +3,9 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LEGACYFS_VERSION="0.4.0"
-LEGACYFS_URL="https://github.com/cwmoriarty/legacyfs/releases/download/v${LEGACYFS_VERSION}/legacyfs-${LEGACYFS_VERSION}.tar.gz"
-LEGACYFS_SHA256="2f7e981ed4713d47ef7e32a76c372f3c50787e20d65cdf9df7d189571782110b"
+LEGACYFS_VERSION="0.5.0"
+LEGACYFS_URL="https://github.com/cwmoriarty/legacyfs/archive/refs/tags/v${LEGACYFS_VERSION}.tar.gz"
+LEGACYFS_SHA256="7eb82dff925136550f2fe5d26ce4856140505e8af1d354973139c8d6cc754c50"
 
 TMP_WORK="$(mktemp -d /tmp/sync_legacyfs_XXXXXX)"
 trap 'rm -rf "$TMP_WORK"' EXIT
@@ -22,7 +22,7 @@ mkdir -p "$DEST_DIR"
 cp -p "$SRC_DIR/LICENSE" "$DEST_DIR/LICENSE"
 cp -p "$SRC_DIR/include/legacyfs.h" "$DEST_DIR/legacyfs.h"
 cp -p "$SRC_DIR/src/internal.h" "$DEST_DIR/internal.h"
-for f in core.c probe.c fs_reiserfs.c fs_minix_sysv.c fs_cramfs_romfs.c fs_squashfs_erofs.c fs_iso9660.c fs_ufs_jfs.c fs_btrfs.c fs_xfs.c fs_udf.c fs_f2fs.c fs_zfs.c; do
+for f in core.c probe.c fs_reiserfs.c fs_minix_sysv.c fs_cramfs_romfs.c fs_squashfs_erofs.c fs_iso9660.c fs_ufs_jfs.c fs_btrfs.c fs_xfs.c fs_udf.c fs_f2fs.c fs_zfs.c fs_bcachefs.c; do
     cp -p "$SRC_DIR/src/$f" "$DEST_DIR/$f"
 done
 

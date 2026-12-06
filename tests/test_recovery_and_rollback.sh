@@ -44,8 +44,8 @@ echo "========================================================================"
 echo -n "[Test 1/9] Checking binary versions and CLI options... "
 TD_VER="$("$TESTDISK" /version)"
 echo "$TD_VER" | grep -q "TestDisk-NG" || { echo "FAILED: testdisk-ng /version"; exit 1; }
-echo "$TD_VER" | grep -q "Version: 7.5.0" || { echo "FAILED: expected Version: 7.5.0 in /version"; exit 1; }
-echo "$TD_VER" | grep -q "legacyfs lib: 0.4.0" || { echo "FAILED: legacyfs lib 0.4.0 missing in /version"; exit 1; }
+echo "$TD_VER" | grep -q "Version: 7.6.0" || { echo "FAILED: expected Version: 7.6.0 in /version"; exit 1; }
+echo "$TD_VER" | grep -q "legacyfs lib: 0.5.0" || { echo "FAILED: legacyfs lib 0.5.0 missing in /version"; exit 1; }
 echo "$TD_VER" | grep -q "apple-explorer lib: 0.3.0" || { echo "FAILED: apple-explorer lib 0.3.0 missing in /version"; exit 1; }
 
 PH_VER="$("$PHOTOREC" /version)"
@@ -973,10 +973,11 @@ if [ "$(uname -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1; then
 fi
 echo "PASSED"
 
-# Test 9: Rollback Journal Geometry Bounds + F2FS & OpenZFS [P] List Files Recovery
-echo -n "[Test 9/9] F2FS, OpenZFS [P] List Files & Rollback Bounds Hardening... "
+# Test 9: Rollback Journal Geometry Bounds + F2FS, OpenZFS & Bcachefs [P] List Files Recovery
+echo -n "[Test 9/9] F2FS, OpenZFS, Bcachefs [P] List Files & Rollback Bounds Hardening... "
 F2FS_IMG="$TMP_DIR/f2fs_mbr.img"
 ZFS_IMG="$TMP_DIR/openzfs_mbr.img"
+BCH_IMG="$TMP_DIR/bcachefs_mbr.img"
 BAD_UNDO="$TMP_DIR/bad_zero_sector.bin"
 
 python3 - << EOF
@@ -1158,6 +1159,143 @@ zfs_make_bp(zfs, ub + 40, mos_os, 0x0000, 4096, 4096, 2, 11)
 
 with open("$ZFS_IMG", "wb") as f:
     f.write(wrap_mbr_linux(zfs))
+
+# 4. Bcachefs partition (clean roots, multi-level btree, inline_data + LZ4-compressed extent)
+bch = bytearray(64 * 1024)
+bch_magic = bytes([0xc6, 0x85, 0x73, 0xf6, 0x66, 0xce, 0x90, 0xa9,
+                   0xd9, 0x6a, 0x60, 0xcf, 0x80, 0x3d, 0xf7, 0xef])
+
+def bch_varint(val):
+    if val < (1 << 7):
+        return bytes([(val << 1) | 1])
+    if val < (1 << 14):
+        return struct.pack("<H", (val << 2) | 2)
+    if val < (1 << 28):
+        return struct.pack("<I", (val << 4) | 8)
+    return b"\x00" + struct.pack("<Q", val)
+
+def bch_bkey(ktype, ino, off, size_sec, val):
+    vpad = (len(val) + 7) & ~7
+    total = 40 + vpad
+    b = bytearray(total)
+    b[0] = total // 8
+    b[1] = 1
+    b[2] = ktype
+    struct.pack_into("<IIQQ", b, 16, size_sec, 0, off, ino)
+    b[40:40 + len(val)] = val
+    return bytes(b)
+
+def bch_ptr(byte_off, dev=0):
+    return 1 | (((byte_off >> 9) & ((1 << 44) - 1)) << 4) | (dev << 48)
+
+sb = 4096
+struct.pack_into("<H", bch, sb + 16, 0x0100)
+bch[sb + 24:sb + 40] = bch_magic
+bch[sb + 72:sb + 83] = b"bcache-test"
+struct.pack_into("<Q", bch, sb + 104, 8)
+struct.pack_into("<H", bch, sb + 120, 8)
+bch[sb + 122] = 0
+bch[sb + 123] = 1
+struct.pack_into("<Q", bch, sb + 144, 8 << 12)
+
+vf = sb + 752
+vpos = 0
+struct.pack_into("<II", bch, vf + vpos, 8, 1)
+struct.pack_into("<Q", bch, vf + vpos + 24, 16)
+struct.pack_into("<H", bch, vf + vpos + 34, 8)
+vpos += 64
+
+clean_start = vpos
+struct.pack_into("<I", bch, vf + clean_start + 4, 11)
+struct.pack_into("<Q", bch, vf + clean_start + 16, 1)
+cpos = clean_start + 24
+
+pv2 = bytearray(40)
+struct.pack_into("<Q", pv2, 32, bch_ptr(0x6000))
+rk = bch_bkey(18, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0, pv2)
+struct.pack_into("<HBBB", bch, vf + cpos, len(rk) // 8, 0, 0, 1)
+bch[vf + cpos + 8:vf + cpos + 8 + len(rk)] = rk
+cpos += 8 + len(rk)
+
+pv2 = bytearray(40)
+struct.pack_into("<Q", pv2, 32, bch_ptr(0x3000))
+rk = bch_bkey(18, 0, 0xFFFFFFFFFFFFFFFF, 0, pv2)
+struct.pack_into("<HBBB", bch, vf + cpos, len(rk) // 8, 1, 1, 1)
+bch[vf + cpos + 8:vf + cpos + 8 + len(rk)] = rk
+cpos += 8 + len(rk)
+
+rk = bch_bkey(5, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0, struct.pack("<Q", bch_ptr(0x5000)))
+struct.pack_into("<HBBB", bch, vf + cpos, len(rk) // 8, 2, 0, 1)
+bch[vf + cpos + 8:vf + cpos + 8 + len(rk)] = rk
+cpos += 8 + len(rk)
+
+struct.pack_into("<I", bch, vf + clean_start, (cpos - clean_start) // 8)
+struct.pack_into("<I", bch, sb + 124, cpos // 8)
+
+# Inodes internal root (level 1) at 0x3000 -> leaf at 0x4000
+struct.pack_into("<Q", bch, 0x3000 + 136, 11)
+lpv2 = bytearray(40)
+struct.pack_into("<Q", lpv2, 16, 4096)
+struct.pack_into("<Q", lpv2, 32, bch_ptr(0x4000))
+ir = bch_bkey(18, 0, 5000, 0, lpv2)
+bch[0x3000 + 160:0x3000 + 160 + len(ir)] = ir
+struct.pack_into("<H", bch, 0x3000 + 136 + 22, len(ir) // 8)
+
+bch_inline_msg = b"bcachefs-inline-recovered-payload\n"
+bch_lz4_msg = b"bcachefs-lz4-extent-recovered-payload\n"
+struct.pack_into("<I", bch, 0x7000, 2 + len(bch_lz4_msg))
+bch[0x7004] = 0xF0
+bch[0x7005] = len(bch_lz4_msg) - 15
+bch[0x7006:0x7006 + len(bch_lz4_msg)] = bch_lz4_msg
+
+# Inodes leaf at 0x4000
+struct.pack_into("<Q", bch, 0x4000 + 136, 12)
+ipos = 0
+def make_v3(mode, size, sectors):
+    hdr = bytearray(50)
+    struct.pack_into("<QQ", hdr, 24, sectors, size)
+    struct.pack_into("<H", hdr, 48, mode)
+    return bytes(hdr) + bch_varint(1700000000) * 4 + bch_varint(1000) * 2 + bch_varint(1)
+
+for ino, val in [
+    (4096, make_v3(0o040755, 0, 0)),
+    (4097, make_v3(0o040755, 0, 0)),
+    (4098, make_v3(0o100644, len(bch_inline_msg), 1)),
+    (4100, make_v3(0o100644, len(bch_lz4_msg), 1)),
+]:
+    k = bch_bkey(29, 0, ino, 0, val)
+    bch[0x4000 + 160 + ipos:0x4000 + 160 + ipos + len(k)] = k
+    ipos += len(k)
+struct.pack_into("<H", bch, 0x4000 + 136 + 22, ipos // 8)
+
+# Dirents leaf at 0x5000
+struct.pack_into("<Q", bch, 0x5000 + 136, 13)
+dpos = 0
+for parent, off, child, dtype, name in [
+    (4096, 1, 4097, 4, b"sub"),
+    (4096, 2, 4098, 8, b"inline.txt"),
+    (4097, 1, 4100, 8, b"data.bin"),
+]:
+    de = struct.pack("<QB", child, dtype) + name
+    k = bch_bkey(10, parent, off, 0, de)
+    bch[0x5000 + 160 + dpos:0x5000 + 160 + dpos + len(k)] = k
+    dpos += len(k)
+struct.pack_into("<H", bch, 0x5000 + 136 + 22, dpos // 8)
+
+# Extents leaf at 0x6000
+struct.pack_into("<Q", bch, 0x6000 + 136, 14)
+epos = 0
+k = bch_bkey(17, 4098, 1, 1, bch_inline_msg)
+bch[0x6000 + 160 + epos:0x6000 + 160 + epos + len(k)] = k
+epos += len(k)
+crc32_ent = (1 << 1) | (3 << 9) | (0 << 16) | (7 << 23)
+k = bch_bkey(6, 4100, 8, 8, struct.pack("<QQ", crc32_ent, bch_ptr(0x7000)))
+bch[0x6000 + 160 + epos:0x6000 + 160 + epos + len(k)] = k
+epos += len(k)
+struct.pack_into("<H", bch, 0x6000 + 136 + 22, epos // 8)
+
+with open("$BCH_IMG", "wb") as f:
+    f.write(wrap_mbr_linux(bch))
 EOF
 
 set +e
@@ -1180,6 +1318,16 @@ mkdir -p "$ZFS_OUT"
 (cd "$ZFS_OUT" && TERM=xterm "$TESTDISK" /log /cmd "$ZFS_IMG" advanced,list,recursive,filecopy,quit,quit >/dev/null 2>&1)
 [ -f "$ZFS_OUT/sub/pool.txt" ] || { echo "FAILED: OpenZFS /sub/pool.txt not extracted"; cat "$ZFS_OUT/testdisk.log" || true; exit 1; }
 grep -q "^openzfs-zpl-lz4-recovered-payload$" "$ZFS_OUT/sub/pool.txt" || { echo "FAILED: OpenZFS content mismatch"; exit 1; }
+
+BCH_LIST="$("$TESTDISK" /list "$BCH_IMG" 2>&1)"
+echo "$BCH_LIST" | grep -qi "Bcachefs" || { echo "FAILED: Bcachefs not detected in /list"; echo "$BCH_LIST"; exit 1; }
+BCH_OUT="$TMP_DIR/bch_extract"
+mkdir -p "$BCH_OUT"
+(cd "$BCH_OUT" && TERM=xterm "$TESTDISK" /log /cmd "$BCH_IMG" advanced,list,recursive,filecopy,quit,quit >/dev/null 2>&1)
+[ -f "$BCH_OUT/inline.txt" ] || { echo "FAILED: Bcachefs /inline.txt not extracted"; cat "$BCH_OUT/testdisk.log" || true; exit 1; }
+grep -q "^bcachefs-inline-recovered-payload$" "$BCH_OUT/inline.txt" || { echo "FAILED: Bcachefs inline.txt content mismatch"; exit 1; }
+[ -f "$BCH_OUT/sub/data.bin" ] || { echo "FAILED: Bcachefs /sub/data.bin not extracted"; cat "$BCH_OUT/testdisk.log" || true; exit 1; }
+grep -q "^bcachefs-lz4-extent-recovered-payload$" "$BCH_OUT/sub/data.bin" || { echo "FAILED: Bcachefs sub/data.bin content mismatch"; exit 1; }
 echo "PASSED"
 
 echo "========================================================================"

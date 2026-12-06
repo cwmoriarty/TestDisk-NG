@@ -44,6 +44,7 @@
 #include "fat_common.h"
 #if !defined(DISABLED_FOR_FRAMAC)
 #include "apfs.h"
+#include "bcachefs.h"
 #include "bfs.h"
 #include "bsd.h"
 #include "btrfs.h"
@@ -151,6 +152,7 @@ static const char *get_partition_typename_none(const partition_t *partition);
 
 static const struct systypes none_sys_types[] = {
   {UP_APFS,	"APFS"},
+  {UP_BCACHEFS,	"Bcachefs"},
   {UP_BEOS,	"BeFS"},
   {UP_BTRFS,	"btrfs"},
   {UP_CRAMFS,	"CramFS"},
@@ -422,6 +424,9 @@ static int check_part_none(disk_t *disk_car,const int verbose,partition_t *parti
       break;
     case UP_BTRFS:
       ret=check_btrfs(disk_car, partition);
+      break;
+    case UP_BCACHEFS:
+      ret=check_bcachefs(disk_car, partition);
       break;
     case UP_CRAMFS:
       ret=check_cramfs(disk_car,partition,verbose);
