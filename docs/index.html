@@ -1,0 +1,508 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TestDisk-NG &amp; PhotoRec-NG — Partition Recovery &amp; File Carving</title>
+  <meta name="description" content="Terminal tools for partition recovery, Apple and Unix filesystem browsing, safety rollback journals, and signature-based file carving on macOS and Linux.">
+  <style>
+    :root {
+      --bg: #fafaf8;
+      --surface: #ffffff;
+      --surface-alt: #f3f4f1;
+      --border: #e2e4df;
+      --text: #1a1d1a;
+      --muted: #555c56;
+      --accent: #2d6a4f;
+      --accent-hover: #23533d;
+      --accent-soft: rgba(45, 106, 79, 0.11);
+      --on-accent: #ffffff;
+      --term-bg: #141715;
+      --term-border: #272d29;
+      --term-text: #e6ebe7;
+      --term-muted: #8a948c;
+      --term-accent: #74c69d;
+      --radius: 10px;
+      --max-w: 1040px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #101311;
+        --surface: #171b18;
+        --surface-alt: #1d221f;
+        --border: #2a312c;
+        --text: #edf0ed;
+        --muted: #9aa39c;
+        --accent: #74c69d;
+        --accent-hover: #8fd4b2;
+        --accent-soft: rgba(116, 198, 157, 0.14);
+        --on-accent: #0c1f17;
+        --term-bg: #0b0d0c;
+        --term-border: #252c27;
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    a:hover {
+      color: var(--accent-hover);
+      text-decoration: underline;
+    }
+
+    .wrap {
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Nav */
+    header {
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 60px;
+      gap: 16px;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 1rem;
+      color: var(--text);
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      text-decoration: none;
+    }
+    .brand:hover { text-decoration: none; color: var(--text); }
+    .version-pill {
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 0.92rem;
+    }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+
+    /* Hero */
+    .hero {
+      padding: 64px 0 48px;
+    }
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.05fr 1fr;
+      gap: 40px;
+      align-items: center;
+    }
+    @media (max-width: 860px) {
+      .hero-grid { grid-template-columns: 1fr; }
+      .hero { padding: 44px 0 36px; }
+    }
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(2rem, 4vw, 2.75rem);
+      line-height: 1.12;
+      letter-spacing: -0.025em;
+    }
+    .lead {
+      margin: 0 0 24px;
+      font-size: 1.08rem;
+      color: var(--muted);
+      max-width: 52ch;
+    }
+
+    /* Install box */
+    .install-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 12px 10px 16px;
+      margin-bottom: 16px;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+    }
+    .install-bar code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.92rem;
+      color: var(--text);
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+    .install-bar .prompt {
+      color: var(--accent);
+      user-select: none;
+      margin-right: 6px;
+      font-weight: 600;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      padding: 9px 16px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+      text-decoration: none;
+    }
+    .btn:hover { text-decoration: none; }
+    .btn-primary {
+      background: var(--accent);
+      color: var(--on-accent);
+    }
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      color: var(--on-accent);
+    }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .btn-secondary:hover {
+      background: var(--surface-alt);
+      color: var(--text);
+    }
+    .btn-copy {
+      padding: 6px 12px;
+      font-size: 0.82rem;
+      flex-shrink: 0;
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    /* Terminal Preview */
+    .terminal {
+      background: var(--term-bg);
+      color: var(--term-text);
+      border: 1px solid var(--term-border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.78rem;
+      line-height: 1.45;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+    }
+    .term-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--term-border);
+      color: var(--term-muted);
+      font-size: 0.75rem;
+    }
+    .term-dots {
+      display: flex;
+      gap: 6px;
+    }
+    .term-dots span {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--term-border);
+    }
+    .term-body {
+      padding: 14px 16px;
+      margin: 0;
+      overflow-x: auto;
+    }
+    .t-accent { color: var(--term-accent); font-weight: 600; }
+    .t-muted { color: var(--term-muted); }
+    .t-sel {
+      background: var(--term-accent);
+      color: #0c1f17;
+      font-weight: 700;
+      padding: 0 4px;
+      border-radius: 2px;
+    }
+
+    /* Sections */
+    section {
+      padding: 48px 0;
+      border-top: 1px solid var(--border);
+    }
+    h2 {
+      margin: 0 0 8px;
+      font-size: 1.5rem;
+      letter-spacing: -0.02em;
+    }
+    .section-sub {
+      margin: 0 0 28px;
+      color: var(--muted);
+      font-size: 0.98rem;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+    }
+    @media (max-width: 860px) {
+      .grid { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 560px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+    }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 1rem;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .card .tag {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .card p {
+      margin: 0;
+      font-size: 0.92rem;
+      color: var(--muted);
+    }
+
+    /* Quickstart */
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 18px;
+    }
+    @media (max-width: 720px) {
+      .steps { grid-template-columns: 1fr; }
+    }
+    .step-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+    }
+    .step-card h3 {
+      margin: 0 0 10px;
+      font-size: 0.96rem;
+    }
+    .step-card pre {
+      margin: 0;
+      padding: 12px 14px;
+      background: var(--surface-alt);
+      border-radius: 8px;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.84rem;
+      color: var(--text);
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 0 40px;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    .footer-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="#">
+        TestDisk-NG
+        <span class="version-pill">v7.5.0-ng</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#install">Install</a>
+        <a href="https://github.com/cwmoriarty/TestDisk-NG/releases/latest">Releases</a>
+        <a href="https://github.com/cwmoriarty/TestDisk-NG">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="wrap hero">
+      <div class="hero-grid">
+        <div>
+          <h1>Recover lost partitions and files without guesswork.</h1>
+          <p class="lead">
+            TestDisk-NG and PhotoRec-NG bring a clean terminal interface, automatic pre-write rollback snapshots, and built-in Apple and Unix filesystem browsing to macOS and Linux.
+          </p>
+
+          <div class="install-bar">
+            <code><span class="prompt">$</span><span id="brew-cmd">brew install cwmoriarty/tap/testdisk-ng</span></code>
+            <button class="btn btn-primary btn-copy" type="button" id="copy-btn">Copy</button>
+          </div>
+
+          <div class="cta-row">
+            <a class="btn btn-primary" href="https://github.com/cwmoriarty/TestDisk-NG/releases/latest">Download v7.5.0-ng</a>
+            <a class="btn btn-secondary" href="https://github.com/cwmoriarty/TestDisk-NG">View Source on GitHub</a>
+          </div>
+        </div>
+
+        <div class="terminal" aria-label="TestDisk-NG terminal preview">
+          <div class="term-bar">
+            <div class="term-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+            <span>sudo testdisk-ng</span>
+            <span>macOS / Linux</span>
+          </div>
+          <pre class="term-body"><span class="t-accent">TestDisk-NG 7.5.0</span>  <span class="t-muted">|  Media Selection  |  root</span>
+<span class="t-muted">────────────────────────────────────────────────────</span>
+<span class="t-sel">&gt; [NVMe] /dev/rdisk0    1.0 TB  APPLE SSD AP1024R</span>
+  [USB ] /dev/rdisk4    4.0 TB  External Backup
+  [SD  ] /dev/rdisk5   64.0 GB  SDXC Card
+
+<span class="t-muted">Live Media Inspector</span>
+  Protocol:     <span class="t-accent">PCIe NVMe</span>  (4096 B physical)
+  Partition:    EFI GPT (APFS, HFS+, FAT32)
+  SMART Health: <span class="t-accent">Verified (Healthy)</span>
+  Rollback:     Auto-snapshot enabled before write</pre>
+        </div>
+      </div>
+    </div>
+
+    <section id="features">
+      <div class="wrap">
+        <h2>Built for real drive recovery</h2>
+        <p class="section-sub">Everything needed to inspect, browse, carve, and repair damaged drives safely from the terminal.</p>
+
+        <div class="grid">
+          <article class="card">
+            <h3>Apple Filesystems <span class="tag">apple-explorer</span></h3>
+            <p>Browse and copy files directly from HFS, HFS+/HFSX (with Time Machine hard-link and <code>decmpfs</code> support), and APFS snapshots.</p>
+          </article>
+
+          <article class="card">
+            <h3>Unix, F2FS &amp; ZFS <span class="tag">legacyfs</span></h3>
+            <p>Read-only directory listing and file extraction across F2FS, OpenZFS, Btrfs, XFS, ReiserFS, CramFS, JFS, UFS/UFS2, UDF, ISO9660, and SysV.</p>
+          </article>
+
+          <article class="card">
+            <h3>Safety Rollback <span class="tag">--undo</span></h3>
+            <p>Captures critical MBR and GPT sectors before every write. Revert changes in one command with CRC32 integrity verification.</p>
+          </article>
+
+          <article class="card">
+            <h3>PhotoRec-NG Carving <span class="tag">480+ types</span></h3>
+            <p>Recover lost photos, RAW images (DNG, CR2, CR3, ARW, NEF), videos, and documents with metadata-based file naming.</p>
+          </article>
+
+          <article class="card">
+            <h3>Hardware &amp; S.M.A.R.T. <span class="tag">live</span></h3>
+            <p>Inspect bus type, sector sizing (512e vs 4Kn), partition maps, and controller S.M.A.R.T. health right in the drive list.</p>
+          </article>
+
+          <article class="card">
+            <h3>Bad-Sector Protection <span class="tag">resilient</span></h3>
+            <p>Tracks consecutive read errors so failing drives log bad blocks cleanly instead of locking up your recovery session.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="wrap">
+        <h2>Install in seconds</h2>
+        <p class="section-sub">Install via Homebrew on macOS or Linux, or download pre-compiled release archives.</p>
+
+        <div class="steps">
+          <div class="step-card">
+            <h3>1. Install with Homebrew</h3>
+            <pre>brew tap cwmoriarty/tap
+brew install testdisk-ng</pre>
+          </div>
+
+          <div class="step-card">
+            <h3>2. Launch partition recovery</h3>
+            <pre>sudo testdisk-ng
+sudo testdisk-ng /list</pre>
+          </div>
+
+          <div class="step-card">
+            <h3>3. Carve lost files with PhotoRec-NG</h3>
+            <pre>sudo photorec-ng</pre>
+          </div>
+
+          <div class="step-card">
+            <h3>4. Undo a partition write anytime</h3>
+            <pre>sudo testdisk-ng --undo testdisk_undo_*.bin</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap footer-row">
+      <div>
+        Built on TestDisk &amp; PhotoRec by <a href="https://www.cgsecurity.org">Christophe GRENIER</a>. Maintained by <a href="https://github.com/cwmoriarty">Christopher W Moriarty</a>.
+      </div>
+      <div>
+        GPL-2.0-or-later &middot; <a href="https://github.com/cwmoriarty/TestDisk-NG">GitHub</a> &middot; <a href="https://github.com/cwmoriarty/homebrew-tap">Homebrew Tap</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const btn = document.getElementById('copy-btn');
+    const cmd = document.getElementById('brew-cmd').textContent;
+    btn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(cmd);
+        btn.textContent = 'Copied';
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1800);
+      } catch {
+        btn.textContent = 'Copy';
+      }
+    });
+  </script>
+</body>
+</html>

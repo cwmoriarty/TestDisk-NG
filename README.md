@@ -6,6 +6,8 @@
 
 **TestDisk-NG** and **PhotoRec-NG** are terminal tools for partition recovery, filesystem inspection, directory extraction, and signature-based file carving.
 
+**Homepage**: [https://cwmoriarty.github.io/TestDisk-NG/](https://cwmoriarty.github.io/TestDisk-NG/)
+
 Built on the foundation created by Christophe GRENIER, this edition provides an updated text user interface, automated safety rollback journals before disk writes, Apple and Unix filesystem browsing via embedded `apple-explorer` and `legacyfs` libraries, S.M.A.R.T. controller inspection, bad-sector read protection, and pre-compiled releases for macOS and Linux.
 
 ---
@@ -28,10 +30,23 @@ Built on the foundation created by Christophe GRENIER, this edition provides an 
 
 ### Homebrew (macOS and Linux)
 
-Install via the tap:
+Install directly from the Homebrew tap:
 
 ```bash
 brew install cwmoriarty/tap/testdisk-ng
+```
+
+Or add the tap first:
+
+```bash
+brew tap cwmoriarty/tap
+brew install testdisk-ng
+```
+
+To upgrade to the latest release:
+
+```bash
+brew upgrade cwmoriarty/tap/testdisk-ng
 ```
 
 ### Pre-Compiled Release Binaries
