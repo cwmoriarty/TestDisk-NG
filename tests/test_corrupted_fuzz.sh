@@ -33,8 +33,8 @@ echo " Starting Corrupted-Image and Sanitizer Fuzz Suite"
 echo " Working directory: $TMP_DIR"
 echo "========================================================================"
 
-# Part 1: Compile embedded legacyfs v0.4.0 with ASan and UBSan and run 2,500 mutations
-echo -n "[Fuzz 1/3] Running 2,500 ASan/UBSan in-process legacyfs v0.4.0 mutations... "
+# Part 1: Compile embedded legacyfs v0.5.0 with ASan and UBSan and run 2,500 mutations
+echo -n "[Fuzz 1/3] Running 2,500 ASan/UBSan in-process legacyfs v0.5.0 mutations... "
 
 FUZZ_SRC="$TMP_DIR/fuzz_legacyfs_runner.c"
 FUZZ_BIN="$TMP_DIR/fuzz_legacyfs_runner"
@@ -142,7 +142,8 @@ static void fuzz_one_input(const uint8_t *data, size_t size)
       LEGACYFS_KIND_ROMFS, LEGACYFS_KIND_ISO9660, LEGACYFS_KIND_SQUASHFS,
       LEGACYFS_KIND_EROFS, LEGACYFS_KIND_UFS, LEGACYFS_KIND_JFS,
       LEGACYFS_KIND_SYSV, LEGACYFS_KIND_BTRFS, LEGACYFS_KIND_XFS,
-      LEGACYFS_KIND_UDF, LEGACYFS_KIND_F2FS, LEGACYFS_KIND_ZFS
+      LEGACYFS_KIND_UDF, LEGACYFS_KIND_F2FS, LEGACYFS_KIND_ZFS,
+      LEGACYFS_KIND_BCACHEFS
     };
     legacyfs_kind_t forced = mountable[data[0] % (sizeof(mountable) / sizeof(mountable[0]))];
     legacyfs_t *fs = NULL;
@@ -170,7 +171,7 @@ static void seed_corrupted_template(uint8_t *buf, size_t cap, uint32_t variant, 
   uint32_t mutations;
   uint32_t m;
   memset(buf, 0, cap);
-  switch(variant % 13U)
+  switch(variant % 14U)
   {
     case 0:
       if(cap >= 70000)
@@ -275,6 +276,19 @@ static void seed_corrupted_template(uint8_t *buf, size_t cap, uint32_t variant, 
         buf[256 * 512 + 20] = 32;
       }
       break;
+    case 13:
+      if(cap >= 16384)
+      {
+        static const uint8_t bch_magic[16] = {
+          0xc6, 0x85, 0x73, 0xf6, 0x66, 0xce, 0x90, 0xa9,
+          0xd9, 0x6a, 0x60, 0xcf, 0x80, 0x3d, 0xf7, 0xef
+        };
+        memcpy(buf + 4096 + 24, bch_magic, 16);
+        buf[4096 + 120] = 8;
+        buf[4096 + 123] = 1;
+        buf[4096 + 144 + 1] = 0x80;
+      }
+      break;
   }
 
   mutations = 8U + (uint32_t)(xorshift64(rng) % 64U);
@@ -344,6 +358,7 @@ LFS_SRCS=(
   "$LFS_DIR/fs_udf.c"
   "$LFS_DIR/fs_f2fs.c"
   "$LFS_DIR/fs_zfs.c"
+  "$LFS_DIR/fs_bcachefs.c"
 )
 
 "$CC_BIN" -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \

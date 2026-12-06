@@ -34,6 +34,7 @@
 #include "exfat.h"
 #if !defined(DISABLED_FOR_FRAMAC)
 #include "apfs.h"
+#include "bcachefs.h"
 #include "bfs.h"
 #include "bsd.h"
 #include "btrfs.h"
@@ -327,6 +328,8 @@ int search_type_8(unsigned char *buffer, disk_t *disk,partition_t *partition,con
       return 1;
     }
   }
+  if(recover_bcachefs(disk, buffer, partition)==0)
+    return 1;
 #endif
   return 0;
 }
@@ -449,6 +452,7 @@ int check_linux(disk_t *disk, partition_t *partition, const int verbose)
       check_xfs(disk, partition, verbose)==0 ||
       check_LUKS(disk, partition)==0 ||
       check_btrfs(disk, partition)==0 ||
+      check_bcachefs(disk, partition)==0 ||
       check_f2fs(disk, partition)==0 ||
       check_gfs2(disk, partition)==0 ||
       check_ZFS(disk, partition)==0)

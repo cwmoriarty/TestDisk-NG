@@ -140,6 +140,7 @@ static int is_linux(const partition_t *partition)
     return 1;
   switch(partition->upart_type)
   {
+    case UP_BCACHEFS:
     case UP_BTRFS:
     case UP_CRAMFS:
     case UP_EXT2:

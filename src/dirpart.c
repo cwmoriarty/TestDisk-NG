@@ -97,6 +97,7 @@ static dir_partition_t dir_partition_init(disk_t *disk, const partition_t *parti
       if(res!=DIR_PART_OK)
         res=dir_partition_legacyfs_init(disk, partition, dir_data, verbose);
       return res;
+    case UP_BCACHEFS:
     case UP_BTRFS:
     case UP_CRAMFS:
     case UP_F2FS:
