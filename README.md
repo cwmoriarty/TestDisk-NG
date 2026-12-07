@@ -17,6 +17,12 @@ Built on Christophe Grenier's TestDisk/PhotoRec foundation, with an updated term
 brew install cwmoriarty/tap/testdisk-ng
 ```
 
+> [!NOTE]
+> If Homebrew says `Refusing to load formula ... from untrusted tap`, trust the tap once, then install again:
+> ```bash
+> brew trust cwmoriarty/tap
+> ```
+
 ### Prebuilt Binaries
 Download the archive for macOS (`arm64`) or Linux (`x86_64`) from [Releases](https://github.com/cwmoriarty/TestDisk-NG/releases/latest):
 ```bash
