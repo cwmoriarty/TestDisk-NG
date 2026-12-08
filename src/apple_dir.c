@@ -37,6 +37,8 @@ struct apple_dir_state
   uint32_t *parent_slots;
   uint32_t slot_count;
   uint32_t slot_cap;
+  uint32_t *ht_slots;
+  uint32_t ht_cap;
 };
 
 static int apple_td_read_cb(void *io_ctx, uint64_t offset, size_t length, void *buffer)
@@ -104,16 +106,58 @@ static int apple_td_read_cb(void *io_ctx, uint64_t offset, size_t length, void *
   }
 }
 
+static uint32_t aex_hash_u64(uint64_t x)
+{
+  x ^= x >> 33;
+  x *= 0xff51afd7ed558ccdULL;
+  x ^= x >> 33;
+  x *= 0xc4ceb9fe1a85ec53ULL;
+  x ^= x >> 33;
+  return (uint32_t)x;
+}
+
+static int aex_ht_grow(struct apple_dir_state *as)
+{
+  const uint32_t new_cap = (as->ht_cap == 0U) ? 512U : (as->ht_cap * 2U);
+  uint32_t *new_ht;
+  uint32_t s;
+  uint32_t mask;
+
+  if (new_cap <= as->ht_cap || (size_t)new_cap > SIZE_MAX / sizeof(uint32_t))
+    return -1;
+  new_ht = (uint32_t *)calloc((size_t)new_cap, sizeof(uint32_t));
+  if (new_ht == NULL)
+    return -1;
+  mask = new_cap - 1U;
+  for (s = 2U; s < as->slot_count; s++)
+  {
+    uint32_t idx = aex_hash_u64(as->ino_slots[s]) & mask;
+    while (new_ht[idx] != 0U)
+      idx = (idx + 1U) & mask;
+    new_ht[idx] = s;
+  }
+  free(as->ht_slots);
+  as->ht_slots = new_ht;
+  as->ht_cap = new_cap;
+  return 0;
+}
+
 static uint32_t intern_aex_ino(struct apple_dir_state *as, uint64_t aex_ino, uint32_t parent_slot)
 {
-  uint32_t i;
-  for (i = 2; i < as->slot_count; i++)
+  if (as->ht_slots != NULL && as->ht_cap > 0U)
   {
-    if (as->ino_slots[i] == aex_ino)
+    const uint32_t mask = as->ht_cap - 1U;
+    uint32_t idx = aex_hash_u64(aex_ino) & mask;
+    while (as->ht_slots[idx] != 0U)
     {
-      if (i > 2U && parent_slot >= 2U && i != parent_slot)
-        as->parent_slots[i] = parent_slot;
-      return i;
+      const uint32_t s = as->ht_slots[idx];
+      if (as->ino_slots[s] == aex_ino)
+      {
+        if (s > 2U && parent_slot >= 2U && s != parent_slot)
+          as->parent_slots[s] = parent_slot;
+        return s;
+      }
+      idx = (idx + 1U) & mask;
     }
   }
   if (as->slot_count >= as->slot_cap)
@@ -145,10 +189,21 @@ static uint32_t intern_aex_ino(struct apple_dir_state *as, uint64_t aex_ino, uin
     as->parent_slots = new_parents;
     as->slot_cap = new_cap;
   }
+  if (as->ht_slots == NULL || as->ht_cap == 0U ||
+      (uint64_t)(as->slot_count + 1U) * 10ULL >= (uint64_t)as->ht_cap * 7ULL)
+  {
+    if (aex_ht_grow(as) != 0)
+      return 2U;
+  }
   {
     const uint32_t slot = as->slot_count++;
+    const uint32_t mask = as->ht_cap - 1U;
+    uint32_t idx = aex_hash_u64(aex_ino) & mask;
     as->ino_slots[slot] = aex_ino;
     as->parent_slots[slot] = (parent_slot >= 2U) ? parent_slot : 2U;
+    while (as->ht_slots[idx] != 0U)
+      idx = (idx + 1U) & mask;
+    as->ht_slots[idx] = slot;
     return slot;
   }
 }
@@ -365,6 +420,7 @@ static void dir_partition_apple_close(dir_data_t *dir_data)
     return;
   if (as->fs != NULL)
     aex_close(as->fs);
+  free(as->ht_slots);
   free(as->ino_slots);
   free(as->parent_slots);
   free(as);
@@ -443,9 +499,12 @@ dir_partition_t dir_partition_apple_init(
   as->slot_cap = 256U;
   as->ino_slots = (uint64_t *)calloc(as->slot_cap, sizeof(uint64_t));
   as->parent_slots = (uint32_t *)calloc(as->slot_cap, sizeof(uint32_t));
-  if (as->ino_slots == NULL || as->parent_slots == NULL)
+  as->ht_cap = 512U;
+  as->ht_slots = (uint32_t *)calloc(as->ht_cap, sizeof(uint32_t));
+  if (as->ino_slots == NULL || as->parent_slots == NULL || as->ht_slots == NULL)
   {
     aex_close(as->fs);
+    free(as->ht_slots);
     free(as->ino_slots);
     free(as->parent_slots);
     free(as);

@@ -3,9 +3,9 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LEGACYFS_VERSION="0.5.0"
+LEGACYFS_VERSION="0.5.1"
 LEGACYFS_URL="https://github.com/cwmoriarty/legacyfs/archive/refs/tags/v${LEGACYFS_VERSION}.tar.gz"
-LEGACYFS_SHA256="7eb82dff925136550f2fe5d26ce4856140505e8af1d354973139c8d6cc754c50"
+LEGACYFS_SHA256="4b08f282f6d59f83040f0bfabe646287debec390f2a6dfee9dce9e861fbb4b9e"
 
 TMP_WORK="$(mktemp -d /tmp/sync_legacyfs_XXXXXX)"
 trap 'rm -rf "$TMP_WORK"' EXIT
