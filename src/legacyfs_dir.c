@@ -3,6 +3,7 @@
 #endif
 
 #include <stdio.h>
+#include <limits.h>
 #ifdef HAVE_STDLIB_H
 #include <stdlib.h>
 #endif
@@ -48,8 +49,8 @@ static int legacyfs_td_read_cb(void *io_ctx, uint64_t offset, size_t length, voi
     return 0;
   if (length > (64U << 20))
     return -EIO;
-  if (ls->slice_size > 0 &&
-      (offset > ls->slice_size || ls->slice_size - offset < (uint64_t)length))
+  if (ls->slice_size == 0 ||
+      offset > ls->slice_size || ls->slice_size - offset < (uint64_t)length)
     return -EIO;
   if (UINT64_MAX - ls->partition->part_offset < offset)
     return -EIO;
@@ -66,14 +67,31 @@ static int legacyfs_td_read_cb(void *io_ctx, uint64_t offset, size_t length, voi
 
   {
     const uint64_t aligned_start = (abs_off / sector_sz) * sector_sz;
-    const uint64_t end = abs_off + (uint64_t)length;
-    const uint64_t aligned_end = ((end + sector_sz - 1ULL) / sector_sz) * sector_sz;
-    const size_t aligned_len = (size_t)(aligned_end - aligned_start);
-    unsigned char *bounce = (unsigned char *)MALLOC(aligned_len);
-    const ssize_t got = ls->disk_car->pread(ls->disk_car, bounce, (unsigned int)aligned_len, aligned_start);
-    const size_t head_skip = (size_t)(abs_off - aligned_start);
+    uint64_t end;
+    uint64_t aligned_end;
+    uint64_t aligned_len_u64;
+    size_t aligned_len;
+    unsigned char *bounce;
+    ssize_t got;
+    size_t head_skip;
 
-    if (got < 0 || (size_t)got < head_skip + length)
+    if (UINT64_MAX - abs_off < (uint64_t)length)
+      return -EIO;
+    end = abs_off + (uint64_t)length;
+    if (UINT64_MAX - end < (uint64_t)(sector_sz - 1U))
+      return -EIO;
+    aligned_end = ((end + (uint64_t)(sector_sz - 1U)) / sector_sz) * sector_sz;
+    if (aligned_end <= aligned_start)
+      return -EIO;
+    aligned_len_u64 = aligned_end - aligned_start;
+    if (aligned_len_u64 > (uint64_t)UINT_MAX || aligned_len_u64 > (uint64_t)SIZE_MAX)
+      return -EIO;
+    aligned_len = (size_t)aligned_len_u64;
+    bounce = (unsigned char *)MALLOC(aligned_len);
+    got = ls->disk_car->pread(ls->disk_car, bounce, (unsigned int)aligned_len, aligned_start);
+    head_skip = (size_t)(abs_off - aligned_start);
+
+    if (got < 0 || (size_t)got < head_skip || (size_t)got - head_skip < length)
     {
       free(bounce);
       return -EIO;
@@ -97,15 +115,27 @@ static uint32_t intern_lfs_ino(struct legacyfs_dir_state *ls, uint64_t lfs_ino, 
     const uint32_t new_cap = (ls->slot_cap == 0) ? 256U : (ls->slot_cap * 2U);
     uint64_t *new_inos;
     uint32_t *new_parents;
-    if (new_cap <= ls->slot_cap)
+    if (new_cap <= ls->slot_cap ||
+        (size_t)new_cap > SIZE_MAX / sizeof(uint64_t) ||
+        (size_t)new_cap > SIZE_MAX / sizeof(uint32_t))
       return 2U;
-    new_inos = (uint64_t *)realloc(ls->ino_slots, (size_t)new_cap * sizeof(uint64_t));
+    new_inos = (uint64_t *)malloc((size_t)new_cap * sizeof(uint64_t));
     if (new_inos == NULL)
       return 2U;
-    ls->ino_slots = new_inos;
-    new_parents = (uint32_t *)realloc(ls->parent_slots, (size_t)new_cap * sizeof(uint32_t));
+    new_parents = (uint32_t *)malloc((size_t)new_cap * sizeof(uint32_t));
     if (new_parents == NULL)
+    {
+      free(new_inos);
       return 2U;
+    }
+    if (ls->slot_count > 0)
+    {
+      memcpy(new_inos, ls->ino_slots, (size_t)ls->slot_count * sizeof(uint64_t));
+      memcpy(new_parents, ls->parent_slots, (size_t)ls->slot_count * sizeof(uint32_t));
+    }
+    free(ls->ino_slots);
+    free(ls->parent_slots);
+    ls->ino_slots = new_inos;
     ls->parent_slots = new_parents;
     ls->slot_cap = new_cap;
   }
@@ -394,6 +424,11 @@ dir_partition_t dir_partition_legacyfs_init(
     ls->slice_size = partition->part_size;
   else if (disk_car->disk_size > partition->part_offset)
     ls->slice_size = disk_car->disk_size - partition->part_offset;
+  if (ls->slice_size == 0)
+  {
+    free(ls);
+    return DIR_PART_EIO;
+  }
 
   rc = legacyfs_open_io(&legacyfs_td_read_cb, ls, ls->slice_size, LEGACYFS_KIND_UNKNOWN, &ls->fs);
   if (rc != 0 || ls->fs == NULL)

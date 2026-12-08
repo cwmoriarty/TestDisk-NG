@@ -56,7 +56,12 @@ int write_MBR_code(disk_t *disk_car)
   if(ask_YN(stdscr)!=0 && ask_confirmation("Write a new copy of MBR code, confirm ? (Y/N)")!=0)
   {
     char rollback_file[256] = "";
-    safety_rollback_backup(disk_car, "Write MBR Code", rollback_file, sizeof(rollback_file));
+    if(safety_rollback_backup(disk_car, "Write MBR Code", rollback_file, sizeof(rollback_file)) != 0)
+    {
+      log_error("Safety rollback backup failed; aborting MBR code write.\n");
+      display_message("Safety rollback backup failed! MBR code write aborted.\n");
+      return 3;
+    }
     if(disk_car->arch->write_MBR_code(disk_car))
     {
       display_message("Write error: Can't write new MBR code.\n");
@@ -85,7 +90,11 @@ int write_MBR_code(disk_t *disk_car)
     return 1;
   }
   char rollback_file[256] = "";
-  safety_rollback_backup(disk_car, "Write MBR Code", rollback_file, sizeof(rollback_file));
+  if(safety_rollback_backup(disk_car, "Write MBR Code", rollback_file, sizeof(rollback_file)) != 0)
+  {
+    log_error("Safety rollback backup failed; aborting MBR code write.\n");
+    return 3;
+  }
   if(disk_car->arch->write_MBR_code(disk_car))
   {
     log_error("Write error: Can't write new MBR code.\n");
