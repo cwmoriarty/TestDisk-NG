@@ -77,6 +77,7 @@
 #include <sys/disk.h>
 #endif
 #if defined(__APPLE__)
+#include <sys/wait.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/storage/IOMedia.h>
@@ -1390,6 +1391,69 @@ static int scsi_query_product_info (const int sg_fd, char **vendor, char **produ
 }
 #endif
 
+#if defined(__APPLE__)
+static FILE *popen_diskutil_read(char *const argv[], pid_t *out_pid)
+{
+  int pipefd[2];
+  pid_t pid;
+
+  *out_pid = -1;
+  if(pipe(pipefd) != 0)
+    return NULL;
+
+  pid = fork();
+  if(pid < 0)
+  {
+    close(pipefd[0]);
+    close(pipefd[1]);
+    return NULL;
+  }
+  if(pid == 0)
+  {
+    int devnull;
+    close(pipefd[0]);
+    if(dup2(pipefd[1], STDOUT_FILENO) < 0)
+      _exit(127);
+    close(pipefd[1]);
+    devnull = open("/dev/null", O_WRONLY);
+    if(devnull >= 0)
+    {
+      (void)dup2(devnull, STDERR_FILENO);
+      if(devnull != STDERR_FILENO)
+        close(devnull);
+    }
+    execv("/usr/sbin/diskutil", argv);
+    _exit(127);
+  }
+  close(pipefd[1]);
+  {
+    FILE *f = fdopen(pipefd[0], "r");
+    if(f == NULL)
+    {
+      close(pipefd[0]);
+      while(waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+      {
+      }
+      return NULL;
+    }
+    *out_pid = pid;
+    return f;
+  }
+}
+
+static void pclose_diskutil_read(FILE *f, pid_t pid)
+{
+  if(f != NULL)
+    fclose(f);
+  if(pid > 0)
+  {
+    while(waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+    {
+    }
+  }
+}
+#endif
+
 #ifndef DJGPP
 /*@
   @ requires \valid(dev);
@@ -1529,14 +1593,14 @@ static void disk_get_model(const int hd_h, disk_t *dev, const unsigned int verbo
 #if defined(__APPLE__)
   if(dev->model!=NULL)
     return;
-  if(dev->device!=NULL)
+  if(dev->device!=NULL && dev->device[0] != '\0' && dev->device[0] != '-')
   {
-    char cmd[256];
     char line[512];
     char vols[256] = "";
     int in_vols = 0;
-    snprintf(cmd, sizeof(cmd), "diskutil list -plist %s 2>/dev/null", dev->device);
-    FILE *f = popen(cmd, "r");
+    pid_t pid = -1;
+    char *argv_list[] = { (char *)"diskutil", (char *)"list", (char *)"-plist", (char *)dev->device, NULL };
+    FILE *f = popen_diskutil_read(argv_list, &pid);
     if(f != NULL)
     {
       while(fgets(line, sizeof(line), f) != NULL)
@@ -1565,12 +1629,12 @@ static void disk_get_model(const int hd_h, disk_t *dev, const unsigned int verbo
           }
         }
       }
-      pclose(f);
+      pclose_diskutil_read(f, pid);
     }
     if(vols[0] == '\0')
     {
-      snprintf(cmd, sizeof(cmd), "diskutil info %s 2>/dev/null", dev->device);
-      f = popen(cmd, "r");
+      char *argv_info[] = { (char *)"diskutil", (char *)"info", (char *)dev->device, NULL };
+      f = popen_diskutil_read(argv_info, &pid);
       if(f != NULL)
       {
         while(fgets(line, sizeof(line), f) != NULL)
@@ -1585,6 +1649,7 @@ static void disk_get_model(const int hd_h, disk_t *dev, const unsigned int verbo
             if(strstr(p, "Not applicable") == NULL && *p != '\0')
             {
               strncpy(vols, p, sizeof(vols) - 1);
+              vols[sizeof(vols) - 1] = '\0';
               break;
             }
           }
@@ -1595,10 +1660,13 @@ static void disk_get_model(const int hd_h, disk_t *dev, const unsigned int verbo
             char *nl = strchr(p, '\n');
             if(nl) *nl = '\0';
             if(*p != '\0')
+            {
               strncpy(vols, p, sizeof(vols) - 1);
+              vols[sizeof(vols) - 1] = '\0';
+            }
           }
         }
-        pclose(f);
+        pclose_diskutil_read(f, pid);
       }
     }
     if(vols[0] != '\0')

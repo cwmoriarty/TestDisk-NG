@@ -3,6 +3,7 @@
 #endif
 
 #include <stdio.h>
+#include <limits.h>
 #ifdef HAVE_STDLIB_H
 #include <stdlib.h>
 #endif
@@ -50,8 +51,8 @@ static int apple_td_read_cb(void *io_ctx, uint64_t offset, size_t length, void *
     return 0;
   if (length > (64U << 20))
     return -EIO;
-  if (as->slice_size > 0 &&
-      (offset > as->slice_size || as->slice_size - offset < (uint64_t)length))
+  if (as->slice_size == 0 ||
+      offset > as->slice_size || as->slice_size - offset < (uint64_t)length)
     return -EIO;
   if (UINT64_MAX - as->partition->part_offset < offset)
     return -EIO;
@@ -68,14 +69,31 @@ static int apple_td_read_cb(void *io_ctx, uint64_t offset, size_t length, void *
 
   {
     const uint64_t aligned_start = (abs_off / sector_sz) * sector_sz;
-    const uint64_t end = abs_off + (uint64_t)length;
-    const uint64_t aligned_end = ((end + sector_sz - 1ULL) / sector_sz) * sector_sz;
-    const size_t aligned_len = (size_t)(aligned_end - aligned_start);
-    unsigned char *bounce = (unsigned char *)MALLOC(aligned_len);
-    const ssize_t got = as->disk_car->pread(as->disk_car, bounce, (unsigned int)aligned_len, aligned_start);
-    const size_t head_skip = (size_t)(abs_off - aligned_start);
+    uint64_t end;
+    uint64_t aligned_end;
+    uint64_t aligned_len_u64;
+    size_t aligned_len;
+    unsigned char *bounce;
+    ssize_t got;
+    size_t head_skip;
 
-    if (got < 0 || (size_t)got < head_skip + length)
+    if (UINT64_MAX - abs_off < (uint64_t)length)
+      return -EIO;
+    end = abs_off + (uint64_t)length;
+    if (UINT64_MAX - end < (uint64_t)(sector_sz - 1U))
+      return -EIO;
+    aligned_end = ((end + (uint64_t)(sector_sz - 1U)) / sector_sz) * sector_sz;
+    if (aligned_end <= aligned_start)
+      return -EIO;
+    aligned_len_u64 = aligned_end - aligned_start;
+    if (aligned_len_u64 > (uint64_t)UINT_MAX || aligned_len_u64 > (uint64_t)SIZE_MAX)
+      return -EIO;
+    aligned_len = (size_t)aligned_len_u64;
+    bounce = (unsigned char *)MALLOC(aligned_len);
+    got = as->disk_car->pread(as->disk_car, bounce, (unsigned int)aligned_len, aligned_start);
+    head_skip = (size_t)(abs_off - aligned_start);
+
+    if (got < 0 || (size_t)got < head_skip || (size_t)got - head_skip < length)
     {
       free(bounce);
       return -EIO;
@@ -101,14 +119,29 @@ static uint32_t intern_aex_ino(struct apple_dir_state *as, uint64_t aex_ino, uin
   if (as->slot_count >= as->slot_cap)
   {
     const uint32_t new_cap = (as->slot_cap == 0) ? 256U : (as->slot_cap * 2U);
-    uint64_t *new_inos = (uint64_t *)realloc(as->ino_slots, (size_t)new_cap * sizeof(uint64_t));
+    uint64_t *new_inos;
     uint32_t *new_parents;
+    if (new_cap <= as->slot_cap ||
+        (size_t)new_cap > SIZE_MAX / sizeof(uint64_t) ||
+        (size_t)new_cap > SIZE_MAX / sizeof(uint32_t))
+      return 2U;
+    new_inos = (uint64_t *)malloc((size_t)new_cap * sizeof(uint64_t));
     if (new_inos == NULL)
       return 2U;
-    as->ino_slots = new_inos;
-    new_parents = (uint32_t *)realloc(as->parent_slots, (size_t)new_cap * sizeof(uint32_t));
+    new_parents = (uint32_t *)malloc((size_t)new_cap * sizeof(uint32_t));
     if (new_parents == NULL)
+    {
+      free(new_inos);
       return 2U;
+    }
+    if (as->slot_count > 0)
+    {
+      memcpy(new_inos, as->ino_slots, (size_t)as->slot_count * sizeof(uint64_t));
+      memcpy(new_parents, as->parent_slots, (size_t)as->slot_count * sizeof(uint32_t));
+    }
+    free(as->ino_slots);
+    free(as->parent_slots);
+    as->ino_slots = new_inos;
     as->parent_slots = new_parents;
     as->slot_cap = new_cap;
   }
@@ -388,6 +421,11 @@ dir_partition_t dir_partition_apple_init(
     as->slice_size = partition->part_size;
   else if (disk_car->disk_size > partition->part_offset)
     as->slice_size = disk_car->disk_size - partition->part_offset;
+  if (as->slice_size == 0)
+  {
+    free(as);
+    return DIR_PART_EIO;
+  }
 
   rc = aex_open_io(&apple_td_read_cb, as, as->slice_size, NULL, &as->fs);
   if (rc != 0 || as->fs == NULL)

@@ -54,7 +54,12 @@ int write_clean_table(disk_t *disk_car)
   if(ask_YN(stdscr)!=0 && ask_confirmation("Clear partition table, confirm ? (Y/N)")!=0)
   {
     char rollback_file[256] = "";
-    safety_rollback_backup(disk_car, "Clear Partition Table", rollback_file, sizeof(rollback_file));
+    if(safety_rollback_backup(disk_car, "Clear Partition Table", rollback_file, sizeof(rollback_file)) != 0)
+    {
+      log_error("Safety rollback backup failed; aborting partition table clear.\n");
+      display_message("Safety rollback backup failed! Partition table clear aborted.\n");
+      return 3;
+    }
     if(disk_car->arch->erase_list_part(disk_car))
     {
       display_message("Write error: Can't clear partition table.\n");
@@ -83,7 +88,11 @@ int write_clean_table(disk_t *disk_car)
     return 1;
   }
   char rollback_file[256] = "";
-  safety_rollback_backup(disk_car, "Clear Partition Table", rollback_file, sizeof(rollback_file));
+  if(safety_rollback_backup(disk_car, "Clear Partition Table", rollback_file, sizeof(rollback_file)) != 0)
+  {
+    log_error("Safety rollback backup failed; aborting partition table clear.\n");
+    return 3;
+  }
   if(disk_car->arch->erase_list_part(disk_car))
   {
     log_error("Write error: Can't clear partition table.\n");

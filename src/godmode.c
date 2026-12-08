@@ -1509,7 +1509,13 @@ static int ask_write_partition_table(const list_part_t *list_part_org, disk_t *d
 	    )
 	  {
 	    char rollback_file[256] = "";
-	    safety_rollback_backup(disk_car, "Write Partition Table", rollback_file, sizeof(rollback_file));
+	    if(safety_rollback_backup(disk_car, "Write Partition Table", rollback_file, sizeof(rollback_file)) != 0)
+	    {
+	      log_error("Safety rollback backup failed; aborting partition table write.\n");
+	      if(no_confirm==0)
+		display_message("Safety rollback backup failed! Partition table write aborted.\n");
+	      break;
+	    }
 	    log_info("write!\n");
 	    if(disk_car->arch->write_part(disk_car, list_part, RW, verbose))
 	    {

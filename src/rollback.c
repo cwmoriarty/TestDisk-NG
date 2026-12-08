@@ -29,12 +29,16 @@
 #include <time.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
 #endif
 #ifdef __APPLE__
 #include <sys/ioctl.h>
 #include <sys/disk.h>
+#elif defined(__linux__)
+#include <sys/ioctl.h>
+#include <linux/fs.h>
 #endif
 
 #include "types.h"
@@ -149,15 +153,36 @@ int safety_rollback_backup(disk_t *disk_car, const char *action_desc, char *out_
   strftime(time_str, sizeof(time_str), "%Y%m%d_%H%M%S", &tm_info);
 
   char filename[256];
-  snprintf(filename, sizeof(filename), "testdisk_undo_%s_%s.bin", clean_dev, time_str);
-
+  int sfd = -1;
+  int create_flags = O_WRONLY | O_CREAT | O_EXCL;
 #ifdef O_NOFOLLOW
-  int sfd = open(filename, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-  FILE *fp = (sfd >= 0) ? fdopen(sfd, "wb") : NULL;
-  if(fp == NULL && sfd >= 0) close(sfd);
-#else
-  FILE *fp = fopen(filename, "wb");
+  create_flags |= O_NOFOLLOW;
 #endif
+  unsigned long pid_val = 0;
+#ifdef HAVE_UNISTD_H
+  pid_val = (unsigned long)getpid();
+#endif
+
+  for(unsigned int attempt = 0; attempt < 100; attempt++)
+  {
+    if(attempt == 0)
+      snprintf(filename, sizeof(filename), "testdisk_undo_%s_%s.bin", clean_dev, time_str);
+    else
+      snprintf(filename, sizeof(filename), "testdisk_undo_%s_%s_%lu_%u.bin", clean_dev, time_str, pid_val, attempt);
+
+    sfd = open(filename, create_flags, 0600);
+    if(sfd >= 0)
+      break;
+    if(errno != EEXIST)
+      break;
+  }
+
+  FILE *fp = (sfd >= 0) ? fdopen(sfd, "wb") : NULL;
+  if(fp == NULL && sfd >= 0)
+  {
+    close(sfd);
+    unlink(filename);
+  }
   if(fp == NULL)
   {
     log_error("[SAFETY ROLLBACK] Failed to create journal file '%s': %s\n", filename, strerror(errno));
@@ -254,6 +279,49 @@ int rollback_create_snapshot(disk_t *disk_car, const char *action_desc, char *ou
   return safety_rollback_backup(disk_car, action_desc, out_journal_path, path_max);
 }
 
+static int get_target_capacity(int fd, const struct stat *st, uint64_t *out_size)
+{
+  if(S_ISREG(st->st_mode))
+  {
+    if(st->st_size < 0)
+      return -1;
+    *out_size = (uint64_t)st->st_size;
+    return 0;
+  }
+  if(S_ISBLK(st->st_mode) || S_ISCHR(st->st_mode))
+  {
+#if defined(__APPLE__) && defined(DKIOCGETBLOCKCOUNT) && defined(DKIOCGETBLOCKSIZE)
+    uint64_t block_count = 0;
+    uint32_t block_size = 0;
+    if(ioctl(fd, DKIOCGETBLOCKCOUNT, &block_count) == 0 &&
+       ioctl(fd, DKIOCGETBLOCKSIZE, &block_size) == 0 &&
+       block_count > 0 && block_size > 0 &&
+       block_count <= UINT64_MAX / (uint64_t)block_size)
+    {
+      *out_size = block_count * (uint64_t)block_size;
+      return 0;
+    }
+#elif defined(__linux__) && defined(BLKGETSIZE64)
+    uint64_t bytes = 0;
+    if(ioctl(fd, BLKGETSIZE64, &bytes) == 0 && bytes > 0)
+    {
+      *out_size = bytes;
+      return 0;
+    }
+#endif
+    {
+      off_t end_off = lseek(fd, 0, SEEK_END);
+      if(end_off > 0)
+      {
+        *out_size = (uint64_t)end_off;
+        return 0;
+      }
+    }
+    return -1;
+  }
+  return -1;
+}
+
 int testdisk_rollback_restore(const char *undo_filename, const char *override_device, int non_interactive)
 {
   if(undo_filename == NULL || *undo_filename == '\0')
@@ -276,6 +344,11 @@ int testdisk_rollback_restore(const char *undo_filename, const char *override_de
     fclose(fp);
     return -3;
   }
+
+  /* Guarantee NUL termination of all header strings immediately after reading */
+  hdr.device[sizeof(hdr.device) - 1] = '\0';
+  hdr.model[sizeof(hdr.model) - 1] = '\0';
+  hdr.action_desc[sizeof(hdr.action_desc) - 1] = '\0';
 
   /* Verify Magic */
   if(memcmp(hdr.magic, TD_UNDO_MAGIC, TD_UNDO_MAGIC_LEN) != 0)
@@ -424,8 +497,12 @@ int testdisk_rollback_restore(const char *undo_filename, const char *override_de
     }
   }
 
-  /* Open target device with direct sync */
-  int fd = open(target_dev, O_RDWR | O_SYNC);
+  /* Open target device with direct sync and refuse symlinks */
+  int open_flags = O_RDWR | O_SYNC;
+#ifdef O_NOFOLLOW
+  open_flags |= O_NOFOLLOW;
+#endif
+  int fd = open(target_dev, open_flags);
   if(fd < 0)
   {
     fprintf(stderr, "\nError: Cannot open target device '%s' for writing: %s\n", target_dev, strerror(errno));
@@ -437,6 +514,80 @@ int testdisk_rollback_restore(const char *undo_filename, const char *override_de
 #endif
     for(uint32_t k = 0; k < hdr.num_chunks; k++) free(chunks[k].data);
     return -13;
+  }
+
+  struct stat target_st;
+  if(fstat(fd, &target_st) != 0)
+  {
+    fprintf(stderr, "\nError: Cannot stat target '%s': %s\n", target_dev, strerror(errno));
+    close(fd);
+    for(uint32_t k = 0; k < hdr.num_chunks; k++) free(chunks[k].data);
+    return -13;
+  }
+
+  if(!S_ISBLK(target_st.st_mode) && !S_ISCHR(target_st.st_mode) && !S_ISREG(target_st.st_mode))
+  {
+    fprintf(stderr, "\nError: Target '%s' is not a block device, character device, or regular file.\n", target_dev);
+    close(fd);
+    for(uint32_t k = 0; k < hdr.num_chunks; k++) free(chunks[k].data);
+    return -13;
+  }
+
+  uint64_t actual_size = 0;
+  if(get_target_capacity(fd, &target_st, &actual_size) != 0 || actual_size == 0)
+  {
+    fprintf(stderr, "\nError: Cannot determine capacity of target '%s'. Refusing to write.\n", target_dev);
+    close(fd);
+    for(uint32_t k = 0; k < hdr.num_chunks; k++) free(chunks[k].data);
+    return -13;
+  }
+
+  if(override_device == NULL || *override_device == '\0')
+  {
+    if(strncmp(hdr.device, "/dev/", 5) == 0)
+    {
+      if(!S_ISBLK(target_st.st_mode) && !S_ISCHR(target_st.st_mode))
+      {
+        fprintf(stderr, "\nError: Recorded target '%s' is under /dev/ but is not a block/char device. Refusing to write.\n", target_dev);
+        close(fd);
+        for(uint32_t k = 0; k < hdr.num_chunks; k++) free(chunks[k].data);
+        return -13;
+      }
+    }
+    else
+    {
+      if(!S_ISREG(target_st.st_mode) || actual_size != hdr.disk_size)
+      {
+        fprintf(stderr, "\nError: Recorded target '%s' is not a /dev/ device and does not match recorded regular-file size (%llu vs %llu bytes). Pass an explicit target device to override.\n",
+                target_dev, (unsigned long long)actual_size, (unsigned long long)hdr.disk_size);
+        close(fd);
+        for(uint32_t k = 0; k < hdr.num_chunks; k++) free(chunks[k].data);
+        return -13;
+      }
+    }
+  }
+
+  if(hdr.disk_size > actual_size)
+  {
+    fprintf(stderr, "\nError: Journal disk size (%llu bytes) exceeds actual target '%s' capacity (%llu bytes). Refusing to write.\n",
+            (unsigned long long)hdr.disk_size, target_dev, (unsigned long long)actual_size);
+    close(fd);
+    for(uint32_t k = 0; k < hdr.num_chunks; k++) free(chunks[k].data);
+    return -13;
+  }
+
+  for(uint32_t i = 0; i < hdr.num_chunks; i++)
+  {
+    uint64_t off = chunks[i].chunk_hdr.offset_bytes;
+    uint32_t sz = chunks[i].chunk_hdr.size_bytes;
+    if(off > actual_size || (uint64_t)sz > actual_size - off)
+    {
+      fprintf(stderr, "\nError: Chunk #%u (offset=%llu, size=%u) exceeds actual target '%s' capacity (%llu bytes). Refusing to write.\n",
+              i, (unsigned long long)off, sz, target_dev, (unsigned long long)actual_size);
+      close(fd);
+      for(uint32_t k = 0; k < hdr.num_chunks; k++) free(chunks[k].data);
+      return -13;
+    }
   }
 
   printf("\nRestoring sectors...\n");
