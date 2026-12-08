@@ -55,6 +55,10 @@
 static dir_partition_t dir_partition_init(disk_t *disk, const partition_t *partition, const int verbose, const int expert, dir_data_t *dir_data)
 {
   dir_partition_t res=DIR_PART_ENOIMP;
+  int tried_legacyfs=0;
+  int tried_apple=0;
+  dir_partition_t lfs_prev=DIR_PART_ENOIMP;
+  dir_partition_t aex_prev=DIR_PART_ENOIMP;
   if(is_part_fat(partition))
     res=dir_partition_fat_init(disk, partition, dir_data, verbose);
   else if(is_part_ntfs(partition))
@@ -69,9 +73,17 @@ static dir_partition_t dir_partition_init(disk_t *disk, const partition_t *parti
     if(res!=DIR_PART_OK)
       res=dir_partition_reiser_init(disk, partition, dir_data, verbose);
     if(res!=DIR_PART_OK)
-      res=dir_partition_legacyfs_init(disk, partition, dir_data, verbose);
+    {
+      tried_legacyfs=1;
+      lfs_prev=dir_partition_legacyfs_init(disk, partition, dir_data, verbose);
+      res=lfs_prev;
+    }
     if(res!=DIR_PART_OK)
-      res=dir_partition_apple_init(disk, partition, dir_data, verbose);
+    {
+      tried_apple=1;
+      aex_prev=dir_partition_apple_init(disk, partition, dir_data, verbose);
+      res=aex_prev;
+    }
   }
   if(res==DIR_PART_OK)
     return DIR_PART_OK;
@@ -81,7 +93,7 @@ static dir_partition_t dir_partition_init(disk_t *disk, const partition_t *parti
     case UP_HFS:
     case UP_HFSP:
     case UP_HFSX:
-      return dir_partition_apple_init(disk, partition, dir_data, verbose);
+      return tried_apple ? aex_prev : dir_partition_apple_init(disk, partition, dir_data, verbose);
     case UP_FAT12:
     case UP_FAT16:
     case UP_FAT32:
@@ -95,7 +107,7 @@ static dir_partition_t dir_partition_init(disk_t *disk, const partition_t *parti
     case UP_RFS3:
       res=dir_partition_reiser_init(disk, partition, dir_data, verbose);
       if(res!=DIR_PART_OK)
-        res=dir_partition_legacyfs_init(disk, partition, dir_data, verbose);
+        res=tried_legacyfs ? lfs_prev : dir_partition_legacyfs_init(disk, partition, dir_data, verbose);
       return res;
     case UP_BCACHEFS:
     case UP_BTRFS:
@@ -117,16 +129,20 @@ static dir_partition_t dir_partition_init(disk_t *disk, const partition_t *parti
     case UP_XFS4:
     case UP_XFS5:
     case UP_ZFS:
-      return dir_partition_legacyfs_init(disk, partition, dir_data, verbose);
+      return tried_legacyfs ? lfs_prev : dir_partition_legacyfs_init(disk, partition, dir_data, verbose);
     case UP_NTFS:
       return dir_partition_ntfs_init(disk, partition, dir_data, verbose, expert);
     case UP_EXFAT:
       return dir_partition_exfat_init(disk, partition, dir_data, verbose);
     default:
       {
-        const dir_partition_t aex_res=dir_partition_apple_init(disk, partition, dir_data, verbose);
-        if(aex_res==DIR_PART_OK)
-          return DIR_PART_OK;
+        if(!tried_apple)
+        {
+          const dir_partition_t aex_res=dir_partition_apple_init(disk, partition, dir_data, verbose);
+          if(aex_res==DIR_PART_OK)
+            return DIR_PART_OK;
+        }
+        if(!tried_legacyfs)
         {
           const dir_partition_t lfs_res=dir_partition_legacyfs_init(disk, partition, dir_data, verbose);
           if(lfs_res==DIR_PART_OK)

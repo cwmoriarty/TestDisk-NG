@@ -273,6 +273,15 @@ static int os_fsync(os_file_t *f) {
 
 /* ---------------- Container Definitions (.sparsebundle, .sparseimage, UDIF .dmg) ---------------- */
 
+#define AEX_SB_FD_CACHE_SIZE 8U
+
+typedef struct {
+    int       valid;
+    uint64_t  band_idx;
+    uint64_t  last_used;
+    os_file_t file;
+} sb_band_cache_entry_t;
+
 typedef struct {
     uint32_t type;
     uint64_t virt_off;
@@ -299,6 +308,8 @@ struct aex_stream {
 
     /* .sparsebundle / .backupbundle */
     char                *bundle_dir;
+    sb_band_cache_entry_t sb_cache[AEX_SB_FD_CACHE_SIZE];
+    uint64_t             sb_cache_clock;
     uint64_t             enc_data_offset;
     uint32_t             enc_chunk_size;
     size_t               enc_aes_key_len;
@@ -366,6 +377,49 @@ static int plist_get_u64(const char *xml, const char *key_name, uint64_t *out_va
     return 0;
 }
 
+static int unwrap_encrcdsa_3des_blob(
+    const char *password,
+    const uint8_t *salt,
+    uint32_t iters,
+    const uint8_t *blob_iv,
+    const uint8_t *wrapped,
+    uint32_t wrapped_len,
+    size_t aes_klen,
+    uint8_t *out_aes_key,
+    uint8_t out_hmac_key[20]
+) {
+    uint8_t plain[128];
+    if (wrapped_len < 8U || (wrapped_len % 8U) != 0 || wrapped_len > sizeof(plain)) return -EINVAL;
+    if (wrapped_len < aes_klen + 20U) return -EINVAL;
+
+    uint8_t dk[24];
+    aex_pbkdf2_sha1(password, strlen(password), salt, 20U, iters, dk, sizeof(dk));
+    int rc = aex_3des_ede_cbc_decrypt(dk, blob_iv, wrapped, plain, wrapped_len);
+    aex_secure_zero(dk, sizeof(dk));
+    if (rc != 0) {
+        aex_secure_zero(plain, sizeof(plain));
+        return rc;
+    }
+
+    uint8_t pad = plain[wrapped_len - 1U];
+    int ok = 0;
+    if (pad >= 1U && pad <= 8U && wrapped_len >= (size_t)pad + aes_klen + 20U) {
+        ok = 1;
+        for (size_t i = 0; i < (size_t)pad; i++) {
+            if (plain[wrapped_len - 1U - i] != pad) {
+                ok = 0;
+                break;
+            }
+        }
+    }
+    if (ok) {
+        memcpy(out_aes_key, plain, aes_klen);
+        memcpy(out_hmac_key, plain + aes_klen, 20U);
+    }
+    aex_secure_zero(plain, sizeof(plain));
+    return ok ? 0 : -EACCES;
+}
+
 /* Unwrap Apple Disk Image v2 Encrypted Header ('encrcdsa') if present */
 static int try_unwrap_encrcdsa(
     const uint8_t *hdr,
@@ -400,17 +454,49 @@ static int try_unwrap_encrcdsa(
         if (aex_be32(hdr + off) == 103U && aex_be32(hdr + off + 12U) == 20U) {
             uint32_t iters = aex_be32(hdr + off + 8U);
             const uint8_t *salt = hdr + off + 16U;
+            if (iters == 0 || iters > 5000000U) continue;
+
+            /* 1. Standard Apple encrcdsa v2 3DES-EDE-CBC layout (32B salt, 32B iv, alg=17, mode=6) */
+            if (off + 104U <= hdr_len) {
+                uint32_t std_iv_len = aex_be32(hdr + off + 48U);
+                uint32_t std_alg = aex_be32(hdr + off + 88U);
+                uint32_t std_mode = aex_be32(hdr + off + 96U);
+                uint32_t std_wlen = aex_be32(hdr + off + 100U);
+                if (std_iv_len == 8U && std_alg == 17U && std_mode == 6U &&
+                    std_wlen > 0 && std_wlen <= 128U && off + 104U + std_wlen <= hdr_len) {
+                    if (unwrap_encrcdsa_3des_blob(password, salt, iters, hdr + off + 52U,
+                                                  hdr + off + 104U, std_wlen, aes_klen,
+                                                  st->enc_aes_key, st->enc_hmac_key) == 0) {
+                        st->enc_aes_key_len = aes_klen;
+                        st->enc_chunk_size = chunk_sz;
+                        st->enc_data_offset = data_off;
+                        if (data_sz > 0) st->virtual_size = data_sz;
+                        return 0;
+                    }
+                }
+            }
+
+            /* 2. Compact keyblob layout (20B salt, iv at +40, wrapped at +76): try 3DES-CBC, then RFC 3394 */
             uint32_t blob_iv_len = aex_be32(hdr + off + 36U);
             const uint8_t *blob_iv = hdr + off + 40U;
             uint32_t wrapped_len = aex_be32(hdr + off + 72U);
             const uint8_t *wrapped = hdr + off + 76U;
-            if (iters == 0 || iters > 5000000U || off + 76U + wrapped_len > hdr_len) continue;
-            (void)blob_iv_len;
-            (void)blob_iv;
+            if (wrapped_len == 0 || wrapped_len > 128U || off + 76U + wrapped_len > hdr_len) continue;
+
+            if (blob_iv_len == 8U && (wrapped_len % 8U) == 0 &&
+                unwrap_encrcdsa_3des_blob(password, salt, iters, blob_iv, wrapped, wrapped_len,
+                                          aes_klen, st->enc_aes_key, st->enc_hmac_key) == 0) {
+                st->enc_aes_key_len = aes_klen;
+                st->enc_chunk_size = chunk_sz;
+                st->enc_data_offset = data_off;
+                if (data_sz > 0) st->virtual_size = data_sz;
+                return 0;
+            }
 
             uint8_t dk[32];
             aex_pbkdf2_sha1(password, strlen(password), salt, 20U, iters, dk, aes_klen);
             uint8_t plain[128];
+            int ok = 0;
             if (wrapped_len <= sizeof(plain) &&
                 aex_aes_key_unwrap(dk, aes_klen, wrapped, wrapped_len, plain) == 0) {
                 memcpy(st->enc_aes_key, plain, aes_klen);
@@ -419,8 +505,11 @@ static int try_unwrap_encrcdsa(
                 st->enc_chunk_size = chunk_sz;
                 st->enc_data_offset = data_off;
                 if (data_sz > 0) st->virtual_size = data_sz;
-                return 0;
+                ok = 1;
             }
+            aex_secure_zero(dk, sizeof(dk));
+            aex_secure_zero(plain, sizeof(plain));
+            if (ok) return 0;
         }
     }
     return -EACCES;
@@ -497,32 +586,36 @@ static int try_open_sparseimage(os_file_t *f, aex_stream_t **out_stream) {
     uint64_t total_sec = aex_be64(hdr + 28U);
     if (total_sec == 0) total_sec = (uint64_t)aex_be32(hdr + 8U);
     if (sec_per_band == 0 || total_sec == 0) return -EINVAL;
+    if (total_sec > UINT64_MAX / 512ULL) return -EOVERFLOW;
 
     uint64_t band_bytes = (uint64_t)sec_per_band * 512ULL;
+    if (band_bytes == 0 || band_bytes > UINT32_MAX) return -EINVAL;
     uint64_t total_bytes = total_sec * 512ULL;
-    uint64_t nbands = (total_bytes + band_bytes - 1ULL) / band_bytes;
-    if (nbands > 1000000ULL) return -ENOMEM;
+    uint64_t nbands = (total_bytes / band_bytes) + ((total_bytes % band_bytes) ? 1ULL : 0ULL);
+    if (nbands == 0 || nbands > 1000000ULL) return -ENOMEM;
 
-    uint32_t *map = (uint32_t *)calloc((size_t)nbands, sizeof(uint32_t));
-    if (!map) return -ENOMEM;
-
-    /* First 1008 entries sit at offset 64..4095 of header; zero means unallocated */
-    size_t in_hdr = (nbands < 1008ULL) ? (size_t)nbands : 1008U;
-    for (size_t i = 0; i < in_hdr; i++) {
-        uint32_t phys_1based = aex_be32(hdr + 64U + i * 4U);
-        if (phys_1based > 0) map[phys_1based - 1U] = (uint32_t)(i + 1U);
-    }
-    /* Wait: in Apple sprs header, hdr[64 + phys_idx*4] stores (virtual_band_index + 1)!
-       So invert it: vband_to_phys[vband] = phys_idx + 1 (1-based). */
+    /* In Apple sprs format, a 4096-byte band map block appears every 1008 physical bands.
+       Each map block stores 1008 big-endian (virtual_band_index + 1) entries at bytes 64..4095.
+       Invert it: v2p[vband] = phys_idx + 1 (1-based). */
     uint32_t *v2p = (uint32_t *)calloc((size_t)nbands, sizeof(uint32_t));
-    if (!v2p) { free(map); return -ENOMEM; }
-    for (size_t phys_idx = 0; phys_idx < 1008U; phys_idx++) {
-        uint32_t v1 = aex_be32(hdr + 64U + phys_idx * 4U);
-        if (v1 >= 1U && v1 <= nbands) {
-            v2p[v1 - 1U] = (uint32_t)(phys_idx + 1U);
+    if (!v2p) return -ENOMEM;
+    uint64_t group_stride = 4096ULL + 1008ULL * band_bytes;
+    uint64_t max_groups = (nbands + 1007ULL) / 1008ULL;
+    uint8_t map_blk[4096];
+    for (uint64_t g = 0; g < max_groups; g++) {
+        uint64_t map_off = g * group_stride;
+        if (map_off + 4096ULL > f->size) break;
+        const uint8_t *mp = (g == 0) ? hdr : map_blk;
+        if (g > 0 && os_pread_aligned(f, map_off, sizeof(map_blk), map_blk) != 0) break;
+        for (size_t j = 0; j < 1008U; j++) {
+            uint64_t phys_idx = g * 1008ULL + (uint64_t)j;
+            if (phys_idx >= nbands) break;
+            uint32_t v1 = aex_be32(mp + 64U + j * 4U);
+            if (v1 >= 1U && v1 <= nbands) {
+                v2p[v1 - 1U] = (uint32_t)(phys_idx + 1U);
+            }
         }
     }
-    free(map);
 
     aex_stream_t *st = (aex_stream_t *)calloc(1, sizeof(aex_stream_t));
     if (!st) { free(v2p); return -ENOMEM; }
@@ -699,13 +792,57 @@ int aex_stream_open_io(aex_read_fn read_fn, void *io_ctx, uint64_t size_bytes, a
 void aex_stream_close(aex_stream_t *st) {
     if (!st) return;
     if (st->has_file) os_close(&st->file);
+    for (size_t i = 0; i < AEX_SB_FD_CACHE_SIZE; i++) {
+        if (st->sb_cache[i].valid) {
+            os_close(&st->sb_cache[i].file);
+            st->sb_cache[i].valid = 0;
+        }
+    }
     free(st->bundle_dir);
     free(st->sprs_map);
     free(st->dmg_runs);
     free(st->dmg_cache_buf);
-    memset(st->enc_aes_key, 0, sizeof(st->enc_aes_key));
-    memset(st->enc_hmac_key, 0, sizeof(st->enc_hmac_key));
+    aex_secure_zero(st->enc_aes_key, sizeof(st->enc_aes_key));
+    aex_secure_zero(st->enc_hmac_key, sizeof(st->enc_hmac_key));
     free(st);
+}
+
+static os_file_t *sb_get_cached_band(aex_stream_t *st, uint64_t bidx) {
+    for (size_t i = 0; i < AEX_SB_FD_CACHE_SIZE; i++) {
+        if (st->sb_cache[i].valid && st->sb_cache[i].band_idx == bidx) {
+            st->sb_cache[i].last_used = ++st->sb_cache_clock;
+            return &st->sb_cache[i].file;
+        }
+    }
+
+    char bpath[1024];
+    os_file_t bf;
+    snprintf(bpath, sizeof(bpath), "%s/bands/%llx", st->bundle_dir, (unsigned long long)bidx);
+    if (os_open_ro(bpath, &bf) != 0) {
+        snprintf(bpath, sizeof(bpath), "%s/bands/%llX", st->bundle_dir, (unsigned long long)bidx);
+        if (os_open_ro(bpath, &bf) != 0) {
+            return NULL;
+        }
+    }
+
+    size_t victim = 0;
+    for (size_t i = 0; i < AEX_SB_FD_CACHE_SIZE; i++) {
+        if (!st->sb_cache[i].valid) {
+            victim = i;
+            break;
+        }
+        if (st->sb_cache[i].last_used < st->sb_cache[victim].last_used) {
+            victim = i;
+        }
+    }
+    if (st->sb_cache[victim].valid) {
+        os_close(&st->sb_cache[victim].file);
+    }
+    st->sb_cache[victim].valid = 1;
+    st->sb_cache[victim].band_idx = bidx;
+    st->sb_cache[victim].last_used = ++st->sb_cache_clock;
+    st->sb_cache[victim].file = bf;
+    return &st->sb_cache[victim].file;
 }
 
 uint64_t aex_stream_size(const aex_stream_t *stream) {
@@ -734,21 +871,15 @@ static int stream_read_backing(aex_stream_t *st, uint64_t offset, size_t length,
             size_t want = length - done;
             if (boff + want > st->band_size) want = (size_t)(st->band_size - boff);
 
-            char bpath[1024];
-            snprintf(bpath, sizeof(bpath), "%s/bands/%llx", st->bundle_dir, (unsigned long long)bidx);
-            os_file_t bf;
-            if (os_open_ro(bpath, &bf) != 0) {
-                snprintf(bpath, sizeof(bpath), "%s/bands/%llX", st->bundle_dir, (unsigned long long)bidx);
-                if (os_open_ro(bpath, &bf) != 0) {
-                    /* Missing band file = sparse zeroes */
-                    memset(dst + done, 0, want);
-                    done += want;
-                    continue;
-                }
+            os_file_t *bf = sb_get_cached_band(st, bidx);
+            if (!bf) {
+                /* Missing band file = sparse zeroes */
+                memset(dst + done, 0, want);
+                done += want;
+                continue;
             }
             size_t got = 0;
-            (void)os_pread_raw(&bf, boff, want, dst + done, &got);
-            os_close(&bf);
+            (void)os_pread_raw(bf, boff, want, dst + done, &got);
             if (got < want) memset(dst + done + got, 0, want - got);
             done += want;
         }
@@ -767,7 +898,9 @@ static int stream_read_backing(aex_stream_t *st, uint64_t offset, size_t length,
             if (bidx >= st->sprs_band_count || st->sprs_map[bidx] == 0) {
                 memset(dst + done, 0, want);
             } else {
-                uint64_t phys_off = st->sprs_data_start + (uint64_t)(st->sprs_map[bidx] - 1U) * st->band_size + boff;
+                uint64_t phys_idx = (uint64_t)(st->sprs_map[bidx] - 1U);
+                uint64_t map_blocks = (phys_idx / 1008ULL) + 1ULL;
+                uint64_t phys_off = map_blocks * st->sprs_data_start + phys_idx * (uint64_t)st->band_size + boff;
                 size_t got = 0;
                 (void)os_pread_raw(&st->file, phys_off, want, dst + done, &got);
                 if (got < want) memset(dst + done + got, 0, want - got);
@@ -975,10 +1108,13 @@ int aex_list_partitions(aex_stream_t *stream, aex_partition_desc_t *out_parts, s
             uint64_t ent_lba = aex_le64(ghdr + 72U);
             uint32_t num_ent = aex_le32(ghdr + 80U);
             uint32_t ent_sz = aex_le32(ghdr + 84U);
-            if (num_ent > 0 && num_ent <= 256U && ent_sz >= 128U && ent_sz <= 512U) {
+            if (num_ent > 0 && num_ent <= 256U && ent_sz >= 128U && ent_sz <= 512U &&
+                ent_lba <= UINT64_MAX / lba_sz) {
+                uint64_t tbl_off = ent_lba * (uint64_t)lba_sz;
                 size_t tbl_bytes = (size_t)num_ent * (size_t)ent_sz;
+                if (total_sz > 0 && (tbl_off > total_sz || (uint64_t)tbl_bytes > total_sz - tbl_off)) continue;
                 uint8_t *tbl = (uint8_t *)malloc(tbl_bytes);
-                if (tbl && aex_stream_read(stream, ent_lba * lba_sz, tbl_bytes, tbl) == 0) {
+                if (tbl && aex_stream_read(stream, tbl_off, tbl_bytes, tbl) == 0) {
                     size_t cnt = 0;
                     for (uint32_t i = 0; i < num_ent; i++) {
                         const uint8_t *e = tbl + (size_t)i * ent_sz;
@@ -988,9 +1124,13 @@ int aex_list_partitions(aex_stream_t *stream, aex_partition_desc_t *out_parts, s
                         uint64_t first_lba = aex_le64(e + 32U);
                         uint64_t last_lba = aex_le64(e + 40U);
                         if (last_lba < first_lba) continue;
-                        uint64_t poff = first_lba * lba_sz;
-                        uint64_t psz = (last_lba - first_lba + 1ULL) * lba_sz;
-                        if (total_sz > 0 && poff + psz > total_sz) continue;
+                        if (first_lba > UINT64_MAX / lba_sz) continue;
+                        uint64_t span_lbas = last_lba - first_lba;
+                        if (span_lbas == UINT64_MAX || span_lbas + 1ULL > UINT64_MAX / lba_sz) continue;
+                        uint64_t poff = first_lba * (uint64_t)lba_sz;
+                        uint64_t psz = (span_lbas + 1ULL) * (uint64_t)lba_sz;
+                        if (poff > UINT64_MAX - psz) continue;
+                        if (total_sz > 0 && (poff > total_sz || psz > total_sz - poff)) continue;
 
                         if (out_parts && cnt < max_parts) {
                             aex_partition_desc_t *pd = &out_parts[cnt];
@@ -1160,6 +1300,7 @@ int aex_probe_path(const char *path, const char *password, aex_probe_info_t *out
 
     aex_slice_t sl;
     aex_fs_kind_t fk = AEX_FS_UNKNOWN;
+    int hfs_slice_rw = 0;
     if (select_apple_slice(st, -1, &sl, &fk) == 0) {
         out_info->primary_fs = fk;
         if (fk == AEX_FS_APFS) {
@@ -1175,12 +1316,16 @@ int aex_probe_path(const char *path, const char *password, aex_probe_info_t *out
         } else {
             out_info->volume_count = 1U;
             (void)aex_hfs_probe_slice(&sl, &fk, out_info->primary_label, sizeof(out_info->primary_label));
+            if (fk == AEX_FS_HFSPLUS) {
+                hfs_slice_rw = aex_hfs_slice_can_rw(&sl);
+            }
         }
     }
 
     aex_stream_close(st);
 
-    /* Check if /Backups.backupdb exists on HFS+ */
+    /* Check if /Backups.backupdb or HFS+ private directory data exists on HFS+ */
+    int has_priv_dir_data = 0;
     if (out_info->primary_fs == AEX_FS_HFSPLUS) {
         aex_open_options_t o = { -1, -1, NULL, password, 0 };
         aex_t *fs = NULL;
@@ -1189,9 +1334,16 @@ int aex_probe_path(const char *path, const char *password, aex_probe_info_t *out
             if (aex_lookup_path(fs, "/Backups.backupdb", &bino) == 0) {
                 out_info->has_backups_db = 1;
             }
+            has_priv_dir_data = aex_hfs_has_priv_dir_data(fs);
             aex_close(fs);
         }
     }
+    out_info->can_mount_rw = (out_info->container_kind == AEX_CONTAINER_RAW &&
+                              !out_info->container_encrypted &&
+                              out_info->primary_fs == AEX_FS_HFSPLUS &&
+                              hfs_slice_rw &&
+                              !out_info->has_backups_db &&
+                              !has_priv_dir_data) ? 1 : 0;
     return (out_info->primary_fs != AEX_FS_UNKNOWN || out_info->partition_count > 0) ? 0 : -EINVAL;
 }
 

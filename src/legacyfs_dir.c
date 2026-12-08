@@ -35,6 +35,8 @@ struct legacyfs_dir_state
   uint32_t *parent_slots;
   uint32_t slot_count;
   uint32_t slot_cap;
+  uint32_t *ht_slots;
+  uint32_t ht_cap;
 };
 
 static int legacyfs_td_read_cb(void *io_ctx, uint64_t offset, size_t length, void *buffer)
@@ -102,13 +104,55 @@ static int legacyfs_td_read_cb(void *io_ctx, uint64_t offset, size_t length, voi
   }
 }
 
+static uint32_t lfs_hash_u64(uint64_t x)
+{
+  x ^= x >> 33;
+  x *= 0xff51afd7ed558ccdULL;
+  x ^= x >> 33;
+  x *= 0xc4ceb9fe1a85ec53ULL;
+  x ^= x >> 33;
+  return (uint32_t)x;
+}
+
+static int lfs_ht_grow(struct legacyfs_dir_state *ls)
+{
+  const uint32_t new_cap = (ls->ht_cap == 0U) ? 512U : (ls->ht_cap * 2U);
+  uint32_t *new_ht;
+  uint32_t s;
+  uint32_t mask;
+
+  if (new_cap <= ls->ht_cap || (size_t)new_cap > SIZE_MAX / sizeof(uint32_t))
+    return -1;
+  new_ht = (uint32_t *)calloc((size_t)new_cap, sizeof(uint32_t));
+  if (new_ht == NULL)
+    return -1;
+  mask = new_cap - 1U;
+  for (s = 2U; s < ls->slot_count; s++)
+  {
+    uint32_t idx = lfs_hash_u64(ls->ino_slots[s]) & mask;
+    while (new_ht[idx] != 0U)
+      idx = (idx + 1U) & mask;
+    new_ht[idx] = s;
+  }
+  free(ls->ht_slots);
+  ls->ht_slots = new_ht;
+  ls->ht_cap = new_cap;
+  return 0;
+}
+
 static uint32_t intern_lfs_ino(struct legacyfs_dir_state *ls, uint64_t lfs_ino, uint32_t parent_slot)
 {
-  uint32_t i;
-  for (i = 2; i < ls->slot_count; i++)
+  if (ls->ht_slots != NULL && ls->ht_cap > 0U)
   {
-    if (ls->ino_slots[i] == lfs_ino)
-      return i;
+    const uint32_t mask = ls->ht_cap - 1U;
+    uint32_t idx = lfs_hash_u64(lfs_ino) & mask;
+    while (ls->ht_slots[idx] != 0U)
+    {
+      const uint32_t s = ls->ht_slots[idx];
+      if (ls->ino_slots[s] == lfs_ino)
+        return s;
+      idx = (idx + 1U) & mask;
+    }
   }
   if (ls->slot_count >= ls->slot_cap)
   {
@@ -139,10 +183,21 @@ static uint32_t intern_lfs_ino(struct legacyfs_dir_state *ls, uint64_t lfs_ino, 
     ls->parent_slots = new_parents;
     ls->slot_cap = new_cap;
   }
+  if (ls->ht_slots == NULL || ls->ht_cap == 0U ||
+      (uint64_t)(ls->slot_count + 1U) * 10ULL >= (uint64_t)ls->ht_cap * 7ULL)
+  {
+    if (lfs_ht_grow(ls) != 0)
+      return 2U;
+  }
   {
     const uint32_t slot = ls->slot_count++;
+    const uint32_t mask = ls->ht_cap - 1U;
+    uint32_t idx = lfs_hash_u64(lfs_ino) & mask;
     ls->ino_slots[slot] = lfs_ino;
     ls->parent_slots[slot] = (parent_slot >= 2U) ? parent_slot : 2U;
+    while (ls->ht_slots[idx] != 0U)
+      idx = (idx + 1U) & mask;
+    ls->ht_slots[idx] = slot;
     return slot;
   }
 }
@@ -356,6 +411,7 @@ static void dir_partition_legacyfs_close(dir_data_t *dir_data)
     return;
   if (ls->fs != NULL)
     legacyfs_close(ls->fs);
+  free(ls->ht_slots);
   free(ls->ino_slots);
   free(ls->parent_slots);
   free(ls);
@@ -440,9 +496,12 @@ dir_partition_t dir_partition_legacyfs_init(
   ls->slot_cap = 256U;
   ls->ino_slots = (uint64_t *)calloc(ls->slot_cap, sizeof(uint64_t));
   ls->parent_slots = (uint32_t *)calloc(ls->slot_cap, sizeof(uint32_t));
-  if (ls->ino_slots == NULL || ls->parent_slots == NULL)
+  ls->ht_cap = 512U;
+  ls->ht_slots = (uint32_t *)calloc(ls->ht_cap, sizeof(uint32_t));
+  if (ls->ino_slots == NULL || ls->parent_slots == NULL || ls->ht_slots == NULL)
   {
     legacyfs_close(ls->fs);
+    free(ls->ht_slots);
     free(ls->ino_slots);
     free(ls->parent_slots);
     free(ls);

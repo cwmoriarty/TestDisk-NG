@@ -101,16 +101,22 @@ static void draw_media_inspector(WINDOW *win, int top_y, int left_x, int box_h, 
 {
   char size_str[32];
   char badge[16];
+  char val_buf[128];
   int badge_color = 3;
   int cur_y = top_y + 1;
-  const int inner_w = box_w - 4;
+  const int max_y = top_y + box_h - 1;
+  const int inner_w = (box_w > 4) ? (box_w - 4) : 0;
+  const int val_w = (inner_w > 14) ? (inner_w - 14) : 0;
   int sep_i;
 
   tui_draw_box(win, top_y, left_x, box_h, box_w, "Live Media Inspector", 3);
 
+  if(cur_y >= max_y)
+    return;
+
   if(disk == NULL)
   {
-    mvwprintw(win, cur_y, left_x + 2, "No media selected");
+    mvwprintw(win, cur_y, left_x + 2, "%.*s", inner_w, "No media selected");
     return;
   }
 
@@ -118,51 +124,74 @@ static void draw_media_inspector(WINDOW *win, int top_y, int left_x, int box_h, 
   tui_format_size(disk->disk_size, size_str, sizeof(size_str));
 
   /* Device and Badge */
-  mvwprintw(win, cur_y++, left_x + 2, "Device:       %-16s ", (disk->device ? disk->device : "Unknown"));
-  if(has_colors())
-    wattron(win, COLOR_PAIR(badge_color) | A_BOLD);
-  wprintw(win, "%s", badge);
-  if(has_colors())
-    wattroff(win, COLOR_PAIR(badge_color) | A_BOLD);
+  if(cur_y >= max_y) return;
+  {
+    const char *dev_name = (disk->device ? disk->device : "Unknown");
+    const int badge_len = (int)strlen(badge);
+    const int dev_w = (val_w > badge_len + 1) ? (val_w - badge_len - 1) : val_w;
+    mvwprintw(win, cur_y, left_x + 2, "Device:       %.*s", dev_w, dev_name);
+    if(val_w > badge_len + 1)
+    {
+      waddch(win, ' ');
+      if(has_colors())
+        wattron(win, COLOR_PAIR(badge_color) | A_BOLD);
+      wprintw(win, "%s", badge);
+      if(has_colors())
+        wattroff(win, COLOR_PAIR(badge_color) | A_BOLD);
+    }
+    cur_y++;
+  }
 
   /* Model */
-  mvwprintw(win, cur_y++, left_x + 2, "Model:        %.*s", inner_w - 14,
+  if(cur_y >= max_y) return;
+  mvwprintw(win, cur_y++, left_x + 2, "Model:        %.*s", val_w,
             (disk->model && disk->model[0] != '\0' ? disk->model : "Generic Storage Device"));
 
   /* Protocol / Bus */
-  mvwprintw(win, cur_y++, left_x + 2, "Protocol:     %s",
+  if(cur_y >= max_y) return;
+  mvwprintw(win, cur_y++, left_x + 2, "Protocol:     %.*s", val_w,
             (disk->bus_type && disk->bus_type[0] != '\0' ? disk->bus_type : (disk->is_usb_adapter ? "USB Storage" : "Standard Block Device")));
 
   /* Media Type */
-  mvwprintw(win, cur_y++, left_x + 2, "Media Type:   %s",
+  if(cur_y >= max_y) return;
+  mvwprintw(win, cur_y++, left_x + 2, "Media Type:   %.*s", val_w,
             (disk->medium_type ? disk->medium_type : (disk->is_ssd ? "Solid State Drive (SSD)" : "Direct-Access Block Media")));
 
   /* Capacity */
-  mvwprintw(win, cur_y++, left_x + 2, "Capacity:     %s (%llu bytes)",
-            size_str, (unsigned long long)disk->disk_size);
+  if(cur_y >= max_y) return;
+  snprintf(val_buf, sizeof(val_buf), "%s (%llu bytes)",
+           size_str, (unsigned long long)disk->disk_size);
+  mvwprintw(win, cur_y++, left_x + 2, "Capacity:     %.*s", val_w, val_buf);
 
   /* Sector Sizing */
-  mvwprintw(win, cur_y++, left_x + 2, "Sector Sizing:%u bytes logical / %u physical",
-            disk->sector_size, (disk->sector_size == 4096 ? 4096 : 512));
+  if(cur_y >= max_y) return;
+  snprintf(val_buf, sizeof(val_buf), "%u bytes logical / %u physical",
+           disk->sector_size, (disk->sector_size == 4096 ? 4096 : 512));
+  mvwprintw(win, cur_y++, left_x + 2, "Sector Sizing:%.*s", val_w, val_buf);
 
   /* Total Sectors */
   if(disk->sector_size > 0)
   {
-    mvwprintw(win, cur_y++, left_x + 2, "Total Sectors:%llu sectors",
-              (unsigned long long)(disk->disk_size / disk->sector_size));
+    if(cur_y >= max_y) return;
+    snprintf(val_buf, sizeof(val_buf), "%llu sectors",
+             (unsigned long long)(disk->disk_size / disk->sector_size));
+    mvwprintw(win, cur_y++, left_x + 2, "Total Sectors:%.*s", val_w, val_buf);
   }
 
   /* Geometry CHS */
-  mvwprintw(win, cur_y++, left_x + 2, "Geometry:     %lu cyl / %u heads / %u sec",
-            disk->geom.cylinders, disk->geom.heads_per_cylinder, disk->geom.sectors_per_head);
+  if(cur_y >= max_y) return;
+  snprintf(val_buf, sizeof(val_buf), "%lu cyl / %u heads / %u sec",
+           disk->geom.cylinders, disk->geom.heads_per_cylinder, disk->geom.sectors_per_head);
+  mvwprintw(win, cur_y++, left_x + 2, "Geometry:     %.*s", val_w, val_buf);
 
   /* Serial Number */
   if(disk->serial_no && disk->serial_no[0] != '\0')
   {
+    if(cur_y >= max_y) return;
     mvwprintw(win, cur_y, left_x + 2, "Serial No:    ");
     if(has_colors())
       wattron(win, COLOR_PAIR(2));
-    wprintw(win, "%.*s", inner_w - 14, disk->serial_no);
+    wprintw(win, "%.*s", val_w, disk->serial_no);
     if(has_colors())
       wattroff(win, COLOR_PAIR(2));
     cur_y++;
@@ -171,7 +200,8 @@ static void draw_media_inspector(WINDOW *win, int top_y, int left_x, int box_h, 
   /* Firmware */
   if(disk->fw_rev && disk->fw_rev[0] != '\0')
   {
-    mvwprintw(win, cur_y++, left_x + 2, "Firmware Rev: %.*s", inner_w - 14, disk->fw_rev);
+    if(cur_y >= max_y) return;
+    mvwprintw(win, cur_y++, left_x + 2, "Firmware Rev: %.*s", val_w, disk->fw_rev);
   }
 
   /* Divider */
@@ -187,13 +217,14 @@ static void draw_media_inspector(WINDOW *win, int top_y, int left_x, int box_h, 
   }
 
   /* Privilege & Status */
+  if(cur_y >= max_y) return;
 #if defined(HAVE_GETEUID) && !defined(__CYGWIN__) && !defined(__MINGW32__) && !defined(DJGPP)
   if(geteuid() != 0)
   {
     mvwprintw(win, cur_y, left_x + 2, "Privileges:   ");
     if(has_colors())
       wattron(win, COLOR_PAIR(1) | A_BOLD);
-    wprintw(win, "NON-ROOT (Run sudo for full access)");
+    wprintw(win, "%.*s", val_w, "NON-ROOT (Run sudo for full access)");
     if(has_colors())
       wattroff(win, COLOR_PAIR(1) | A_BOLD);
     cur_y++;
@@ -204,7 +235,7 @@ static void draw_media_inspector(WINDOW *win, int top_y, int left_x, int box_h, 
     mvwprintw(win, cur_y, left_x + 2, "Privileges:   ");
     if(has_colors())
       wattron(win, COLOR_PAIR(2));
-    wprintw(win, "Root Access (Raw device verified)");
+    wprintw(win, "%.*s", val_w, "Root Access (Raw device verified)");
     if(has_colors())
       wattroff(win, COLOR_PAIR(2));
     cur_y++;
@@ -213,7 +244,8 @@ static void draw_media_inspector(WINDOW *win, int top_y, int left_x, int box_h, 
   /* Partition Architecture */
   if(disk->arch != NULL && disk->arch->part_name != NULL)
   {
-    mvwprintw(win, cur_y++, left_x + 2, "Partition Map:%s", disk->arch->part_name);
+    if(cur_y >= max_y) return;
+    mvwprintw(win, cur_y++, left_x + 2, "Partition Map:%.*s", val_w, disk->arch->part_name);
   }
 
   /* S.M.A.R.T. Health Diagnostics */
@@ -223,19 +255,19 @@ static void draw_media_inspector(WINDOW *win, int top_y, int left_x, int box_h, 
     if(disk->smart_healthy > 0)
     {
       if(has_colors()) wattron(win, COLOR_PAIR(2) | A_BOLD);
-      wprintw(win, "%s", disk->smart_status);
+      wprintw(win, "%.*s", val_w, disk->smart_status);
       if(has_colors()) wattroff(win, COLOR_PAIR(2) | A_BOLD);
     }
     else if(disk->smart_healthy < 0)
     {
       if(has_colors()) wattron(win, COLOR_PAIR(1) | A_BOLD);
-      wprintw(win, "%s", disk->smart_status);
+      wprintw(win, "%.*s", val_w, disk->smart_status);
       if(has_colors()) wattroff(win, COLOR_PAIR(1) | A_BOLD);
     }
     else
     {
       if(has_colors()) wattron(win, COLOR_PAIR(7));
-      wprintw(win, "%s", disk->smart_status);
+      wprintw(win, "%.*s", val_w, disk->smart_status);
       if(has_colors()) wattroff(win, COLOR_PAIR(7));
     }
     cur_y++;
@@ -248,7 +280,7 @@ static void draw_media_inspector(WINDOW *win, int top_y, int left_x, int box_h, 
     mvwprintw(win, cur_y, left_x + 2, "Action:       ");
     if(has_colors())
       wattron(win, COLOR_PAIR(3) | A_BOLD);
-    wprintw(win, "Press [Enter] to carve and recover files");
+    wprintw(win, "%.*s", val_w, "Press [Enter] to carve and recover files");
     if(has_colors())
       wattroff(win, COLOR_PAIR(3) | A_BOLD);
   }
@@ -378,16 +410,15 @@ static int photorec_disk_selection_ncurses(struct ph_param *params, struct ph_op
         tui_get_disk_badge(d, badge, sizeof(badge), &badge_color);
         tui_format_size(d->disk_size, sz_str, sizeof(sz_str));
 
-        max_desc_len = left_w - 36;
-        if(max_desc_len < 10) max_desc_len = 10;
+        max_desc_len = (left_w > 36) ? (left_w - 36) : 0;
 
-        wmove(stdscr, row_y, left_x + 2);
-        wclrtoeol(stdscr);
+        if(left_w > 3)
+          mvwhline(stdscr, row_y, left_x + 2, ' ', left_w - 3);
 
         if(is_sel)
         {
           wattron(stdscr, A_REVERSE | A_BOLD);
-          mvwprintw(stdscr, row_y, left_x + 2, " > %-6s %-12s %8s  %.*s",
+          mvwprintw(stdscr, row_y, left_x + 2, " > %-6.6s %-12.12s %8.8s  %.*s",
                     badge, (d->device ? d->device : ""), sz_str,
                     max_desc_len, (d->model ? d->model : ""));
           wattroff(stdscr, A_REVERSE | A_BOLD);
@@ -397,10 +428,10 @@ static int photorec_disk_selection_ncurses(struct ph_param *params, struct ph_op
           mvwprintw(stdscr, row_y, left_x + 2, "   ");
           if(badge_color == 3 && has_colors())
             wattron(stdscr, COLOR_PAIR(3));
-          wprintw(stdscr, "%-6s ", badge);
+          wprintw(stdscr, "%-6.6s ", badge);
           if(badge_color == 3 && has_colors())
             wattroff(stdscr, COLOR_PAIR(3));
-          wprintw(stdscr, "%-12s %8s  %.*s",
+          wprintw(stdscr, "%-12.12s %8.8s  %.*s",
                   (d->device ? d->device : ""), sz_str,
                   max_desc_len, (d->model ? d->model : ""));
         }
