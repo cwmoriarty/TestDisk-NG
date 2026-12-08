@@ -16,7 +16,8 @@ liblegacyfs_a_SOURCES = \
 	fs_udf.c \
 	fs_f2fs.c \
 	fs_zfs.c \
-	fs_bcachefs.c
+	fs_bcachefs.c \
+	zstd_dec.c
 endif
 
-EXTRA_DIST = LICENSE legacyfs.h internal.h core.c probe.c fs_reiserfs.c fs_minix_sysv.c fs_cramfs_romfs.c fs_squashfs_erofs.c fs_iso9660.c fs_ufs_jfs.c fs_btrfs.c fs_xfs.c fs_udf.c fs_f2fs.c fs_zfs.c fs_bcachefs.c
+EXTRA_DIST = LICENSE legacyfs.h internal.h core.c probe.c fs_reiserfs.c fs_minix_sysv.c fs_cramfs_romfs.c fs_squashfs_erofs.c fs_iso9660.c fs_ufs_jfs.c fs_btrfs.c fs_xfs.c fs_udf.c fs_f2fs.c fs_zfs.c fs_bcachefs.c zstd_dec.c
