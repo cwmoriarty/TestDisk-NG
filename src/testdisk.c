@@ -89,13 +89,22 @@ static struct sigaction action;
 
 static void sighup_hdlr(int sig)
 {
+  const char *msg = "SIGTERM detected! TestDisk-NG has been interrupted.\n";
+  size_t len = 52;
   if(sig == SIGINT)
-    log_critical("SIGINT detected! PhotoRec has been killed.\n");
+  {
+    msg = "SIGINT detected! TestDisk-NG has been interrupted.\n";
+    len = 51;
+  }
   else if(sig == SIGHUP)
-    log_critical("SIGHUP detected! PhotoRec has been killed.\n");
-  else
-    log_critical("SIGTERM detected! PhotoRec has been killed.\n");
-  log_flush();
+  {
+    msg = "SIGHUP detected! TestDisk-NG has been interrupted.\n";
+    len = 51;
+  }
+  if(write(STDERR_FILENO, msg, len) < 0)
+  {
+    /* ignore write error inside signal handler */
+  }
   if(need_to_stop==1)
   {
     action.sa_handler=SIG_DFL;
@@ -106,6 +115,22 @@ static void sighup_hdlr(int sig)
   need_to_stop=1;
 }
 #endif
+
+static int is_testdisk_slash_flag(const char *arg)
+{
+  if(arg == NULL || arg[0] != '/')
+    return 0;
+  return (strcmp(arg, "/log") == 0 || strcmp(arg, "/nolog") == 0 ||
+          strcmp(arg, "/debug") == 0 || strcmp(arg, "/logname") == 0 ||
+          strcmp(arg, "/dump") == 0 || strcmp(arg, "/all") == 0 ||
+          strcmp(arg, "/backup") == 0 || strcmp(arg, "/direct") == 0 ||
+          strcmp(arg, "/list") == 0 || strcmp(arg, "/safe") == 0 ||
+          strcmp(arg, "/saveheader") == 0 || strcmp(arg, "/cmd") == 0 ||
+          strcmp(arg, "/nosetlocale") == 0 || strcmp(arg, "/help") == 0 ||
+          strcmp(arg, "/h") == 0 || strcmp(arg, "/?") == 0 ||
+          strcmp(arg, "/version") == 0 || strcmp(arg, "/v") == 0 ||
+          strcmp(arg, "/auto-snapshot") == 0 || strcmp(arg, "/handoff-report") == 0);
+}
 
 static void display_help(void)
 {
@@ -284,7 +309,7 @@ int main( int argc, char **argv )
       dump_ind=1;
     else if((strcmp(argv[i],"/logname")==0) ||(strcmp(argv[i],"-logname")==0))
     {
-      if(i+2>=argc)
+      if(i+1>=argc)
       {
 	display_help();
 	log_close();
@@ -331,7 +356,7 @@ int main( int argc, char **argv )
         return 1;
       }
       target_dev = argv[++i];
-      desc = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : "Manual Safety Snapshot";
+      desc = (i + 1 < argc && argv[i + 1][0] != '-' && !is_testdisk_slash_flag(argv[i + 1])) ? argv[++i] : "Manual Safety Snapshot";
       disk_car = file_test_availability(target_dev, verbose, TESTDISK_O_RDONLY);
       if(disk_car == NULL)
       {
@@ -371,7 +396,7 @@ int main( int argc, char **argv )
           non_interactive = 1;
           i++;
         }
-        else if(override_dev == NULL && argv[i + 1][0] != '-')
+        else if(override_dev == NULL && argv[i + 1][0] != '-' && !is_testdisk_slash_flag(argv[i + 1]))
         {
           override_dev = argv[++i];
         }
@@ -464,11 +489,19 @@ int main( int argc, char **argv )
   }
   if(handoff_report_path != NULL)
   {
+    char safe_path[512];
+    size_t sp_i;
     if(create_log == TD_LOG_NONE)
       create_log = TD_LOG_APPEND;
     if(log_opened == 0)
       log_opened = log_open(logfile, create_log, &log_errno);
-    log_info("Montserrat handoff diagnostic report: %s\n", handoff_report_path);
+    for(sp_i = 0; handoff_report_path[sp_i] != '\0' && sp_i < sizeof(safe_path) - 1; sp_i++)
+    {
+      const unsigned char c = (unsigned char)handoff_report_path[sp_i];
+      safe_path[sp_i] = (c < 0x20 || c == 0x7f) ? ' ' : (char)c;
+    }
+    safe_path[sp_i] = '\0';
+    log_info("Montserrat handoff diagnostic report: %s\n", safe_path);
     log_flush();
   }
   if(auto_snapshot != 0)

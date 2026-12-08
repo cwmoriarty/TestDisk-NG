@@ -37,7 +37,7 @@
 
 void aff_copy_short(WINDOW *window)
 {
-  tui_draw_header(window, "PhotoRec-NG", "");
+  tui_draw_header_short(window, "PhotoRec-NG");
 }
 
 void aff_copy(WINDOW *window)

@@ -236,7 +236,7 @@ int main( int argc, char **argv )
 #ifndef DISABLED_FOR_FRAMAC
     if((strcmp(argv[i],"/logname")==0) ||(strcmp(argv[i],"-logname")==0))
     {
-      if(i+2>=argc)
+      if(i+1>=argc)
       {
 	display_help();
 	free(params.recup_dir);
@@ -263,15 +263,17 @@ int main( int argc, char **argv )
     }
     else if(i+1<argc && ((strcmp(argv[i],"/d")==0)||(strcmp(argv[i],"-d")==0)))
     {
-      const int len=strlen(argv[i+1]);
-      if(argv[i+1][len-1]=='\\' || argv[i+1][len-1]=='/')
+      const size_t len=strlen(argv[i+1]);
+      free(params.recup_dir);
+      params.recup_dir=NULL;
+      if(len>0 && (argv[i+1][len-1]=='\\' || argv[i+1][len-1]=='/'))
       {
         params.recup_dir=(char *)MALLOC(len + strlen(DEFAULT_RECUP_DIR) + 1);
         strcpy(params.recup_dir,argv[i+1]);
         strcat(params.recup_dir,DEFAULT_RECUP_DIR);
 	/*@ assert \freeable(params.recup_dir); */
       }
-      else
+      else if(len>0)
       {
         params.recup_dir=strdup(argv[i+1]);
 	/*@ assert params.recup_dir==\null || \freeable(params.recup_dir); */

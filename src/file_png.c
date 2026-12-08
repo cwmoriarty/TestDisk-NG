@@ -34,6 +34,9 @@
 #include <string.h>
 #endif
 #include <stdio.h>
+#ifdef HAVE_STDLIB_H
+#include <stdlib.h>
+#endif
 #include <ctype.h>
 #include <time.h>
 #include "types.h"
@@ -318,33 +321,39 @@ static int header_check_mng(const unsigned char *buffer, const unsigned int buff
 static void file_rename_png(file_recovery_t *file_recovery)
 {
   FILE *file;
-  unsigned char buffer[65536];
+  unsigned char *buffer;
+  const size_t buf_sz = 65536U;
   size_t n;
   size_t pos;
   char date_str[32] = "";
   char model_str[64] = "";
+  time_t meta_time = (time_t)0;
 
   if((file = fopen(file_recovery->filename, "rb")) == NULL)
     return;
-  n = fread(buffer, 1, sizeof(buffer), file);
+  buffer = (unsigned char *)MALLOC(buf_sz);
+  n = fread(buffer, 1, buf_sz, file);
   fclose(file);
 
-  if(n < 32 || memcmp(buffer, "\x89PNG\r\n\x1a\n", 8) != 0)
+  if(n < 32U || memcmp(buffer, "\x89PNG\r\n\x1a\n", 8) != 0)
+  {
+    free(buffer);
     return;
+  }
 
   pos = 8;
-  while(pos + 12 <= n)
+  while(pos + 12U <= n)
   {
     const uint32_t chunk_len = ((uint32_t)buffer[pos] << 24) | ((uint32_t)buffer[pos+1] << 16) | ((uint32_t)buffer[pos+2] << 8) | buffer[pos+3];
     const unsigned char *chunk_type = &buffer[pos + 4];
     const unsigned char *chunk_data = &buffer[pos + 8];
 
-    if(pos + 12 + chunk_len > n)
+    if((size_t)chunk_len > n - pos - 12U)
       break;
 
-    if(memcmp(chunk_type, "tIME", 4) == 0 && chunk_len >= 7)
+    if(memcmp(chunk_type, "tIME", 4) == 0 && chunk_len >= 7U && date_str[0] == '\0')
     {
-      const uint16_t year = ((uint16_t)chunk_data[0] << 8) | chunk_data[1];
+      const uint16_t year = (uint16_t)(((uint16_t)chunk_data[0] << 8) | chunk_data[1]);
       const uint8_t mon = chunk_data[2];
       const uint8_t day = chunk_data[3];
       const uint8_t hour = chunk_data[4];
@@ -361,75 +370,32 @@ static void file_rename_png(file_recovery_t *file_recovery)
         tm_date.tm_hour = hour;
         tm_date.tm_min = min;
         tm_date.tm_sec = sec;
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+        t = timegm(&tm_date);
+#else
+        tm_date.tm_isdst = 0;
         t = mktime(&tm_date);
+#endif
         if(t != (time_t)-1)
         {
           snprintf(date_str, sizeof(date_str), "%04d%02d%02d_%02d%02d%02d",
                    year, mon, day, hour, min, sec);
-          set_date(file_recovery->filename, t, t);
+          meta_time = t;
           break;
         }
       }
     }
-    else if(memcmp(chunk_type, "eXIf", 4) == 0 && chunk_len >= 14)
+    else if(memcmp(chunk_type, "eXIf", 4) == 0 && chunk_len >= 14U)
     {
       const unsigned char *exif_buf = chunk_data;
-      size_t exif_len = chunk_len;
-      if(exif_len >= 6 && memcmp(exif_buf, "Exif\0\0", 6) == 0)
+      size_t exif_len = (size_t)chunk_len;
+      if(exif_len >= 6U && memcmp(exif_buf, "Exif\0\0", 6) == 0)
       {
         exif_buf += 6;
         exif_len -= 6;
       }
-      if(exif_len >= 14)
-      {
-        const int is_le = (exif_buf[0] == 'I' && exif_buf[1] == 'I');
-        size_t off;
-        for(off = 0; off + 12 <= exif_len; off++)
-        {
-          const uint16_t tag = is_le ? (exif_buf[off] | ((uint16_t)exif_buf[off+1] << 8)) :
-                                       (((uint16_t)exif_buf[off] << 8) | exif_buf[off+1]);
-          const uint16_t type = is_le ? (exif_buf[off+2] | ((uint16_t)exif_buf[off+3] << 8)) :
-                                        (((uint16_t)exif_buf[off+2] << 8) | exif_buf[off+3]);
-          const uint32_t count = is_le ? ((uint32_t)exif_buf[off+4] | ((uint32_t)exif_buf[off+5] << 8) | ((uint32_t)exif_buf[off+6] << 16) | ((uint32_t)exif_buf[off+7] << 24)) :
-                                         (((uint32_t)exif_buf[off+4] << 24) | ((uint32_t)exif_buf[off+5] << 16) | ((uint32_t)exif_buf[off+6] << 8) | (uint32_t)exif_buf[off+7]);
-          const uint32_t val_off = is_le ? ((uint32_t)exif_buf[off+8] | ((uint32_t)exif_buf[off+9] << 8) | ((uint32_t)exif_buf[off+10] << 16) | ((uint32_t)exif_buf[off+11] << 24)) :
-                                           (((uint32_t)exif_buf[off+8] << 24) | ((uint32_t)exif_buf[off+9] << 16) | ((uint32_t)exif_buf[off+10] << 8) | (uint32_t)exif_buf[off+11]);
-          if(type == 2 && count > 1 && count < 64)
-          {
-            const char *str_val = NULL;
-            if(count <= 4) str_val = (const char *)&exif_buf[off + 8];
-            else if(val_off + count <= exif_len) str_val = (const char *)&exif_buf[val_off];
-            if(str_val != NULL)
-            {
-              if((tag == 0x9003 || tag == 0x0132) && date_str[0] == '\0')
-              {
-                if(count >= 19 && isdigit((unsigned char)str_val[0]) && isdigit((unsigned char)str_val[1]) &&
-                   isdigit((unsigned char)str_val[2]) && isdigit((unsigned char)str_val[3]) && str_val[4] == ':')
-                {
-                  snprintf(date_str, sizeof(date_str), "%c%c%c%c%c%c%c%c_%c%c%c%c%c%c",
-                           str_val[0], str_val[1], str_val[2], str_val[3],
-                           str_val[5], str_val[6], str_val[8], str_val[9],
-                           str_val[11], str_val[12], str_val[14], str_val[15],
-                           str_val[17], str_val[18]);
-                }
-              }
-              else if(tag == 0x0110 && model_str[0] == '\0')
-              {
-                size_t k = 0, m = 0;
-                while(k < count && str_val[k] != '\0' && m < sizeof(model_str) - 1)
-                {
-                  const char c = str_val[k++];
-                  if(isalnum((unsigned char)c) || c == '_' || c == '-') model_str[m++] = c;
-                  else if(c == ' ' && m > 0 && model_str[m-1] != '_') model_str[m++] = '_';
-                }
-                while(m > 0 && model_str[m-1] == '_') m--;
-                model_str[m] = '\0';
-              }
-            }
-          }
-        }
-      }
-      if(date_str[0] != '\0')
+      if(file_extract_tiff_exif_meta(exif_buf, exif_len, date_str, sizeof(date_str),
+                                     model_str, sizeof(model_str), &meta_time))
         break;
     }
     else if(memcmp(chunk_type, "IEND", 4) == 0)
@@ -437,25 +403,15 @@ static void file_rename_png(file_recovery_t *file_recovery)
       break;
     }
 
-    pos += 12 + chunk_len;
+    pos += 12U + (size_t)chunk_len;
   }
+  free(buffer);
 
   if(date_str[0] != '\0')
   {
-    struct tm tm_date;
-    time_t t;
     char prefix[128];
-    memset(&tm_date, 0, sizeof(tm_date));
-    if(sscanf(date_str, "%4d%2d%2d_%2d%2d%2d",
-              &tm_date.tm_year, &tm_date.tm_mon, &tm_date.tm_mday,
-              &tm_date.tm_hour, &tm_date.tm_min, &tm_date.tm_sec) == 6)
-    {
-      tm_date.tm_year -= 1900;
-      tm_date.tm_mon -= 1;
-      t = mktime(&tm_date);
-      if(t != (time_t)-1)
-        set_date(file_recovery->filename, t, t);
-    }
+    if(meta_time != (time_t)0)
+      set_date(file_recovery->filename, meta_time, meta_time);
     if(model_str[0] != '\0')
       snprintf(prefix, sizeof(prefix), "%s_%s", date_str, model_str);
     else

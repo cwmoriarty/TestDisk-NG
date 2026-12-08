@@ -46,12 +46,14 @@ void aff_copy_short(WINDOW *window);
 
 /* Modern TUI Framework Helpers */
 void tui_draw_header(WINDOW *win, const char *prog_name, const char *breadcrumb);
+void tui_draw_header_short(WINDOW *win, const char *prog_name);
 void tui_draw_box(WINDOW *win, int y, int x, int h, int w, const char *title, int color_pair);
 void tui_draw_footer(WINDOW *win, const char *hotkeys);
 void tui_format_size(uint64_t bytes, char *buf, size_t buflen);
 void tui_get_disk_badge(const disk_t *disk, char *badge, size_t badgelen, int *color_pair);
 void tui_get_file_badge(const char *name, int is_dir, char *badge, size_t badgelen, int *color_pair);
 void tui_draw_block_map(WINDOW *win, int y, int x, int width, int height, double pct);
+int check_scan_key(WINDOW *window);
 
 /*@
   @ requires \valid_read(disk_car);

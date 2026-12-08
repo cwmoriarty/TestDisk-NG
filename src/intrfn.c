@@ -1106,20 +1106,32 @@ int start_ncurses(const char *prog_name, const char *real_prog_name)
   /* Should solve a problem with users who redefined the colors */
   if(has_colors())
   {
+    short fg = COLOR_WHITE;
+    short bg = COLOR_BLACK;
     start_color();
-#ifdef HAVE_ASSUME_DEFAULT_COLORS
-    assume_default_colors(COLOR_WHITE,COLOR_BLACK);
+#if defined(NCURSES_VERSION)
+    if(use_default_colors() == OK)
+    {
+      fg = -1;
+      bg = -1;
+    }
+#elif defined(HAVE_ASSUME_DEFAULT_COLORS)
+    if(assume_default_colors(-1, -1) == OK)
+    {
+      fg = -1;
+      bg = -1;
+    }
 #endif
-    init_pair(1, COLOR_RED, COLOR_BLACK);     /* Error / Warning / Deleted */
-    init_pair(2, COLOR_GREEN, COLOR_BLACK);   /* Success / USB / Marked */
-    init_pair(3, COLOR_CYAN, COLOR_BLACK);    /* Header / NVMe / Focus */
-    init_pair(4, COLOR_YELLOW, COLOR_BLACK);  /* SATA / Caution / Accent */
-    init_pair(5, COLOR_BLUE, COLOR_BLACK);    /* Borders / Separators */
-    init_pair(6, COLOR_MAGENTA, COLOR_BLACK); /* Badges / Videos */
+    init_pair(1, COLOR_RED, bg);      /* Error / Warning / Deleted */
+    init_pair(2, COLOR_GREEN, bg);    /* Success / Healthy / Marked */
+    init_pair(3, COLOR_CYAN, bg);     /* Header / NVMe / Focus */
+    init_pair(4, COLOR_YELLOW, bg);   /* Caution / Accent */
+    init_pair(5, fg, bg);             /* Borders / Separators (used with A_DIM) */
+    init_pair(6, COLOR_MAGENTA, bg);  /* Badges / Videos */
     init_pair(7, COLOR_WHITE, COLOR_BLUE);    /* Active selection bar */
-    init_pair(8, COLOR_BLACK, COLOR_CYAN);    /* Tag pill / Accent */
+    init_pair(8, COLOR_BLACK, COLOR_CYAN);    /* Tag pill / Column header */
     init_pair(9, COLOR_BLACK, COLOR_GREEN);   /* Success badge */
-    init_pair(10, COLOR_WHITE, COLOR_BLACK);  /* Normal bright */
+    init_pair(10, fg, bg);            /* Normal terminal text */
   }
   noecho();
 #ifndef DJGPP
@@ -1130,7 +1142,8 @@ int start_ncurses(const char *prog_name, const char *real_prog_name)
   curs_set(0);
 #ifdef NCURSES_VERSION
   keypad(stdscr, TRUE);
-  mousemask(ALL_MOUSE_EVENTS | REPORT_MOUSE_POSITION, NULL);
+  /* Do not enable REPORT_MOUSE_POSITION: hover events cause flicker and dismiss prompts */
+  mousemask(ALL_MOUSE_EVENTS, NULL);
 #endif
   {
     int quit=0;
@@ -1209,6 +1222,25 @@ char *ask_log_location(const char*filename, const int errsv)
 }
 
 int check_enter_key_or_s(WINDOW *window)
+{
+  switch(wgetch_nodelay(window))
+  {
+    case KEY_ENTER:
+#ifdef PADENTER
+    case PADENTER:
+#endif
+    case '\n':
+    case '\r':
+    case 's':
+    case 'S':
+      return 1;
+    case 'F':
+      return 2;
+  }
+  return 0;
+}
+
+int check_scan_key(WINDOW *window)
 {
   switch(wgetch_nodelay(window))
   {
@@ -1379,11 +1411,20 @@ const char *td_curses_version(void)
 void tui_draw_box(WINDOW *win, int y, int x, int h, int w, const char *title, int color_pair)
 {
   int i;
+  chtype border_attr = A_DIM;
   if(win == NULL || h < 2 || w < 2 || y < 0 || x < 0)
     return;
   if(has_colors())
-    wattron(win, COLOR_PAIR(7));
+  {
+    if(color_pair == 1 || color_pair == 4)
+      border_attr = COLOR_PAIR(color_pair) | A_BOLD;
+    else if(color_pair == 2 || color_pair == 3)
+      border_attr = COLOR_PAIR(color_pair);
+    else
+      border_attr = COLOR_PAIR(5) | A_DIM;
+  }
 
+  wattron(win, border_attr);
   mvwaddch(win, y, x, ACS_ULCORNER);
   for(i = 1; i < w - 1; i++)
     waddch(win, ACS_HLINE);
@@ -1399,129 +1440,116 @@ void tui_draw_box(WINDOW *win, int y, int x, int h, int w, const char *title, in
   for(i = 1; i < w - 1; i++)
     waddch(win, ACS_HLINE);
   waddch(win, ACS_LRCORNER);
+  wattroff(win, border_attr);
 
-  if(has_colors())
-    wattroff(win, COLOR_PAIR(7));
-
-  if(title != NULL && *title != '\0' && w > 8)
+  if(title != NULL && *title != '\0' && w > 6)
   {
     int title_len = (int)strlen(title);
     if(title_len > w - 6)
       title_len = w - 6;
-    if(has_colors())
-      wattron(win, A_BOLD);
+    wattron(win, A_BOLD);
     mvwprintw(win, y, x + 2, " %.*s ", title_len, title);
-    if(has_colors())
-      wattroff(win, A_BOLD);
+    wattroff(win, A_BOLD);
   }
+}
+
+void tui_draw_header_short(WINDOW *win, const char *prog_name)
+{
+  const char *pname = (prog_name ? prog_name : "TestDisk-NG");
+  int width = COLS;
+  if(win == NULL)
+    return;
+  if(width < 10) width = 10;
+  werase(win);
+  keypad(win, TRUE);
+  if(has_colors()) wattron(win, COLOR_PAIR(3) | A_BOLD);
+  else wattron(win, A_BOLD);
+  mvwprintw(win, 0, 0, "%.*s", width - 1, pname);
+  if(has_colors()) wattroff(win, COLOR_PAIR(3) | A_BOLD);
+  else wattroff(win, A_BOLD);
+  if((int)strlen(pname) + (int)strlen(VERSION) + 2 < width)
+    wprintw(win, " %s", VERSION);
 }
 
 void tui_draw_header(WINDOW *win, const char *prog_name, const char *breadcrumb)
 {
+  const char *pname = (prog_name ? prog_name : "TestDisk-NG");
   int width = COLS;
   int i;
+  char left_buf[160];
+  char right_buf[64];
+  const char *priv_tag = "";
   if(win == NULL)
     return;
-  if(width < 40) width = 80;
+  if(width < 10) width = 10;
 
-  wclear(win);
+  /* Use werase() instead of wclear() to avoid full-screen terminal flicker */
+  werase(win);
   keypad(win, TRUE);
 
-  /* Top border */
-  wmove(win, 0, 0);
-  if(has_colors())
-    wattron(win, COLOR_PAIR(7));
-  mvwaddch(win, 0, 0, ACS_ULCORNER);
-  for(i = 1; i < width - 1; i++)
-    waddch(win, ACS_HLINE);
-  waddch(win, ACS_URCORNER);
-  if(has_colors())
-    wattroff(win, COLOR_PAIR(7));
+#if defined(HAVE_GETEUID) && !defined(__CYGWIN__) && !defined(__MINGW32__) && !defined(DJGPP)
+  priv_tag = (geteuid() == 0) ? " [root]" : " [non-root]";
+#endif
 
-  /* Title pill */
-  if(has_colors())
-    wattron(win, A_BOLD);
-  mvwprintw(win, 0, 2, " %s %s ", (prog_name ? prog_name : "TestDisk-NG"), VERSION);
-  if(has_colors())
-    wattroff(win, A_BOLD);
-  if(breadcrumb != NULL && *breadcrumb != '\0' && width > 60)
+  /* Row 0: Brand + breadcrumb on left, date + privilege on right */
+  if(breadcrumb != NULL && *breadcrumb != '\0')
+    snprintf(left_buf, sizeof(left_buf), " %s %s  |  %s", pname, VERSION, breadcrumb);
+  else
+    snprintf(left_buf, sizeof(left_buf), " %s %s", pname, VERSION);
+  snprintf(right_buf, sizeof(right_buf), "%s%s ", TESTDISKDATE, priv_tag);
+
+  if(has_colors()) wattron(win, COLOR_PAIR(3) | A_BOLD);
+  else wattron(win, A_BOLD);
+  mvwprintw(win, 0, 0, "%.*s", width, left_buf);
+  if(has_colors()) wattroff(win, COLOR_PAIR(3) | A_BOLD);
+  else wattroff(win, A_BOLD);
+
+  if(width > (int)strlen(left_buf) + (int)strlen(right_buf) + 1)
   {
-    const int offset_bc = 2 + (int)strlen(prog_name ? prog_name : "TestDisk-NG") + (int)strlen(VERSION) + 3;
-    mvwprintw(win, 0, offset_bc, "[ %s ] ", breadcrumb);
-  }
-  if(width > 75)
-  {
-    mvwprintw(win, 0, width - (int)strlen(TESTDISKDATE) - 5, " %s ", TESTDISKDATE);
+    if(has_colors()) wattron(win, COLOR_PAIR(5) | A_DIM);
+    else wattron(win, A_DIM);
+    mvwprintw(win, 0, width - (int)strlen(right_buf), "%s", right_buf);
+    if(has_colors()) wattroff(win, COLOR_PAIR(5) | A_DIM);
+    else wattroff(win, A_DIM);
   }
 
-  /* Line 1: Christophe GRENIER */
-  wmove(win, 1, 0);
-  if(has_colors()) wattron(win, COLOR_PAIR(7));
-  mvwaddch(win, 1, 0, ACS_VLINE);
-  if(has_colors()) wattroff(win, COLOR_PAIR(7));
-  mvwprintw(win, 1, 2, "Christophe GRENIER <grenier@cgsecurity.org>");
-  if(has_colors()) wattron(win, COLOR_PAIR(7));
-  mvwaddch(win, 1, width - 1, ACS_VLINE);
-  if(has_colors()) wattroff(win, COLOR_PAIR(7));
+  /* Row 1: Compact attribution line (keeps rows 3+ completely clear for all screens) */
+  if(has_colors()) wattron(win, COLOR_PAIR(5) | A_DIM);
+  else wattron(win, A_DIM);
+  mvwprintw(win, 1, 1, "%.*s", (width > 2 ? width - 2 : 0),
+            "Christophe GRENIER <grenier@cgsecurity.org> | cgsecurity.org | Christopher W Moriarty");
 
-  /* Line 2: https://www.cgsecurity.org */
+  /* Row 2: Clean single horizontal rule */
   wmove(win, 2, 0);
-  if(has_colors()) wattron(win, COLOR_PAIR(7));
-  mvwaddch(win, 2, 0, ACS_VLINE);
-  if(has_colors()) wattroff(win, COLOR_PAIR(7));
-  mvwprintw(win, 2, 2, "https://www.cgsecurity.org");
-  if(has_colors()) wattron(win, COLOR_PAIR(7));
-  mvwaddch(win, 2, width - 1, ACS_VLINE);
-  if(has_colors()) wattroff(win, COLOR_PAIR(7));
-
-  /* Line 3: Christopher W Moriarty */
-  wmove(win, 3, 0);
-  if(has_colors()) wattron(win, COLOR_PAIR(7));
-  mvwaddch(win, 3, 0, ACS_VLINE);
-  if(has_colors()) wattroff(win, COLOR_PAIR(7));
-  mvwprintw(win, 3, 2, "Christopher W Moriarty <oss@cwmoriarty.com>");
-  if(has_colors()) wattron(win, COLOR_PAIR(7));
-  mvwaddch(win, 3, width - 1, ACS_VLINE);
-  if(has_colors()) wattroff(win, COLOR_PAIR(7));
-
-  /* Line 4: Divider */
-  wmove(win, 4, 0);
-  if(has_colors())
-    wattron(win, COLOR_PAIR(7));
-  mvwaddch(win, 4, 0, ACS_LTEE);
-  for(i = 1; i < width - 1; i++)
+  for(i = 0; i < width; i++)
     waddch(win, ACS_HLINE);
-  waddch(win, ACS_RTEE);
-  if(has_colors())
-    wattroff(win, COLOR_PAIR(7));
+  if(has_colors()) wattroff(win, COLOR_PAIR(5) | A_DIM);
+  else wattroff(win, A_DIM);
 }
 
 void tui_draw_footer(WINDOW *win, const char *hotkeys)
 {
   int width = COLS;
   int i;
-  if(win == NULL)
+  if(win == NULL || LINES < 2 || width < 4)
     return;
-  if(width < 40) width = 80;
 
   wmove(win, LINES - 1, 0);
   wclrtoeol(win);
 
-  if(has_colors())
-    wattron(win, COLOR_PAIR(7));
-  mvwaddch(win, LINES - 1, 0, ACS_LLCORNER);
-  for(i = 1; i < width - 1; i++)
+  if(has_colors()) wattron(win, COLOR_PAIR(5) | A_DIM);
+  else wattron(win, A_DIM);
+  for(i = 0; i < width; i++)
     waddch(win, ACS_HLINE);
-  waddch(win, ACS_LRCORNER);
-  if(has_colors())
-    wattroff(win, COLOR_PAIR(7));
+  if(has_colors()) wattroff(win, COLOR_PAIR(5) | A_DIM);
+  else wattroff(win, A_DIM);
 
-  if(hotkeys != NULL && *hotkeys != '\0')
+  if(hotkeys != NULL && *hotkeys != '\0' && width > 6)
   {
     int len = (int)strlen(hotkeys);
-    if(len > width - 6)
-      len = width - 6;
-    mvwprintw(win, LINES - 1, 3, " %.*s ", len, hotkeys);
+    if(len > width - 4)
+      len = width - 4;
+    mvwprintw(win, LINES - 1, 1, " %.*s ", len, hotkeys);
   }
 }
 
@@ -1545,7 +1573,7 @@ void tui_get_disk_badge(const disk_t *disk, char *badge, size_t badgelen, int *c
 {
   if(badge == NULL || badgelen == 0)
     return;
-  if(color_pair) *color_pair = 7; /* Default quiet neutral */
+  if(color_pair) *color_pair = 10; /* Neutral terminal text */
   if(disk == NULL)
   {
     snprintf(badge, badgelen, "[Disk]");
@@ -1555,12 +1583,18 @@ void tui_get_disk_badge(const disk_t *disk, char *badge, size_t badgelen, int *c
      (disk->model && (strstr(disk->model, "NVMe") != NULL || strstr(disk->model, "APPLE SSD") != NULL)))
   {
     snprintf(badge, badgelen, "[NVMe]");
-    if(color_pair) *color_pair = 3; /* Single accent Cyan */
+    if(color_pair) *color_pair = 3; /* Cyan */
+  }
+  else if(disk->bus_type && strstr(disk->bus_type, "SD") != NULL)
+  {
+    snprintf(badge, badgelen, "[SD  ]");
+    if(color_pair) *color_pair = 4; /* Yellow */
   }
   else if(disk->is_usb_adapter || (disk->bus_type && strstr(disk->bus_type, "USB") != NULL) ||
           (disk->model && strstr(disk->model, "USB") != NULL))
   {
     snprintf(badge, badgelen, "[USB ]");
+    if(color_pair) *color_pair = 4; /* Yellow */
   }
   else if((disk->bus_type && (strstr(disk->bus_type, "SATA") != NULL || strstr(disk->bus_type, "IDE") != NULL)) ||
           (disk->medium_type && strstr(disk->medium_type, "Rotational") != NULL))
@@ -1583,53 +1617,79 @@ void tui_get_file_badge(const char *name, int is_dir, char *badge, size_t badgel
   const char *dot;
   if(badge == NULL || badgelen == 0)
     return;
-  if(color_pair) *color_pair = 7; /* Default quiet neutral */
+  if(color_pair) *color_pair = 10; /* Neutral terminal text */
   if(is_dir)
   {
     snprintf(badge, badgelen, "[DIR ]");
     if(color_pair) *color_pair = 3; /* Cyan for directories */
     return;
   }
-  if(name == NULL)
+  if(name == NULL || *name == '\0')
   {
     snprintf(badge, badgelen, "[FILE]");
     return;
   }
   dot = strrchr(name, '.');
-  if(dot != NULL)
+  /* Support both full filenames ("photo.jpg") and bare extensions ("jpg") */
+  dot = (dot != NULL) ? (dot + 1) : name;
+  if(*dot != '\0')
   {
-    dot++;
     if(strcasecmp(dot, "jpg") == 0 || strcasecmp(dot, "jpeg") == 0 ||
-       strcasecmp(dot, "png") == 0 || strcasecmp(dot, "heic") == 0 ||
-       strcasecmp(dot, "heif") == 0 || strcasecmp(dot, "cr3") == 0 ||
-       strcasecmp(dot, "cr2") == 0 || strcasecmp(dot, "raw") == 0 ||
-       strcasecmp(dot, "tif") == 0 || strcasecmp(dot, "tiff") == 0 ||
-       strcasecmp(dot, "webp") == 0 || strcasecmp(dot, "avif") == 0 ||
-       strcasecmp(dot, "jxl") == 0)
+       strcasecmp(dot, "png") == 0 || strcasecmp(dot, "gif") == 0 ||
+       strcasecmp(dot, "bmp") == 0 || strcasecmp(dot, "svg") == 0 ||
+       strcasecmp(dot, "heic") == 0 || strcasecmp(dot, "heif") == 0 ||
+       strcasecmp(dot, "cr3") == 0 || strcasecmp(dot, "cr2") == 0 ||
+       strcasecmp(dot, "crw") == 0 || strcasecmp(dot, "dng") == 0 ||
+       strcasecmp(dot, "arw") == 0 || strcasecmp(dot, "arq") == 0 ||
+       strcasecmp(dot, "sr2") == 0 || strcasecmp(dot, "nef") == 0 ||
+       strcasecmp(dot, "pef") == 0 || strcasecmp(dot, "orf") == 0 ||
+       strcasecmp(dot, "raf") == 0 || strcasecmp(dot, "rw2") == 0 ||
+       strcasecmp(dot, "3fr") == 0 || strcasecmp(dot, "iiq") == 0 ||
+       strcasecmp(dot, "raw") == 0 || strcasecmp(dot, "tif") == 0 ||
+       strcasecmp(dot, "tiff") == 0 || strcasecmp(dot, "webp") == 0 ||
+       strcasecmp(dot, "avif") == 0 || strcasecmp(dot, "jxl") == 0 ||
+       strcasecmp(dot, "psd") == 0 || strcasecmp(dot, "jp2") == 0)
     {
       snprintf(badge, badgelen, "[IMG ]");
+      if(color_pair) *color_pair = 2;
       return;
     }
     if(strcasecmp(dot, "mov") == 0 || strcasecmp(dot, "mp4") == 0 ||
        strcasecmp(dot, "mkv") == 0 || strcasecmp(dot, "avi") == 0 ||
-       strcasecmp(dot, "m4v") == 0 || strcasecmp(dot, "webm") == 0)
+       strcasecmp(dot, "m4v") == 0 || strcasecmp(dot, "webm") == 0 ||
+       strcasecmp(dot, "mpg") == 0 || strcasecmp(dot, "mpeg") == 0 ||
+       strcasecmp(dot, "3gp") == 0 || strcasecmp(dot, "3g2") == 0 ||
+       strcasecmp(dot, "braw") == 0 || strcasecmp(dot, "ivf") == 0 ||
+       strcasecmp(dot, "mxf") == 0 || strcasecmp(dot, "wmv") == 0 ||
+       strcasecmp(dot, "flv") == 0 || strcasecmp(dot, "ts") == 0 ||
+       strcasecmp(dot, "m2ts") == 0)
     {
       snprintf(badge, badgelen, "[VID ]");
+      if(color_pair) *color_pair = 6;
       return;
     }
     if(strcasecmp(dot, "pdf") == 0 || strcasecmp(dot, "doc") == 0 ||
-       strcasecmp(dot, "docx") == 0 || strcasecmp(dot, "txt") == 0 ||
+       strcasecmp(dot, "docx") == 0 || strcasecmp(dot, "xls") == 0 ||
+       strcasecmp(dot, "xlsx") == 0 || strcasecmp(dot, "ppt") == 0 ||
+       strcasecmp(dot, "pptx") == 0 || strcasecmp(dot, "txt") == 0 ||
        strcasecmp(dot, "rtf") == 0 || strcasecmp(dot, "pages") == 0 ||
-       strcasecmp(dot, "md") == 0 || strcasecmp(dot, "json") == 0)
+       strcasecmp(dot, "md") == 0 || strcasecmp(dot, "json") == 0 ||
+       strcasecmp(dot, "xml") == 0 || strcasecmp(dot, "html") == 0 ||
+       strcasecmp(dot, "csv") == 0 || strcasecmp(dot, "odt") == 0)
     {
       snprintf(badge, badgelen, "[DOC ]");
+      if(color_pair) *color_pair = 4;
       return;
     }
     if(strcasecmp(dot, "zip") == 0 || strcasecmp(dot, "tar") == 0 ||
        strcasecmp(dot, "gz") == 0 || strcasecmp(dot, "bz2") == 0 ||
-       strcasecmp(dot, "dmg") == 0 || strcasecmp(dot, "7z") == 0)
+       strcasecmp(dot, "xz") == 0 || strcasecmp(dot, "zst") == 0 ||
+       strcasecmp(dot, "lz4") == 0 || strcasecmp(dot, "rar") == 0 ||
+       strcasecmp(dot, "dmg") == 0 || strcasecmp(dot, "7z") == 0 ||
+       strcasecmp(dot, "iso") == 0 || strcasecmp(dot, "cab") == 0)
     {
       snprintf(badge, badgelen, "[ARC ]");
+      if(color_pair) *color_pair = 1;
       return;
     }
   }
@@ -1664,10 +1724,14 @@ void tui_draw_block_map(WINDOW *win, int y, int x, int width, int height, double
       else
       {
         if(has_colors())
-          wattron(win, COLOR_PAIR(7));
+          wattron(win, COLOR_PAIR(5) | A_DIM);
+        else
+          wattron(win, A_DIM);
         waddch(win, '.');
         if(has_colors())
-          wattroff(win, COLOR_PAIR(7));
+          wattroff(win, COLOR_PAIR(5) | A_DIM);
+        else
+          wattroff(win, A_DIM);
       }
     }
   }

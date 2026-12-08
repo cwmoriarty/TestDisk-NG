@@ -39,6 +39,9 @@
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
 #endif
+#ifdef HAVE_FCNTL_H
+#include <fcntl.h>
+#endif
 #ifdef HAVE_SYS_CYGWIN_H
 #include <sys/cygwin.h>
 #endif
@@ -72,8 +75,29 @@ unsigned int log_set_levels(const unsigned int levels)
   @*/
 int log_open(const char*default_filename, const int mode, int *errsv)
 {
+#if defined(HAVE_FCNTL_H) && defined(O_NOFOLLOW) && !defined(__CYGWIN__) && !defined(__MINGW32__) && !defined(DJGPP)
+  const int flags = O_WRONLY | O_CREAT | O_NOFOLLOW | (mode==TD_LOG_CREATE ? O_TRUNC : O_APPEND);
+  const int lfd = open(default_filename, flags, 0600);
+  if(lfd >= 0)
+  {
+    log_handle = fdopen(lfd, (mode==TD_LOG_CREATE ? "w" : "a"));
+    if(log_handle == NULL)
+    {
+      *errsv = errno;
+      close(lfd);
+      return 0;
+    }
+    *errsv = 0;
+  }
+  else
+  {
+    log_handle = NULL;
+    *errsv = errno;
+  }
+#else
   log_handle=fopen(default_filename,(mode==TD_LOG_CREATE?"w":"a"));
   *errsv=errno;
+#endif
 #if defined(__CYGWIN__) || defined(__MINGW32__)
   if(log_handle!=NULL && mode!=TD_LOG_CREATE)
   {

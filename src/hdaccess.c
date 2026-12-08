@@ -77,7 +77,7 @@
 #include <sys/disk.h>
 #endif
 #if defined(__APPLE__)
-#include <sys/wait.h>
+#include <sys/mount.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/storage/IOMedia.h>
@@ -298,11 +298,12 @@ static list_disk_t *hd_parse_apple(list_disk_t *list_disk, const int verbose, co
       io_service_t media;
       while((media = IOIteratorNext(iter)) != 0)
       {
-        CFStringRef bsdName = (CFStringRef)IORegistryEntryCreateCFProperty(media, CFSTR(kIOBSDNameKey), kCFAllocatorDefault, 0);
+        CFTypeRef bsdName = IORegistryEntryCreateCFProperty(media, CFSTR(kIOBSDNameKey), kCFAllocatorDefault, 0);
         if(bsdName != NULL)
         {
           char bsdBuf[64] = "";
-          CFStringGetCString(bsdName, bsdBuf, sizeof(bsdBuf), kCFStringEncodingUTF8);
+          if(CFGetTypeID(bsdName) == CFStringGetTypeID())
+            CFStringGetCString((CFStringRef)bsdName, bsdBuf, sizeof(bsdBuf), kCFStringEncodingUTF8);
           CFRelease(bsdName);
 
           if(bsdBuf[0] != '\0')
@@ -334,32 +335,38 @@ static list_disk_t *hd_parse_apple(list_disk_t *list_disk, const int verbose, co
               if(IORegistryEntryGetParentEntry(media, kIOServicePlane, &parent) == KERN_SUCCESS)
               {
                 CFTypeRef charProp = IORegistryEntrySearchCFProperty(parent, kIOServicePlane, CFSTR("Device Characteristics"), kCFAllocatorDefault, kIORegistryIterateParents | kIORegistryIterateRecursively);
-                if(charProp && CFGetTypeID(charProp) == CFDictionaryGetTypeID())
+                if(charProp)
                 {
-                  CFDictionaryRef charDict = (CFDictionaryRef)charProp;
-                  CFStringRef med = (CFStringRef)CFDictionaryGetValue(charDict, CFSTR("Medium Type"));
-                  if(med)
-                    CFStringGetCString(med, mediumType, sizeof(mediumType), kCFStringEncodingUTF8);
-                  CFStringRef prod = (CFStringRef)CFDictionaryGetValue(charDict, CFSTR("Product Name"));
-                  if(prod)
-                    CFStringGetCString(prod, modelName, sizeof(modelName), kCFStringEncodingUTF8);
-                  CFStringRef vend = (CFStringRef)CFDictionaryGetValue(charDict, CFSTR("Vendor Name"));
-                  if(vend)
-                    CFStringGetCString(vend, vendorName, sizeof(vendorName), kCFStringEncodingUTF8);
+                  if(CFGetTypeID(charProp) == CFDictionaryGetTypeID())
+                  {
+                    CFDictionaryRef charDict = (CFDictionaryRef)charProp;
+                    CFTypeRef med = CFDictionaryGetValue(charDict, CFSTR("Medium Type"));
+                    if(med && CFGetTypeID(med) == CFStringGetTypeID())
+                      CFStringGetCString((CFStringRef)med, mediumType, sizeof(mediumType), kCFStringEncodingUTF8);
+                    CFTypeRef prod = CFDictionaryGetValue(charDict, CFSTR("Product Name"));
+                    if(prod && CFGetTypeID(prod) == CFStringGetTypeID())
+                      CFStringGetCString((CFStringRef)prod, modelName, sizeof(modelName), kCFStringEncodingUTF8);
+                    CFTypeRef vend = CFDictionaryGetValue(charDict, CFSTR("Vendor Name"));
+                    if(vend && CFGetTypeID(vend) == CFStringGetTypeID())
+                      CFStringGetCString((CFStringRef)vend, vendorName, sizeof(vendorName), kCFStringEncodingUTF8);
+                  }
                   CFRelease(charProp);
                 }
 
                 CFTypeRef protoProp = IORegistryEntrySearchCFProperty(parent, kIOServicePlane, CFSTR("Protocol Characteristics"), kCFAllocatorDefault, kIORegistryIterateParents | kIORegistryIterateRecursively);
-                if(protoProp && CFGetTypeID(protoProp) == CFDictionaryGetTypeID())
+                if(protoProp)
                 {
-                  CFDictionaryRef protoDict = (CFDictionaryRef)protoProp;
-                  CFStringRef icon = (CFStringRef)CFDictionaryGetValue(protoDict, CFSTR("Physical Interconnect"));
-                  if(icon)
-                    CFStringGetCString(icon, interconnect, sizeof(interconnect), kCFStringEncodingUTF8);
+                  if(CFGetTypeID(protoProp) == CFDictionaryGetTypeID())
+                  {
+                    CFDictionaryRef protoDict = (CFDictionaryRef)protoProp;
+                    CFTypeRef icon = CFDictionaryGetValue(protoDict, CFSTR("Physical Interconnect"));
+                    if(icon && CFGetTypeID(icon) == CFStringGetTypeID())
+                      CFStringGetCString((CFStringRef)icon, interconnect, sizeof(interconnect), kCFStringEncodingUTF8);
+                  }
                   CFRelease(protoProp);
                 }
 
-                /* S.M.A.R.T. Health Query */
+                /* S.M.A.R.T. Health Query (never fabricate "Verified" from capability alone) */
                 CFTypeRef smartProp = IORegistryEntrySearchCFProperty(parent, kIOServicePlane, CFSTR("SMART Status"), kCFAllocatorDefault, kIORegistryIterateParents | kIORegistryIterateRecursively);
                 if(!smartProp)
                   smartProp = IORegistryEntrySearchCFProperty(parent, kIOServicePlane, CFSTR("S.M.A.R.T. Status"), kCFAllocatorDefault, kIORegistryIterateParents | kIORegistryIterateRecursively);
@@ -382,7 +389,7 @@ static list_disk_t *hd_parse_apple(list_disk_t *list_disk, const int verbose, co
                     }
                     else
                     {
-                      disk_car->smart_healthy = 1;
+                      disk_car->smart_healthy = 0;
                       disk_car->smart_status = strdup(smartBuf);
                     }
                   }
@@ -394,8 +401,11 @@ static list_disk_t *hd_parse_apple(list_disk_t *list_disk, const int verbose, co
                   CFTypeRef nvmeSmart = IORegistryEntrySearchCFProperty(parent, kIOServicePlane, CFSTR("NVMe SMART Capable"), kCFAllocatorDefault, kIORegistryIterateParents | kIORegistryIterateRecursively);
                   if(nvmeSmart)
                   {
-                    disk_car->smart_healthy = 1;
-                    disk_car->smart_status = strdup("Verified (NVMe SMART)");
+                    if(CFGetTypeID(nvmeSmart) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)nvmeSmart))
+                    {
+                      disk_car->smart_healthy = 0;
+                      disk_car->smart_status = strdup("Supported (unqueried)");
+                    }
                     CFRelease(nvmeSmart);
                   }
                 }
@@ -439,12 +449,7 @@ static list_disk_t *hd_parse_apple(list_disk_t *list_disk, const int verbose, co
 
               if(disk_car->smart_status == NULL)
               {
-                if(disk_car->is_ssd && disk_car->bus_type && strstr(disk_car->bus_type, "NVMe"))
-                {
-                  disk_car->smart_healthy = 1;
-                  disk_car->smart_status = strdup("Verified (NVMe)");
-                }
-                else if(disk_car->is_usb_adapter || (disk_car->bus_type && strcmp(disk_car->bus_type, "USB") == 0))
+                if(disk_car->is_usb_adapter || (disk_car->bus_type && strcmp(disk_car->bus_type, "USB") == 0))
                 {
                   disk_car->smart_healthy = 0;
                   disk_car->smart_status = strdup("Not Supported (USB)");
@@ -452,7 +457,7 @@ static list_disk_t *hd_parse_apple(list_disk_t *list_disk, const int verbose, co
                 else
                 {
                   disk_car->smart_healthy = 0;
-                  disk_car->smart_status = strdup("Not Available");
+                  disk_car->smart_status = strdup("Unavailable");
                 }
               }
 
@@ -1256,8 +1261,7 @@ static void rtrim(char *buf)
     @ loop assigns i;
     @ loop variant i;
     */
-  for(i=strlen(buf); i>0 && buf[i] == ' '; i--);
-  /*@ assert 0 <= i < strlen(buf); */
+  for(i = strlen(buf); i > 0 && (buf[i - 1] == ' ' || buf[i - 1] == '\n' || buf[i - 1] == '\r'); i--);
   buf[i]='\0';
 }
 
@@ -1388,69 +1392,6 @@ static int scsi_query_product_info (const int sg_fd, char **vendor, char **produ
   *fw_rev= strip_dup (buf);
 
   return 0;
-}
-#endif
-
-#if defined(__APPLE__)
-static FILE *popen_diskutil_read(char *const argv[], pid_t *out_pid)
-{
-  int pipefd[2];
-  pid_t pid;
-
-  *out_pid = -1;
-  if(pipe(pipefd) != 0)
-    return NULL;
-
-  pid = fork();
-  if(pid < 0)
-  {
-    close(pipefd[0]);
-    close(pipefd[1]);
-    return NULL;
-  }
-  if(pid == 0)
-  {
-    int devnull;
-    close(pipefd[0]);
-    if(dup2(pipefd[1], STDOUT_FILENO) < 0)
-      _exit(127);
-    close(pipefd[1]);
-    devnull = open("/dev/null", O_WRONLY);
-    if(devnull >= 0)
-    {
-      (void)dup2(devnull, STDERR_FILENO);
-      if(devnull != STDERR_FILENO)
-        close(devnull);
-    }
-    execv("/usr/sbin/diskutil", argv);
-    _exit(127);
-  }
-  close(pipefd[1]);
-  {
-    FILE *f = fdopen(pipefd[0], "r");
-    if(f == NULL)
-    {
-      close(pipefd[0]);
-      while(waitpid(pid, NULL, 0) < 0 && errno == EINTR)
-      {
-      }
-      return NULL;
-    }
-    *out_pid = pid;
-    return f;
-  }
-}
-
-static void pclose_diskutil_read(FILE *f, pid_t pid)
-{
-  if(f != NULL)
-    fclose(f);
-  if(pid > 0)
-  {
-    while(waitpid(pid, NULL, 0) < 0 && errno == EINTR)
-    {
-    }
-  }
 }
 #endif
 
@@ -1593,84 +1534,49 @@ static void disk_get_model(const int hd_h, disk_t *dev, const unsigned int verbo
 #if defined(__APPLE__)
   if(dev->model!=NULL)
     return;
-  if(dev->device!=NULL && dev->device[0] != '\0' && dev->device[0] != '-')
+  if(dev->device!=NULL && strncmp(dev->device, "/dev/", 5) == 0)
   {
-    char line[512];
+    /* Query kernel cached mount table without spawning a shell or blocking on sleeping drives */
+    const char *bsd = dev->device + 5;
+    char dev_prefix[64];
+    size_t prefix_len;
+    struct statfs *mntbuf = NULL;
+    int mnt_cnt;
     char vols[256] = "";
-    int in_vols = 0;
-    pid_t pid = -1;
-    char *argv_list[] = { (char *)"diskutil", (char *)"list", (char *)"-plist", (char *)dev->device, NULL };
-    FILE *f = popen_diskutil_read(argv_list, &pid);
-    if(f != NULL)
+    if(bsd[0] == 'r')
+      bsd++;
+    if(strncmp(bsd, "disk", 4) == 0)
     {
-      while(fgets(line, sizeof(line), f) != NULL)
+      snprintf(dev_prefix, sizeof(dev_prefix), "/dev/%s", bsd);
+      prefix_len = strlen(dev_prefix);
+      mnt_cnt = getmntinfo(&mntbuf, MNT_NOWAIT);
+      for(int mi = 0; mi < mnt_cnt && mntbuf != NULL; mi++)
       {
-        if(strstr(line, "<key>VolumesFromDisks</key>") != NULL)
-        {
-          in_vols = 1;
-        }
-        else if(in_vols != 0)
-        {
-          if(strstr(line, "</array>") != NULL || strstr(line, "<array/>") != NULL || strstr(line, "<key>") != NULL)
-            break;
-          char *start = strstr(line, "<string>");
-          char *end = strstr(line, "</string>");
-          if(start != NULL && end != NULL && end > start + 8)
-          {
-            *end = '\0';
-            start += 8;
-            if(strcmp(start, "Preboot")!=0 && strcmp(start, "Recovery")!=0 &&
-               strcmp(start, "Update")!=0 && strcmp(start, "VM")!=0)
-            {
-              if(vols[0] != '\0')
-                strncat(vols, ", ", sizeof(vols) - strlen(vols) - 1);
-              strncat(vols, start, sizeof(vols) - strlen(vols) - 1);
-            }
-          }
-        }
+        const char *from = mntbuf[mi].f_mntfromname;
+        const char *on = mntbuf[mi].f_mntonname;
+        const char *label = NULL;
+        if(strncmp(from, dev_prefix, prefix_len) != 0)
+          continue;
+        if(from[prefix_len] != '\0' && from[prefix_len] != 's')
+          continue;
+        if(strcmp(on, "/") == 0)
+          label = "Root Volume";
+        else if(strncmp(on, "/Volumes/", 9) == 0 && on[9] != '\0')
+          label = on + 9;
+        else
+          continue;
+        if(strcmp(label, "Preboot") == 0 || strcmp(label, "Recovery") == 0 ||
+           strcmp(label, "Update") == 0 || strcmp(label, "VM") == 0)
+          continue;
+        if(strstr(vols, label) != NULL)
+          continue;
+        if(vols[0] != '\0')
+          strncat(vols, ", ", sizeof(vols) - strlen(vols) - 1);
+        strncat(vols, label, sizeof(vols) - strlen(vols) - 1);
       }
-      pclose_diskutil_read(f, pid);
+      if(vols[0] != '\0')
+        dev->model = strdup(vols);
     }
-    if(vols[0] == '\0')
-    {
-      char *argv_info[] = { (char *)"diskutil", (char *)"info", (char *)dev->device, NULL };
-      f = popen_diskutil_read(argv_info, &pid);
-      if(f != NULL)
-      {
-        while(fgets(line, sizeof(line), f) != NULL)
-        {
-          char *p;
-          if((p = strstr(line, "Volume Name:")) != NULL)
-          {
-            p += 12;
-            while(*p == ' ' || *p == '\t') p++;
-            char *nl = strchr(p, '\n');
-            if(nl) *nl = '\0';
-            if(strstr(p, "Not applicable") == NULL && *p != '\0')
-            {
-              strncpy(vols, p, sizeof(vols) - 1);
-              vols[sizeof(vols) - 1] = '\0';
-              break;
-            }
-          }
-          else if((p = strstr(line, "Device / Media Name:")) != NULL && vols[0] == '\0')
-          {
-            p += 20;
-            while(*p == ' ' || *p == '\t') p++;
-            char *nl = strchr(p, '\n');
-            if(nl) *nl = '\0';
-            if(*p != '\0')
-            {
-              strncpy(vols, p, sizeof(vols) - 1);
-              vols[sizeof(vols) - 1] = '\0';
-            }
-          }
-        }
-        pclose_diskutil_read(f, pid);
-      }
-    }
-    if(vols[0] != '\0')
-      dev->model = strdup(vols);
   }
 #endif
   /*@ assert valid_disk(dev); */
@@ -1773,11 +1679,11 @@ static const char *file_description_short(disk_t *disk_car)
 #endif
   size_to_unit(disk_car->disk_size, buffer_disk_size);
   if(disk_car->model==NULL)
-    snprintf(disk_car->description_short_txt, sizeof(disk_car->description_txt),"Disk %s - %s%s",
+    snprintf(disk_car->description_short_txt, sizeof(disk_car->description_short_txt),"Disk %s - %s%s",
       disk_car->device, buffer_disk_size,
       ((data->mode&O_RDWR)==O_RDWR?"":" (RO)"));
   else
-    snprintf(disk_car->description_short_txt, sizeof(disk_car->description_txt),"Disk %s - %s%s - %s",
+    snprintf(disk_car->description_short_txt, sizeof(disk_car->description_short_txt),"Disk %s - %s%s - %s",
       disk_car->device, buffer_disk_size,
       ((data->mode&O_RDWR)==O_RDWR?"":" (RO)"),
       disk_car->model);
@@ -1908,15 +1814,17 @@ static int file_pread_aux(const disk_t *disk, void *buf, const unsigned int coun
 #endif
   if(ret!=count)
   {
-    ((disk_t *)disk)->consecutive_read_errors++;
-    ((disk_t *)disk)->total_bad_sectors += (count > 0 && disk->sector_size > 0) ? (count / disk->sector_size) : 1;
-    if(((disk_t *)disk)->consecutive_read_errors == 5)
-    {
-      log_error("[TIMEOUT / HARDWARE WARNING] Multiple consecutive I/O read errors on %s at LBA %llu. Media may be failing or degraded.\n",
-          (disk->device ? disk->device : "drive"), (unsigned long long)(offset / disk->sector_size));
-    }
     if(offset+count <= disk->disk_size && offset+count <= disk->disk_real_size)
     {
+      const unsigned int ss_safe = (disk->sector_size > 0) ? disk->sector_size : DEFAULT_SECTOR_SIZE;
+      const unsigned int missed = (ret > 0 && (unsigned int)ret < count) ? (count - (unsigned int)ret) : count;
+      ((disk_t *)disk)->consecutive_read_errors++;
+      ((disk_t *)disk)->total_bad_sectors += (missed + ss_safe - 1U) / ss_safe;
+      if(((disk_t *)disk)->consecutive_read_errors == 5)
+      {
+        log_error("[TIMEOUT / HARDWARE WARNING] Multiple consecutive I/O read errors on %s at LBA %llu. Media may be failing or degraded.\n",
+            (disk->device ? disk->device : "drive"), (unsigned long long)(offset / ss_safe));
+      }
       log_error("file_pread(%d,%u,buffer,%lu(%u/%u/%u)) read err: ",
 	  fd, (unsigned)(count/disk->sector_size),
 	  (long unsigned)(offset/disk->sector_size),
@@ -2055,7 +1963,15 @@ static int file_sync(disk_t *disk_car)
 {
 #if defined(HAVE_FSYNC)
   struct info_file_struct *data=(struct info_file_struct *)disk_car->data;
-  return fsync(data->handle);
+  int rc = fsync(data->handle);
+#ifdef __APPLE__
+  if(rc == 0)
+  {
+    if(fcntl(data->handle, F_FULLFSYNC) != 0 && errno != ENOTSUP && errno != EINVAL && errno != ENOTTY)
+      rc = -1;
+  }
+#endif
+  return rc;
 #else
   errno=EINVAL;
   return -1;
@@ -2448,10 +2364,7 @@ disk_t *file_test_availability(const char *device, const int verbose, int testdi
     log_warning("Warning: can't get size for %s, sector size=%u - %s\n",
 	file_description(disk_car), disk_car->sector_size, disk_car->model);
 #endif
-  free(data);
-  free(disk_car->device);
-  free(disk_car->model);
-  free(disk_car);
+  generic_clean(disk_car);
   close(hd_h);
   return NULL;
 }

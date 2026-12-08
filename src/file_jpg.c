@@ -882,118 +882,68 @@ static time_t jpg_get_date(const unsigned char *buffer, const unsigned int buffe
 static void file_rename_jpg(file_recovery_t *file_recovery)
 {
   FILE *file;
-  unsigned char buffer[65536];
+  unsigned char *buffer;
+  const size_t buf_sz = 65536U;
   size_t n;
   size_t pos = 2;
   char date_str[32] = "";
   char model_str[64] = "";
-  char prefix[128];
+  time_t exif_time = (time_t)0;
 
   if((file = fopen(file_recovery->filename, "rb")) == NULL)
     return;
-  n = fread(buffer, 1, sizeof(buffer), file);
+  buffer = (unsigned char *)MALLOC(buf_sz);
+  n = fread(buffer, 1, buf_sz, file);
   fclose(file);
 
-  if(n < 32 || buffer[0] != 0xFF || buffer[1] != 0xD8)
+  if(n < 32U || buffer[0] != 0xFF || buffer[1] != 0xD8)
+  {
+    free(buffer);
     return;
+  }
 
-  while(pos + 4 < n && buffer[pos] == 0xFF)
+  while(pos + 2U < n && buffer[pos] == 0xFF)
   {
     unsigned char marker = buffer[pos + 1];
     size_t len;
+    if(marker == 0xFF)
+    {
+      pos++;
+      continue;
+    }
     if(marker == 0xDA || marker == 0xD9)
       break;
+    if((marker >= 0xD0 && marker <= 0xD7) || marker == 0x01)
+    {
+      pos += 2U;
+      continue;
+    }
+    if(pos + 4U > n)
+      break;
     len = ((size_t)buffer[pos + 2] << 8) | buffer[pos + 3];
-    if(len < 2 || pos + 2 + len > n)
+    if(len < 2U || len > n - pos - 2U)
       break;
 
-    if(marker == 0xE1 && len >= 14 && memcmp(&buffer[pos + 4], "Exif\0\0", 6) == 0)
+    if(marker == 0xE1 && len >= 14U && memcmp(&buffer[pos + 4], "Exif\0\0", 6) == 0)
     {
-      const unsigned char *tiff_base = &buffer[pos + 10];
-      size_t tiff_len = len - 8;
-      if(tiff_len >= 14)
-      {
-        int is_le = (tiff_base[0] == 'I' && tiff_base[1] == 'I');
-        size_t off;
-        for(off = 0; off + 12 <= tiff_len; off++)
-        {
-          uint16_t tag = is_le ? (tiff_base[off] | ((uint16_t)tiff_base[off+1] << 8)) :
-                                 (((uint16_t)tiff_base[off] << 8) | tiff_base[off+1]);
-          uint16_t type = is_le ? (tiff_base[off+2] | ((uint16_t)tiff_base[off+3] << 8)) :
-                                  (((uint16_t)tiff_base[off+2] << 8) | tiff_base[off+3]);
-          uint32_t count = is_le ? ((uint32_t)tiff_base[off+4] | ((uint32_t)tiff_base[off+5] << 8) | ((uint32_t)tiff_base[off+6] << 16) | ((uint32_t)tiff_base[off+7] << 24)) :
-                                   (((uint32_t)tiff_base[off+4] << 24) | ((uint32_t)tiff_base[off+5] << 16) | ((uint32_t)tiff_base[off+6] << 8) | (uint32_t)tiff_base[off+7]);
-          uint32_t val_off = is_le ? ((uint32_t)tiff_base[off+8] | ((uint32_t)tiff_base[off+9] << 8) | ((uint32_t)tiff_base[off+10] << 16) | ((uint32_t)tiff_base[off+11] << 24)) :
-                                     (((uint32_t)tiff_base[off+8] << 24) | ((uint32_t)tiff_base[off+9] << 16) | ((uint32_t)tiff_base[off+10] << 8) | (uint32_t)tiff_base[off+11]);
-
-          if(type == 2 && count > 1 && count < 64)
-          {
-            const char *str_val = NULL;
-            if(count <= 4)
-              str_val = (const char *)&tiff_base[off + 8];
-            else if(val_off + count <= tiff_len)
-              str_val = (const char *)&tiff_base[val_off];
-
-            if(str_val != NULL)
-            {
-              if((tag == 0x9003 || tag == 0x0132) && date_str[0] == '\0')
-              {
-                if(count >= 19 && isdigit((unsigned char)str_val[0]) && isdigit((unsigned char)str_val[1]) &&
-                   isdigit((unsigned char)str_val[2]) && isdigit((unsigned char)str_val[3]) && str_val[4] == ':')
-                {
-                  snprintf(date_str, sizeof(date_str), "%c%c%c%c%c%c%c%c_%c%c%c%c%c%c",
-                           str_val[0], str_val[1], str_val[2], str_val[3],
-                           str_val[5], str_val[6],
-                           str_val[8], str_val[9],
-                           str_val[11], str_val[12],
-                           str_val[14], str_val[15],
-                           str_val[17], str_val[18]);
-                }
-              }
-              else if(tag == 0x0110 && model_str[0] == '\0')
-              {
-                size_t k = 0, m = 0;
-                while(k < count && str_val[k] != '\0' && m < sizeof(model_str) - 1)
-                {
-                  char c = str_val[k++];
-                  if(isalnum((unsigned char)c) || c == '_' || c == '-')
-                    model_str[m++] = c;
-                  else if(c == ' ' && m > 0 && model_str[m-1] != '_')
-                    model_str[m++] = '_';
-                }
-                while(m > 0 && model_str[m-1] == '_') m--;
-                model_str[m] = '\0';
-              }
-            }
-          }
-        }
-      }
+      file_extract_tiff_exif_meta(&buffer[pos + 10], len - 8U,
+                                  date_str, sizeof(date_str),
+                                  model_str, sizeof(model_str), &exif_time);
       break;
     }
-    pos += 2 + len;
+    pos += 2U + len;
   }
+  free(buffer);
 
   if(date_str[0] != '\0')
   {
-    struct tm tm_date;
-    time_t t;
-    memset(&tm_date, 0, sizeof(tm_date));
-    if(sscanf(date_str, "%4d%2d%2d_%2d%2d%2d",
-              &tm_date.tm_year, &tm_date.tm_mon, &tm_date.tm_mday,
-              &tm_date.tm_hour, &tm_date.tm_min, &tm_date.tm_sec) == 6)
-    {
-      tm_date.tm_year -= 1900;
-      tm_date.tm_mon -= 1;
-      t = mktime(&tm_date);
-      if(t != (time_t)-1)
-        set_date(file_recovery->filename, t, t);
-    }
-
+    char prefix[128];
+    if(exif_time != (time_t)0)
+      set_date(file_recovery->filename, exif_time, exif_time);
     if(model_str[0] != '\0')
       snprintf(prefix, sizeof(prefix), "%s_%s", date_str, model_str);
     else
       snprintf(prefix, sizeof(prefix), "%s", date_str);
-
     file_rename(file_recovery, prefix, strlen(prefix), 0, NULL, 1);
   }
 }

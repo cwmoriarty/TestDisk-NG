@@ -1188,3 +1188,173 @@ time_t get_time_from_YYYYMMDD_HHMMSS(const char *date_asc)
   tm_time.tm_isdst = -1;		/* unknown daylight saving time */
   return mktime(&tm_time);
 }
+
+static uint16_t exif_rd16(const unsigned char *p, int is_le)
+{
+  return is_le ? (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8))
+               : (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
+}
+
+static uint32_t exif_rd32(const unsigned char *p, int is_le)
+{
+  return is_le ? ((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24))
+               : (((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3]);
+}
+
+static int exif_days_in_month(int year, int mon)
+{
+  static const int days[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+  if(mon < 1 || mon > 12)
+    return 0;
+  if(mon == 2 && ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)))
+    return 29;
+  return days[mon - 1];
+}
+
+static int exif_parse_date_str(const char *s, size_t count, char *date_str, size_t date_sz, time_t *out_time)
+{
+  int year, mon, day, hour, min, sec;
+  struct tm tm_date;
+  time_t t;
+  if(count < 19 || date_str == NULL || date_sz < 16)
+    return 0;
+  if(!isdigit((unsigned char)s[0]) || !isdigit((unsigned char)s[1]) ||
+     !isdigit((unsigned char)s[2]) || !isdigit((unsigned char)s[3]) || s[4] != ':' ||
+     !isdigit((unsigned char)s[5]) || !isdigit((unsigned char)s[6]) || s[7] != ':' ||
+     !isdigit((unsigned char)s[8]) || !isdigit((unsigned char)s[9]) || (s[10] != ' ' && s[10] != 'T') ||
+     !isdigit((unsigned char)s[11]) || !isdigit((unsigned char)s[12]) || s[13] != ':' ||
+     !isdigit((unsigned char)s[14]) || !isdigit((unsigned char)s[15]) || s[16] != ':' ||
+     !isdigit((unsigned char)s[17]) || !isdigit((unsigned char)s[18]))
+    return 0;
+  year = (s[0]-'0')*1000 + (s[1]-'0')*100 + (s[2]-'0')*10 + (s[3]-'0');
+  mon  = (s[5]-'0')*10 + (s[6]-'0');
+  day  = (s[8]-'0')*10 + (s[9]-'0');
+  hour = (s[11]-'0')*10 + (s[12]-'0');
+  min  = (s[14]-'0')*10 + (s[15]-'0');
+  sec  = (s[17]-'0')*10 + (s[18]-'0');
+  if(year < 1970 || year > 2099 || mon < 1 || mon > 12 ||
+     day < 1 || day > exif_days_in_month(year, mon) ||
+     hour < 0 || hour > 23 || min < 0 || min > 59 || sec < 0 || sec > 60)
+    return 0;
+  memset(&tm_date, 0, sizeof(tm_date));
+  tm_date.tm_year = year - 1900;
+  tm_date.tm_mon = mon - 1;
+  tm_date.tm_mday = day;
+  tm_date.tm_hour = hour;
+  tm_date.tm_min = min;
+  tm_date.tm_sec = sec;
+  tm_date.tm_isdst = -1;
+  t = mktime(&tm_date);
+  if(t == (time_t)-1)
+    return 0;
+  snprintf(date_str, date_sz, "%04d%02d%02d_%02d%02d%02d", year, mon, day, hour, min, sec);
+  if(out_time != NULL)
+    *out_time = t;
+  return 1;
+}
+
+static void exif_walk_ifd(const unsigned char *base, size_t len, size_t ifd_off, int is_le, int depth,
+                          char *date_str, size_t date_sz, int *date_prio, time_t *out_time,
+                          char *model_str, size_t model_sz)
+{
+  uint16_t nentries;
+  uint16_t i;
+  if(depth > 3 || ifd_off > len || len - ifd_off < 2U)
+    return;
+  nentries = exif_rd16(base + ifd_off, is_le);
+  if(nentries > 512U)
+    nentries = 512U;
+  for(i = 0; i < nentries; i++)
+  {
+    const size_t entry_off = ifd_off + 2U + (size_t)i * 12U;
+    uint16_t tag, type;
+    uint32_t count, val_off;
+    if(entry_off > len || len - entry_off < 12U)
+      break;
+    tag = exif_rd16(base + entry_off, is_le);
+    type = exif_rd16(base + entry_off + 2U, is_le);
+    count = exif_rd32(base + entry_off + 4U, is_le);
+    val_off = exif_rd32(base + entry_off + 8U, is_le);
+
+    if((tag == 0x8769U || tag == 0x014AU) && (type == 4U || type == 13U) && count == 1U)
+    {
+      if((size_t)val_off < len)
+        exif_walk_ifd(base, len, (size_t)val_off, is_le, depth + 1,
+                      date_str, date_sz, date_prio, out_time, model_str, model_sz);
+      continue;
+    }
+
+    if(type == 2U && count > 1U && count < 128U)
+    {
+      const char *str_val = NULL;
+      if(count <= 4U)
+        str_val = (const char *)(base + entry_off + 8U);
+      else if((size_t)val_off <= len && (size_t)count <= len - (size_t)val_off)
+        str_val = (const char *)(base + (size_t)val_off);
+
+      if(str_val != NULL)
+      {
+        int prio = 0;
+        if(tag == 0x9003U) prio = 3;      /* DateTimeOriginal (highest priority) */
+        else if(tag == 0x9004U) prio = 2; /* CreateDate */
+        else if(tag == 0x0132U) prio = 1; /* DateTime */
+
+        if(prio > *date_prio)
+        {
+          if(exif_parse_date_str(str_val, (size_t)count, date_str, date_sz, out_time))
+            *date_prio = prio;
+        }
+        else if(tag == 0x0110U && model_str != NULL && model_sz > 1U && model_str[0] == '\0')
+        {
+          size_t k = 0, m = 0;
+          while(k < (size_t)count && str_val[k] != '\0' && m < model_sz - 1U)
+          {
+            const char c = str_val[k++];
+            if(isalnum((unsigned char)c) || c == '_' || c == '-')
+              model_str[m++] = c;
+            else if(c == ' ' && m > 0 && model_str[m - 1] != '_')
+              model_str[m++] = '_';
+          }
+          while(m > 0 && model_str[m - 1] == '_')
+            m--;
+          model_str[m] = '\0';
+        }
+      }
+    }
+  }
+}
+
+int file_extract_tiff_exif_meta(const unsigned char *tiff_base, size_t tiff_len,
+                                char *date_str, size_t date_sz,
+                                char *model_str, size_t model_sz,
+                                time_t *out_time)
+{
+  int is_le;
+  uint16_t magic;
+  uint32_t ifd0_off;
+  int date_prio = 0;
+  if(tiff_base == NULL || tiff_len < 14U)
+    return 0;
+  if(tiff_base[0] == 'I' && tiff_base[1] == 'I')
+    is_le = 1;
+  else if(tiff_base[0] == 'M' && tiff_base[1] == 'M')
+    is_le = 0;
+  else
+    return 0;
+  magic = exif_rd16(tiff_base + 2U, is_le);
+  /* Standard TIFF (42), Olympus ORF (0x4f52 'RO' / 0x5352 'RS'), Panasonic RW2 (0x0055) */
+  if(magic != 0x002AU && magic != 0x4F52U && magic != 0x5352U && magic != 0x0055U)
+    return 0;
+  ifd0_off = exif_rd32(tiff_base + 4U, is_le);
+  if(ifd0_off < 8U || (size_t)ifd0_off >= tiff_len)
+    return 0;
+  if(date_str != NULL && date_sz > 0)
+    date_str[0] = '\0';
+  if(model_str != NULL && model_sz > 0)
+    model_str[0] = '\0';
+  if(out_time != NULL)
+    *out_time = (time_t)0;
+  exif_walk_ifd(tiff_base, tiff_len, (size_t)ifd0_off, is_le, 0,
+                date_str, date_sz, &date_prio, out_time, model_str, model_sz);
+  return (date_prio > 0) ? 1 : 0;
+}

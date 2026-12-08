@@ -39,7 +39,14 @@
 #include <stdlib.h>
 #endif
 #ifdef HAVE_UNISTD_H
-#include <unistd.h>	/* execv */
+#include <unistd.h>	/* execv, readlink */
+#endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#include <limits.h>
+#ifndef PATH_MAX
+#define PATH_MAX 4096
 #endif
 #ifdef HAVE_STRING_H
 #include <string.h>
@@ -51,32 +58,72 @@
 #include "sudo.h"
 #include "log.h"
 
+static const char *resolve_self_path(const char *fallback, char *buf, size_t bufsz)
+{
+#if defined(__APPLE__)
+  uint32_t sz = (uint32_t)bufsz;
+  if(_NSGetExecutablePath(buf, &sz) == 0 && buf[0] == '/')
+  {
+    buf[bufsz - 1] = '\0';
+    return buf;
+  }
+#elif defined(__linux__)
+  ssize_t n = readlink("/proc/self/exe", buf, bufsz - 1);
+  if(n > 0 && buf[0] == '/')
+  {
+    buf[n] = '\0';
+    return buf;
+  }
+#endif
+  (void)buf;
+  (void)bufsz;
+  return fallback;
+}
+
 void run_sudo(const int argc, char **argv, const int create_log)
 {
   char **argv2;
-  if(argc==1 && create_log==TD_LOG_NONE)
-  {
-    argv2 = (char **)MALLOC(sizeof(char *) * 3);
-    argv2[0] = strdup(SUDO_BIN);
-    argv2[1] = argv[0];
-    argv2[2] = NULL;
-  }
-  else if(argc==1)
+  char self_buf[PATH_MAX];
+  const char *prog = (argc > 0 && argv != NULL && argv[0] != NULL) ? argv[0] : "testdisk-ng";
+  const char *self_path = resolve_self_path(prog, self_buf, sizeof(self_buf));
+  char *extra_arg = NULL;
+  if(argc <= 1 && create_log==TD_LOG_NONE)
   {
     argv2 = (char **)MALLOC(sizeof(char *) * 4);
     argv2[0] = strdup(SUDO_BIN);
-    argv2[1] = argv[0];
-    argv2[2] = strdup(create_log==TD_LOG_NONE?"/nolog":"/debug");
+    argv2[1] = strdup("--");
+    argv2[2] = strdup(self_path);
     argv2[3] = NULL;
+  }
+  else if(argc <= 1)
+  {
+    extra_arg = strdup(create_log==TD_LOG_NONE?"/nolog":"/log");
+    argv2 = (char **)MALLOC(sizeof(char *) * 5);
+    argv2[0] = strdup(SUDO_BIN);
+    argv2[1] = strdup("--");
+    argv2[2] = strdup(self_path);
+    argv2[3] = extra_arg;
+    argv2[4] = NULL;
   }
   else
   {
     int i;
-    argv2 = (char **)MALLOC(sizeof(char *) * (argc + 2));
-    argv2[0]=strdup(SUDO_BIN);
-    for (i=0; i <  argc; i++)
-      argv2[i+1] = argv[i];
-    argv2[i+1]=NULL;
+    argv2 = (char **)MALLOC(sizeof(char *) * ((size_t)argc + 3));
+    argv2[0] = strdup(SUDO_BIN);
+    argv2[1] = strdup("--");
+    argv2[2] = strdup(self_path);
+    for (i = 1; i < argc; i++)
+      argv2[i + 2] = argv[i];
+    argv2[argc + 2] = NULL;
+  }
+  if(argv2[0] == NULL || argv2[1] == NULL || argv2[2] == NULL)
+  {
+    free(argv2[0]);
+    free(argv2[1]);
+    free(argv2[2]);
+    free(extra_arg);
+    free(argv2);
+    return;
   }
   printf("sudo may ask your user password, it doesn't ask for the root password.\n");
   printf("Usually there is no echo or '*' displayed when you type your password.\n");
@@ -89,6 +136,9 @@ void run_sudo(const int argc, char **argv, const int create_log)
     (void)getchar();
   }
   free(argv2[0]);
+  free(argv2[1]);
+  free(argv2[2]);
+  free(extra_arg);
   free(argv2);
 }
 #endif

@@ -89,8 +89,13 @@ static int cache_pread_aux(disk_t *disk_car, void *buffer, const unsigned int co
 	  offset < cache->cache_offset +cache->cache_size &&
 	  cache->buffer!=NULL && cache->cache_size>0)
       {
+	if(cache->cache_status < 0)
+	  continue;
+	{
 	const unsigned int data_available= cache->cache_size + cache->cache_offset - offset;
-	const int res=cache->cache_status + cache->cache_offset - offset;
+	const int64_t avail_ok = (int64_t)cache->cache_status - (int64_t)(offset - cache->cache_offset);
+	if(avail_ok <= 0)
+	  continue;
 	if(count<=data_available)
 	{
 #ifdef DEBUG_CACHE
@@ -100,10 +105,11 @@ static int cache_pread_aux(disk_t *disk_car, void *buffer, const unsigned int co
 	  data->nbr_fnct_sect+=count;
 #endif
 	  memcpy(buffer, cache->buffer + offset - cache->cache_offset, count);
-	  return (res < (signed)count ?  res : (signed)count );
+	  return (avail_ok < (int64_t)count ? (int)avail_ok : (int)count);
 	}
-	else
+	else if(avail_ok >= (int64_t)data_available)
 	{
+	  int next_res;
 #ifdef DEBUG_CACHE
 	  log_info("cache USE %5u count=%u, coffset=%llu, ctstatus=%d, call again cache_pread_aux\n",
 	      cache_buffer_nbr, cache->cache_size, (long long unsigned)cache->cache_offset,
@@ -111,8 +117,10 @@ static int cache_pread_aux(disk_t *disk_car, void *buffer, const unsigned int co
 	  data->nbr_fnct_sect+=data_available;
 #endif
 	  memcpy(buffer, cache->buffer + offset - cache->cache_offset, data_available);
-	  return res + cache_pread_aux(disk_car, (unsigned char*)buffer+data_available,
+	  next_res = cache_pread_aux(disk_car, (unsigned char*)buffer+data_available,
 		count-data_available, offset+data_available, read_ahead);
+	  return (next_res < 0) ? (int)data_available : (int)data_available + next_res;
+	}
 	}
       }
     }
@@ -132,9 +140,15 @@ static int cache_pread_aux(disk_t *disk_car, void *buffer, const unsigned int co
       cache->buffer_size=(count_new<CACHE_DEFAULT_SIZE?CACHE_DEFAULT_SIZE:count_new);
       cache->buffer=(unsigned char *)MALLOC(cache->buffer_size);
     }
+    /* Keep inner disk_car sector_size in sync with outer wrapper */
+    if(disk_car->sector_size > 0 && data->disk_car->sector_size != disk_car->sector_size)
+      data->disk_car->sector_size = disk_car->sector_size;
     cache->cache_size=count_new;
     cache->cache_offset=offset;
     cache->cache_status=data->disk_car->pread(data->disk_car, cache->buffer, count_new, offset);
+    /* Propagate bad-sector telemetry from inner disk_t to outer wrapper */
+    disk_car->consecutive_read_errors = data->disk_car->consecutive_read_errors;
+    disk_car->total_bad_sectors = data->disk_car->total_bad_sectors;
 #ifdef DEBUG_CACHE
     data->nbr_fnct_sect+=count;
     data->nbr_pread_call++;
@@ -149,15 +163,14 @@ static int cache_pread_aux(disk_t *disk_car, void *buffer, const unsigned int co
       memcpy(buffer, cache->buffer, count);
       return count;
     }
-    /* Read failure */
+    /* Read failure: never retain a failed/short read as a valid cache entry */
+    cache->cache_size=0;
     data->last_io_error_nbr++;
-    if(count_new<=disk_car->sector_size || disk_car->sector_size<=0 || data->last_io_error_nbr>1)
+    if(count_new<=disk_car->sector_size || disk_car->sector_size<=0 || data->last_io_error_nbr>64)
     {
       memcpy(buffer, cache->buffer, count);
       return cache->cache_status;
     }
-    /* Free the existing cache */
-    cache->cache_size=0;
     /* split the read sector by sector */
     {
       unsigned int off;
@@ -200,13 +213,19 @@ static int cache_pwrite(disk_t *disk_car, const void *buffer, const unsigned int
 {
   struct cache_struct *data=(struct cache_struct *)disk_car->data;
   unsigned int i;
-  for(i=0;i<CACHE_BUFFER_NBR;i++)
+  if(disk_car->sector_size > 0 && data->disk_car->sector_size != disk_car->sector_size)
+    data->disk_car->sector_size = disk_car->sector_size;
+  if(count > 0)
   {
-    struct cache_buffer_struct *cache=&data->cache[i];
-    if(!(cache->cache_offset+cache->cache_size-1 < offset || offset+count-1 < cache->cache_offset))
+    for(i=0;i<CACHE_BUFFER_NBR;i++)
     {
-      /* Discard the cache */
-      cache->cache_size=0;
+      struct cache_buffer_struct *cache=&data->cache[i];
+      if(cache->cache_size > 0 &&
+         !(cache->cache_offset + cache->cache_size - 1 < offset || offset + count - 1 < cache->cache_offset))
+      {
+        /* Discard the cache */
+        cache->cache_size=0;
+      }
     }
   }
   disk_car->write_used=1;
@@ -342,6 +361,9 @@ disk_t *new_diskcache(disk_t *disk_car, const unsigned int testdisk_mode)
   {
     data->cache[i].buffer=NULL;
     data->cache[i].buffer_size=0;
+    data->cache[i].cache_size=0;
+    data->cache[i].cache_offset=0;
+    data->cache[i].cache_status=0;
   }
   return new_disk_car;
 }

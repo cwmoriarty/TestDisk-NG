@@ -49,11 +49,13 @@ void photorec_info(WINDOW *window, const file_stat_t *file_stats)
   unsigned int i, nbr;
   unsigned int total_img = 0, total_vid = 0, total_doc = 0, total_arc = 0, total_other = 0;
   file_stat_t *new_file_stats;
-  int start_y = 15;
-  int box_h = LINES - start_y - 2;
+  int start_y = 13;
+  int box_h = LINES - start_y - 1;
   int col_w;
+  int inner_w = COLS - 4;
+  char sum_buf[160];
 
-  if(file_stats == NULL || box_h < 4)
+  if(file_stats == NULL || box_h < 4 || inner_w < 10)
     return;
 
   for(i = 0; file_stats[i].file_hint != NULL; i++);
@@ -63,27 +65,27 @@ void photorec_info(WINDOW *window, const file_stat_t *file_stats)
 
   tui_draw_box(window, start_y, 0, box_h, COLS, "Carved File Types Breakdown", 5);
 
-  /* Compute category sums */
+  /* Compute category sums by badge label */
   for(i = 0; i < nbr; i++)
   {
     if(file_stats[i].recovered > 0 && file_stats[i].file_hint != NULL && file_stats[i].file_hint->extension != NULL)
     {
       char badge[16];
-      int cpair = 5;
+      int cpair = 10;
       tui_get_file_badge(file_stats[i].file_hint->extension, 0, badge, sizeof(badge), &cpair);
-      if(cpair == 2) total_img += file_stats[i].recovered;
-      else if(cpair == 6) total_vid += file_stats[i].recovered;
-      else if(cpair == 4) total_doc += file_stats[i].recovered;
-      else if(cpair == 1) total_arc += file_stats[i].recovered;
+      if(strcmp(badge, "[IMG ]") == 0) total_img += file_stats[i].recovered;
+      else if(strcmp(badge, "[VID ]") == 0) total_vid += file_stats[i].recovered;
+      else if(strcmp(badge, "[DOC ]") == 0) total_doc += file_stats[i].recovered;
+      else if(strcmp(badge, "[ARC ]") == 0) total_arc += file_stats[i].recovered;
       else total_other += file_stats[i].recovered;
     }
   }
 
-  /* Summary Row */
-  wmove(window, start_y + 1, 2);
-  wclrtoeol(window);
-  mvwprintw(window, start_y + 1, 2, "Images: %u   Videos: %u   Docs: %u   Archives: %u   Other: %u",
-            total_img, total_vid, total_doc, total_arc, total_other);
+  /* Summary Row (bounded write preserves right box border) */
+  snprintf(sum_buf, sizeof(sum_buf),
+           "Images: %u   Videos: %u   Docs: %u   Archives: %u   Other: %u",
+           total_img, total_vid, total_doc, total_arc, total_other);
+  mvwprintw(window, start_y + 1, 2, "%-*.*s", inner_w, inner_w, sum_buf);
 
   /* Top file extensions */
   new_file_stats = (file_stat_t*)MALLOC(nbr * sizeof(file_stat_t));
@@ -100,20 +102,20 @@ void photorec_info(WINDOW *window, const file_stat_t *file_stats)
     int print_x = 2 + col * col_w;
     int print_y = start_y + 2 + row;
     char badge[16];
-    int cpair = 7;
+    int cpair = 10;
 
-    if(col >= 3 || print_y >= start_y + box_h - 1)
+    if(col >= 3 || print_y >= start_y + box_h - 1 || print_x + 18 >= COLS)
       break;
 
     tui_get_file_badge(new_file_stats[i].file_hint->extension, 0, badge, sizeof(badge), &cpair);
 
     wmove(window, print_y, print_x);
-    if(cpair == 3 && has_colors())
-      wattron(window, COLOR_PAIR(3));
+    if(cpair != 10 && has_colors())
+      wattron(window, COLOR_PAIR(cpair));
     wprintw(window, "%-6s ", badge);
-    if(cpair == 3 && has_colors())
-      wattroff(window, COLOR_PAIR(3));
-    wprintw(window, "%-7s: %5u",
+    if(cpair != 10 && has_colors())
+      wattroff(window, COLOR_PAIR(cpair));
+    wprintw(window, "%-7.7s: %5u",
             (new_file_stats[i].file_hint->extension ? new_file_stats[i].file_hint->extension : "???"),
             new_file_stats[i].recovered);
   }
@@ -154,83 +156,96 @@ pstatus_t photorec_progressbar(WINDOW *window, const unsigned int pass, const st
   tui_draw_header(window, "PhotoRec-NG", "Recovery Dashboard");
 
   /* Top Box: Telemetry and Sector Block Map */
-  tui_draw_box(window, 5, 0, 9, COLS, "Scan Progress & Telemetry", 3);
-
-  /* Row 6: Pass & Destination */
-  wmove(window, 6, 2);
-  wclrtoeol(window);
-  mvwprintw(window, 6, 2, "Pass %u (Blocksize: %u B)  •  Destination: %.*s",
-            pass, params->blocksize, (COLS > 60 ? COLS - 50 : 20), params->recup_dir);
-
-  /* Row 7: Progress Bar & Speed */
-  wmove(window, 7, 2);
-  wclrtoeol(window);
   {
-    const int bar_w = (COLS > 80 ? 40 : 25);
-    int filled = (int)(pct * (double)bar_w / 100.0);
-    int b;
-    if(filled > bar_w) filled = bar_w;
-    if(filled < 0) filled = 0;
+    const int box_y = 3;
+    const int box_h = 9;
+    const int inner_w = (COLS > 4 ? COLS - 4 : 1);
+    char line_buf[256];
+    tui_draw_box(window, box_y, 0, box_h, COLS, "Scan Progress & Telemetry", 3);
 
-    mvwprintw(window, 7, 2, "Progress: [");
-    if(has_colors())
-      wbkgdset(window, ' ' | A_BOLD | COLOR_PAIR(3));
-    for(b = 0; b < filled; b++)
-      waddch(window, '=');
-    if(filled < bar_w)
-      waddch(window, '>');
-    for(b = filled + 1; b < bar_w; b++)
-      waddch(window, ' ');
-    if(has_colors())
-      wbkgdset(window, ' ' | COLOR_PAIR(0));
-    wprintw(window, "] %5.1f%%   Speed: %5.1f MB/s", pct, speed_mb_s);
+    /* Row box_y + 1: Pass & Destination */
+    snprintf(line_buf, sizeof(line_buf), "Pass %u (Block: %u B) | Dest: %s",
+             pass, params->blocksize, (params->recup_dir ? params->recup_dir : ""));
+    mvwprintw(window, box_y + 1, 2, "%-*.*s", inner_w, inner_w, line_buf);
+
+    /* Row box_y + 2: Progress Bar & Speed */
+    {
+      int bar_w = inner_w - 42;
+      int filled, b;
+      if(bar_w > 44) bar_w = 44;
+      if(bar_w < 10) bar_w = 10;
+      filled = (int)(pct * (double)bar_w / 100.0);
+      if(filled > bar_w) filled = bar_w;
+      if(filled < 0) filled = 0;
+
+      mvwprintw(window, box_y + 2, 2, "Progress: [");
+      if(has_colors()) wattron(window, A_BOLD | COLOR_PAIR(3));
+      for(b = 0; b < filled; b++)
+        waddch(window, '=');
+      if(filled < bar_w)
+        waddch(window, '>');
+      for(b = filled + 1; b < bar_w; b++)
+        waddch(window, ' ');
+      if(has_colors()) wattroff(window, A_BOLD | COLOR_PAIR(3));
+      wprintw(window, "] %5.1f%%  Speed: %5.1f MB/s", pct, speed_mb_s);
+    }
+
+    /* Visual Block Map */
+    tui_draw_block_map(window, box_y + 3, 2, inner_w, block_map_h, pct);
+
+    /* Timing, Sectors & Files Carved (clamped so it never wraps at 80 cols) */
+    snprintf(line_buf, sizeof(line_buf),
+             "Time %02u:%02u:%02u | ETA %02u:%02u:%02u | Sec %llu/%llu | Carved: %u",
+             (unsigned)(elapsed_time / 3600), (unsigned)((elapsed_time / 60) % 60), (unsigned)(elapsed_time % 60),
+             (unsigned)(eta / 3600), (unsigned)((eta / 60) % 60), (unsigned)(eta % 60),
+             (unsigned long long)(sector_size > 0 && offset >= partition->part_offset ? (offset - partition->part_offset) / sector_size : 0),
+             (unsigned long long)(sector_size > 0 ? partition->part_size / sector_size : 0),
+             params->file_nbr);
+    mvwprintw(window, box_y + 3 + block_map_h + 1, 2, "%-*.*s", inner_w, inner_w, line_buf);
   }
-
-  /* Rows 8 to 8 + block_map_h: Visual Block Map */
-  tui_draw_block_map(window, 8, 2, COLS - 4, block_map_h, pct);
-
-  /* Row 12: Timing & Sectors */
-  wmove(window, 8 + block_map_h + 1, 2);
-  wclrtoeol(window);
-  mvwprintw(window, 8 + block_map_h + 1, 2,
-            "Elapsed: %02uh%02um%02us   ETA: %02uh%02um%02us   Sectors: %llu/%llu   Files Carved: ",
-            (unsigned)(elapsed_time / 3600), (unsigned)((elapsed_time / 60) % 60), (unsigned)(elapsed_time % 60),
-            (unsigned)(eta / 3600), (unsigned)((eta / 60) % 60), (unsigned)(eta % 60),
-            (unsigned long long)((offset - partition->part_offset) / sector_size),
-            (unsigned long long)(partition->part_size / sector_size));
-  if(has_colors()) wattron(window, COLOR_PAIR(2) | A_BOLD);
-  wprintw(window, "%u", params->file_nbr);
-  if(has_colors()) wattroff(window, COLOR_PAIR(2) | A_BOLD);
 
   /* Carved Files Breakdown Box */
   photorec_info(window, params->file_stats);
 
-  /* Hotkey footer */
-  tui_draw_footer(window, "[Space / P] Pause/Resume   [Enter / S] Stop Carving   [?] Help");
+  /* Hotkey footer (only list handled keys) */
+  tui_draw_footer(window, "[Space/P] Pause/Resume   [Enter/S] Stop Carving");
 
   wrefresh(window);
 
-  key_action = check_enter_key_or_s(window);
+  key_action = check_scan_key(window);
   if(key_action == 1)
     return PSTATUS_STOP;
   if(key_action == 4)
   {
-    /* Paused Modal */
-    int modal_w = 64;
+    /* Opaque Paused Modal (clears interior to prevent background bleed-through) */
+    int modal_w = (COLS >= 60 ? 58 : (COLS > 12 ? COLS - 2 : COLS));
     int modal_h = 5;
     int modal_x = (COLS - modal_w) / 2;
     int modal_y = (LINES - modal_h) / 2;
+    int my;
+    const char *prompt = "Press [Space] or [P] to Resume, or [S] to Stop";
     if(modal_x < 0) modal_x = 0;
-    if(modal_w > COLS) modal_w = COLS;
+    if(modal_y < 0) modal_y = 0;
 
+    for(my = modal_y; my < modal_y + modal_h && my < LINES; my++)
+      mvwprintw(window, my, modal_x, "%*s", modal_w, "");
     tui_draw_box(window, modal_y, modal_x, modal_h, modal_w, "RECOVERY PAUSED", 1);
-    mvwprintw(window, modal_y + 2, modal_x + 4, "  Press [Space] or [P] to Resume, or [S] to Stop  ");
+    if(modal_w > 4)
+    {
+      int plen = (int)strlen(prompt);
+      int max_p = modal_w - 4;
+      int px = modal_x + 2 + (plen < max_p ? (max_p - plen) / 2 : 0);
+      mvwprintw(window, modal_y + 2, px, "%.*s", max_p, prompt);
+    }
     wrefresh(window);
 
     while(1)
     {
       const int ch = wgetch(window);
-      if(ch == ' ' || ch == 'p' || ch == 'P' || ch == '\n' || ch == '\r')
+      if(ch == ERR)
+        return PSTATUS_STOP;
+      /* Resume only on Space/P (never Enter, to prevent accidental double-Enter stop) */
+      if(ch == ' ' || ch == 'p' || ch == 'P')
         break;
       if(ch == 'q' || ch == 'Q' || ch == 's' || ch == 'S')
         return PSTATUS_STOP;

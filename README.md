@@ -55,7 +55,7 @@ sudo testdisk-ng /list
 sudo testdisk-ng --snapshot /dev/rdisk2 "Pre-repair backup"
 
 # Roll back a partition table write from a saved snapshot
-sudo testdisk-ng --undo testdisk_undo_rdisk2_*.bin /dev/rdisk2
+sudo testdisk-ng --undo testdisk_undo_rdisk2_<timestamp>.bin /dev/rdisk2
 
 # Copy files non-interactively from a disk image
 testdisk-ng /log /cmd disk.img advanced,list,recursive,filecopy,quit,quit

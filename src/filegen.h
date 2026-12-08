@@ -471,6 +471,14 @@ time_t get_time_from_YYYYMMDD_HHMMSS(const char *date_asc);
   @*/
 void get_prev_location_smart(const alloc_data_t *list_search_space, alloc_data_t **current_search_space, uint64_t *offset, const uint64_t prev_location);
 
+/* Safe TIFF/EXIF IFD0 + ExifIFD metadata parser (overflow-proof, prefers DateTimeOriginal 0x9003).
+ * Writes YYYYMMDD_HHMMSS into date_str and sanitized Model into model_str (if non-NULL).
+ * Returns 1 if a valid date was extracted, 0 otherwise. */
+int file_extract_tiff_exif_meta(const unsigned char *tiff_base, size_t tiff_len,
+                                char *date_str, size_t date_sz,
+                                char *model_str, size_t model_sz,
+                                time_t *out_time);
+
 #ifdef __cplusplus
 } /* closing brace for extern "C" */
 #endif

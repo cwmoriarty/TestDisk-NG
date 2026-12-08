@@ -660,7 +660,7 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
         wprintw(stdscr, "] %5.1f%%", (pct > 100.0 ? 100.0 : pct));
 
         wrefresh(stdscr);
-        switch(check_enter_key_or_s(stdscr))
+        switch(check_scan_key(stdscr))
         {
 	  case 1:
 	    if(ask_confirmation("Stop searching for more partitions ? (Y/N)")!=0)
@@ -677,32 +677,55 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
 	    ind_stop=INDSTOP_PLUS;
 	    break;
           case 4: /* Pause */
-            wmove(stdscr, 22, 0);
+          {
+            const time_t pause_start = time(NULL);
+            wmove(stdscr, LINES - 2, 0);
             wclrtoeol(stdscr);
             wattrset(stdscr, A_REVERSE | (has_colors() ? COLOR_PAIR(4) : 0));
-            wprintw(stdscr, "  *** SCAN PAUSED - Press Space to Resume, or S to Stop ***  ");
+            wprintw(stdscr, "  *** SCAN PAUSED - Press Space or P to Resume, or S to Stop ***  ");
             wattroff(stdscr, A_REVERSE | (has_colors() ? COLOR_PAIR(4) : 0));
             wrefresh(stdscr);
             while(1)
             {
               const int ch = wgetch(stdscr);
-              if(ch == ' ' || ch == 'p' || ch == 'P' || ch == '\n' || ch == '\r')
-                break;
-              if(ch == 's' || ch == 'S' || ch == 'q' || ch == 'Q')
+              if(ch == ERR)
               {
                 ind_stop = INDSTOP_STOP;
                 break;
               }
+              if(ch == ' ' || ch == 'p' || ch == 'P')
+                break;
+              if(ch == 's' || ch == 'S' || ch == 'q' || ch == 'Q')
+              {
+                if(ask_confirmation("Stop searching for more partitions ? (Y/N)") != 0)
+                {
+                  ind_stop = INDSTOP_STOP;
+                  break;
+                }
+                screen_buffer_to_interface();
+                wmove(stdscr, LINES - 2, 0);
+                wclrtoeol(stdscr);
+                wattrset(stdscr, A_REVERSE | (has_colors() ? COLOR_PAIR(4) : 0));
+                wprintw(stdscr, "  *** SCAN PAUSED - Press Space or P to Resume, or S to Stop ***  ");
+                wattroff(stdscr, A_REVERSE | (has_colors() ? COLOR_PAIR(4) : 0));
+                wrefresh(stdscr);
+              }
             }
-            wmove(stdscr, 22, 0);
+            {
+              const time_t pause_end = time(NULL);
+              if(pause_end > pause_start)
+                search_start_time += (pause_end - pause_start);
+            }
+            wmove(stdscr, LINES - 2, 0);
             wclrtoeol(stdscr);
             if(has_colors())
-              wbkgdset(stdscr, ' ' | COLOR_PAIR(2));
-            wprintw(stdscr, "Shortcuts: [Enter / S] Stop   [Space] Pause   [+] Skip 5%%");
+              wattron(stdscr, COLOR_PAIR(2));
+            wprintw(stdscr, "Shortcuts: [Enter / S] Stop   [Space / P] Pause   [+] Skip 5%%");
             if(has_colors())
-              wbkgdset(stdscr, ' ' | COLOR_PAIR(0));
+              wattroff(stdscr, COLOR_PAIR(2));
             wrefresh(stdscr);
             break;
+          }
         }
       }
     }
@@ -1021,7 +1044,7 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
     else if(ind_stop==INDSTOP_PLUS)
     {
       ind_stop=INDSTOP_CONTINUE;
-      search_location += search_location_max / 20 / (1024 * 1024) * (1024 * 1014);
+      search_location += search_location_max / 20 / (1024 * 1024) * (1024 * 1024);
     }
     else if(ind_stop==INDSTOP_STOP)
     {

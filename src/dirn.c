@@ -80,26 +80,19 @@ static int copy_progress(WINDOW *window, const unsigned int copy_ok, const unsig
   return check_enter_key_or_s(window);
 }
 
+static char g_copy_status_msg[128] = "";
+static int g_copy_status_err = 0;
+
 static void copy_done(WINDOW *window, const unsigned int copy_ok, const unsigned int copy_bad, const copy_dir_t copy_stopped)
 {
-  wmove(window,5,0);
-  wclrtoeol(window);
-  if(has_colors())
-  {
-    if(copy_bad > 0)
-      wbkgdset(window,' ' | A_BOLD | COLOR_PAIR(1));
-    else
-      wbkgdset(window,' ' | A_BOLD | COLOR_PAIR(2));
-  }
+  g_copy_status_err = (copy_bad > 0 || copy_stopped == CD_NOSPACE) ? 1 : 0;
   if(copy_stopped == CD_STOPPED)
-    wprintw(window,"Copy stopped! %u ok, %u failed", copy_ok, copy_bad);
+    snprintf(g_copy_status_msg, sizeof(g_copy_status_msg), "Copy stopped! %u ok, %u failed", copy_ok, copy_bad);
   else if(copy_stopped == CD_NOSPACE)
-    wprintw(window,"Copy stopped! %u ok, %u failed - Not enough space", copy_ok, copy_bad);
+    snprintf(g_copy_status_msg, sizeof(g_copy_status_msg), "Copy stopped! %u ok, %u failed - Not enough space", copy_ok, copy_bad);
   else
-    wprintw(window,"Copy done! %u ok, %u failed", copy_ok, copy_bad);
-  if(has_colors())
-    wbkgdset(window,' ' | COLOR_PAIR(0));
-  wrefresh(window);
+    snprintf(g_copy_status_msg, sizeof(g_copy_status_msg), "Copy done! %u ok, %u failed", copy_ok, copy_bad);
+  (void)window;
 }
 
 static long int dir_aff_ncurses(disk_t *disk, const partition_t *partition, dir_data_t *dir_data, file_info_t*dir_list, const unsigned long int inode, const unsigned int depth)
@@ -207,8 +200,12 @@ static long int dir_aff_ncurses(disk_t *disk, const partition_t *partition, dir_
 	    wattrset(window, A_BOLD | COLOR_PAIR(3));
 	}
 
-	wprintw(window, "%-6s %-10s %10s  %-17s  %s",
-		badge, str, (is_dir ? "<DIR>" : size_buf), datestr, current_file->name);
+	{
+	  int max_name = COLS - 52;
+	  if(max_name < 10) max_name = 10;
+	  wprintw(window, "%-6s %-10s %10s  %-17s  %.*s",
+		  badge, str, (is_dir ? "<DIR>" : size_buf), datestr, max_name, current_file->name);
+	}
 
 	if(has_colors() && !is_current)
 	  wattrset(window, COLOR_PAIR(0));
@@ -226,12 +223,12 @@ static long int dir_aff_ncurses(disk_t *disk, const partition_t *partition, dir_
       /* Next page indicator */
       wmove(window, 6 + INTER_DIR, 0);
       wclrtoeol(window);
-      if(file_walker != NULL && file_walker != &dir_list->list && file_walker->next != &dir_list->list)
+      if(file_walker != NULL && file_walker != &dir_list->list)
       {
 	wmove(window, 6 + INTER_DIR, (COLS > 35 ? COLS - 16 : 40));
 	if(has_colors())
 	  wattrset(window, A_BOLD | COLOR_PAIR(4));
-	wprintw(window, "[▼ More below]");
+	wprintw(window, "[v More below]");
 	if(has_colors())
 	  wattrset(window, COLOR_PAIR(0));
       }
@@ -249,26 +246,39 @@ static long int dir_aff_ncurses(disk_t *disk, const partition_t *partition, dir_
       /* Bottom status & hint bars */
       wmove(window, LINES-3, 0);
       wclrtoeol(window);
+      if(g_copy_status_msg[0] != '\0')
+      {
+	if(has_colors())
+	  wattrset(window, A_BOLD | COLOR_PAIR(g_copy_status_err ? 1 : 2));
+	else
+	  wattrset(window, A_BOLD);
+	mvwprintw(window, LINES-3, 2, "%.*s", (COLS > 4 ? COLS - 4 : 1), g_copy_status_msg);
+	wattrset(window, COLOR_PAIR(0));
+      }
 
       wmove(window, LINES-2, 0);
       wclrtoeol(window);
-      if(has_colors())
-	wattrset(window, COLOR_PAIR(7));
-      wprintw(window, "  %s  |  Mark: ':' item, 'a' all  |  Copy: 'c' item, 'C' marked",
-	      ((dir_data->capabilities & CAPA_LIST_DELETED) != 0) ?
-		(((dir_data->param & FLAG_LIST_DELETED) == 0) ? "[h] Show Deleted" : "[h] Hide Deleted") :
-		(((dir_data->capabilities & CAPA_LIST_ADS) != 0) ?
-		  (((dir_data->param & FLAG_LIST_ADS) == 0) ? "[h] Show ADS" : "[h] Hide ADS") : "Filesystem Browser"));
-      if(has_colors())
+      {
+	char hint_buf[160];
+	snprintf(hint_buf, sizeof(hint_buf),
+	         "  %s | Mark: ':' item, 'a' all | Copy: 'c' item, 'C' marked",
+	         ((dir_data->capabilities & CAPA_LIST_DELETED) != 0) ?
+	           (((dir_data->param & FLAG_LIST_DELETED) == 0) ? "[h] Show Deleted" : "[h] Hide Deleted") :
+	           (((dir_data->capabilities & CAPA_LIST_ADS) != 0) ?
+	             (((dir_data->param & FLAG_LIST_ADS) == 0) ? "[h] Show ADS" : "[h] Hide ADS") : "Filesystem Browser"));
+	if(has_colors())
+	  wattrset(window, COLOR_PAIR(5) | A_DIM);
+	else
+	  wattrset(window, A_DIM);
+	wprintw(window, "%.*s", COLS, hint_buf);
 	wattrset(window, COLOR_PAIR(0));
+      }
 
-      tui_draw_footer(window, "[Enter/→] Open  [←] Back  [c] Copy  [C] Copy Marked  [:] Mark  [a] All  [/] Find  [q] Quit");
+      tui_draw_footer(window, "[Enter] Open [<-] Back [c] Copy [C] Marked [:] Mark [/] Find [q] Quit");
       wrefresh(window);
-      /* Using gnome terminal under FC3, TERM=xterm, the screen is not always correct */
-      wredrawln(window,0,getmaxy(window));	/* redrawwin def is boggus in pdcur24 */
       car=wgetch(window);
-      wmove(window,5,0);
-      wclrtoeol(window);
+      /* Clear previous copy status on next keypress */
+      g_copy_status_msg[0] = '\0';
       switch(car)
       {
 	case key_ESC:
@@ -300,6 +310,8 @@ static long int dir_aff_ncurses(disk_t *disk, const partition_t *partition, dir_
 	{
 	  case KEY_UP:
 	  case '8':
+	  case 'k':
+	  case 'K':
 	    if(pos->prev!=&dir_list->list)
 	    {
 	      pos=pos->prev;
@@ -308,6 +320,8 @@ static long int dir_aff_ncurses(disk_t *disk, const partition_t *partition, dir_
 	    break;
 	  case KEY_DOWN:
 	  case '2':
+	  case 'j':
+	  case 'J':
 	    if(pos->next!=&dir_list->list)
 	    {
 	      pos=pos->next;

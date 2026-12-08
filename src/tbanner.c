@@ -32,7 +32,7 @@
 
 void aff_copy_short(WINDOW *window)
 {
-  tui_draw_header(window, "TestDisk-NG", "");
+  tui_draw_header_short(window, "TestDisk-NG");
 }
 
 void aff_copy(WINDOW *window)

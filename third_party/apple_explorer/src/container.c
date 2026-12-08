@@ -497,7 +497,8 @@ static int try_unwrap_encrcdsa(
             aex_pbkdf2_sha1(password, strlen(password), salt, 20U, iters, dk, aes_klen);
             uint8_t plain[128];
             int ok = 0;
-            if (wrapped_len <= sizeof(plain) &&
+            memset(plain, 0, sizeof(plain));
+            if (wrapped_len >= aes_klen + 28U && wrapped_len <= sizeof(plain) &&
                 aex_aes_key_unwrap(dk, aes_klen, wrapped, wrapped_len, plain) == 0) {
                 memcpy(st->enc_aes_key, plain, aes_klen);
                 memcpy(st->enc_hmac_key, plain + aes_klen, 20U);
@@ -1619,6 +1620,7 @@ static int is_safe_extract_symlink(const char *target, int cur_depth) {
         if (*p == '\\' || *p < 0x20U) return 0;
     }
     int rel_depth = cur_depth;
+    int seen_named = 0;
     const char *p = target;
     while (*p) {
         while (*p == '/') p++;
@@ -1628,9 +1630,11 @@ static int is_safe_extract_symlink(const char *target, int cur_depth) {
         if (len == 1 && p[0] == '.') {
             /* stay */
         } else if (len == 2 && p[0] == '.' && p[1] == '.') {
+            if (seen_named) return 0; /* Reject symlink-chain traversal past named components */
             rel_depth--;
             if (rel_depth < 0) return 0;
         } else {
+            seen_named = 1;
             rel_depth++;
         }
         if (!slash) break;

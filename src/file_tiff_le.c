@@ -881,27 +881,28 @@ int header_check_tiff_le(const unsigned char *buffer, const unsigned int buffer_
   else
   {
     const unsigned int tag_make=find_tag_from_tiff_header_le(buffer, buffer_size, TIFFTAG_MAKE, &potential_error);
-    if(tag_make!=0 && tag_make < buffer_size - 5)
+    if(tag_make!=0 && tag_make < buffer_size && buffer_size - tag_make >= 5)
     {
+      const unsigned int rem = buffer_size - tag_make;
       if(memcmp(&buffer[tag_make], "SONY", 5)==0 || memcmp(&buffer[tag_make], "Sony", 4)==0)
       {
         const unsigned int tag_model=find_tag_from_tiff_header_le(buffer, buffer_size, 0x0110, &potential_error);
-        if(tag_model!=0 && tag_model < buffer_size - 3 && memcmp(&buffer[tag_model], "ARQ", 3)==0)
+        if(tag_model!=0 && tag_model < buffer_size && buffer_size - tag_model >= 3 && memcmp(&buffer[tag_model], "ARQ", 3)==0)
           file_recovery_new->extension=extension_arq;
         else
           file_recovery_new->extension=extension_arw;
       }
       else if(memcmp(&buffer[tag_make], "SONY ",5)==0)
 	file_recovery_new->extension=extension_arw;
-      else if(tag_make < buffer_size - 18 && memcmp(&buffer[tag_make], "NIKON CORPORATION", 18)==0)
+      else if(rem >= 18 && memcmp(&buffer[tag_make], "NIKON CORPORATION", 18)==0)
 	file_recovery_new->extension=extension_nef;
-      else if(tag_make < buffer_size - 10 && (memcmp(&buffer[tag_make], "Hasselblad", 10)==0 || memcmp(&buffer[tag_make], "HASSELBLAD", 10)==0))
+      else if(rem >= 10 && (memcmp(&buffer[tag_make], "Hasselblad", 10)==0 || memcmp(&buffer[tag_make], "HASSELBLAD", 10)==0))
         file_recovery_new->extension=extension_3fr;
-      else if(tag_make < buffer_size - 9 && memcmp(&buffer[tag_make], "Phase One", 9)==0)
+      else if(rem >= 9 && memcmp(&buffer[tag_make], "Phase One", 9)==0)
         file_recovery_new->extension=extension_iiq;
-      else if(tag_make < buffer_size - 6 && memcmp(&buffer[tag_make], "PENTAX", 6)==0)
+      else if(rem >= 6 && memcmp(&buffer[tag_make], "PENTAX", 6)==0)
         file_recovery_new->extension=extension_pef;
-      else if(tag_make < buffer_size - 7 && memcmp(&buffer[tag_make], "OLYMPUS", 7)==0)
+      else if(rem >= 7 && memcmp(&buffer[tag_make], "OLYMPUS", 7)==0)
         file_recovery_new->extension=extension_orf;
     }
   }
