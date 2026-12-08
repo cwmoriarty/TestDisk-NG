@@ -19,17 +19,30 @@
 #include "intrf.h"
 #include "dir.h"
 #include "legacyfs_dir.h"
+#include "fnctdsk.h"
+#include "partauto.h"
 #include "log.h"
 #include "setdate.h"
 
 #ifdef HAVE_LIBLEGACYFS
 #include "legacyfs.h"
 
+#define LEGACYFS_MAX_POOL_VDEVS 32U
+
+struct legacyfs_slice_io
+{
+  disk_t *disk_car;
+  uint64_t part_offset;
+  uint64_t slice_size;
+};
+
 struct legacyfs_dir_state
 {
   disk_t *disk_car;
   const partition_t *partition;
   uint64_t slice_size;
+  struct legacyfs_slice_io *slices;
+  size_t slice_count;
   legacyfs_t *fs;
   uint64_t *ino_slots;
   uint32_t *parent_slots;
@@ -39,30 +52,32 @@ struct legacyfs_dir_state
   uint32_t ht_cap;
 };
 
-static int legacyfs_td_read_cb(void *io_ctx, uint64_t offset, size_t length, void *buffer)
+static const list_disk_t *g_legacyfs_disk_list = NULL;
+
+static int legacyfs_slice_read_cb(void *io_ctx, uint64_t offset, size_t length, void *buffer)
 {
-  const struct legacyfs_dir_state *ls = (const struct legacyfs_dir_state *)io_ctx;
+  const struct legacyfs_slice_io *sl = (const struct legacyfs_slice_io *)io_ctx;
   uint64_t abs_off;
   unsigned int sector_sz;
 
-  if (ls == NULL || ls->disk_car == NULL || ls->partition == NULL || buffer == NULL)
+  if (sl == NULL || sl->disk_car == NULL || buffer == NULL)
     return -EINVAL;
   if (length == 0)
     return 0;
   if (length > (64U << 20))
     return -EIO;
-  if (ls->slice_size == 0 ||
-      offset > ls->slice_size || ls->slice_size - offset < (uint64_t)length)
+  if (sl->slice_size == 0 ||
+      offset > sl->slice_size || sl->slice_size - offset < (uint64_t)length)
     return -EIO;
-  if (UINT64_MAX - ls->partition->part_offset < offset)
+  if (UINT64_MAX - sl->part_offset < offset)
     return -EIO;
 
-  abs_off = ls->partition->part_offset + offset;
-  sector_sz = (ls->disk_car->sector_size >= 512U) ? ls->disk_car->sector_size : 512U;
+  abs_off = sl->part_offset + offset;
+  sector_sz = (sl->disk_car->sector_size >= 512U) ? sl->disk_car->sector_size : 512U;
 
   if ((abs_off % sector_sz) == 0 && (length % sector_sz) == 0)
   {
-    if ((size_t)ls->disk_car->pread(ls->disk_car, buffer, (unsigned int)length, abs_off) != length)
+    if ((size_t)sl->disk_car->pread(sl->disk_car, buffer, (unsigned int)length, abs_off) != length)
       return -EIO;
     return 0;
   }
@@ -90,7 +105,7 @@ static int legacyfs_td_read_cb(void *io_ctx, uint64_t offset, size_t length, voi
       return -EIO;
     aligned_len = (size_t)aligned_len_u64;
     bounce = (unsigned char *)MALLOC(aligned_len);
-    got = ls->disk_car->pread(ls->disk_car, bounce, (unsigned int)aligned_len, aligned_start);
+    got = sl->disk_car->pread(sl->disk_car, bounce, (unsigned int)aligned_len, aligned_start);
     head_skip = (size_t)(abs_off - aligned_start);
 
     if (got < 0 || (size_t)got < head_skip || (size_t)got - head_skip < length)
@@ -102,6 +117,142 @@ static int legacyfs_td_read_cb(void *io_ctx, uint64_t offset, size_t length, voi
     free(bounce);
     return 0;
   }
+}
+
+static int legacyfs_slice_already_added(
+    const struct legacyfs_slice_io *slices,
+    size_t count,
+    const disk_t *disk,
+    uint64_t part_offset)
+{
+  size_t i;
+  for (i = 0; i < count; i++)
+  {
+    if (slices[i].disk_car == disk && slices[i].part_offset == part_offset)
+      return 1;
+  }
+  return 0;
+}
+
+static void legacyfs_try_add_zfs_member(
+    struct legacyfs_slice_io *slices,
+    size_t *count,
+    disk_t *disk,
+    uint64_t part_offset,
+    uint64_t slice_size,
+    const char *pool_uuid)
+{
+  struct legacyfs_slice_io cand;
+  legacyfs_probe_info_t info;
+  if (*count >= LEGACYFS_MAX_POOL_VDEVS || disk == NULL || slice_size < 0x40000ULL)
+    return;
+  if (legacyfs_slice_already_added(slices, *count, disk, part_offset))
+    return;
+  cand.disk_car = disk;
+  cand.part_offset = part_offset;
+  cand.slice_size = slice_size;
+  memset(&info, 0, sizeof(info));
+  if (legacyfs_probe_io(&legacyfs_slice_read_cb, &cand, slice_size, &info) == 0 &&
+      info.kind == LEGACYFS_KIND_ZFS &&
+      info.uuid[0] != '\0' &&
+      strcmp(info.uuid, pool_uuid) == 0)
+  {
+    slices[*count] = cand;
+    (*count)++;
+  }
+}
+
+static int legacyfs_open_zfs_multi(struct legacyfs_dir_state *ls)
+{
+  struct legacyfs_slice_io primary;
+  legacyfs_probe_info_t pinfo;
+  struct legacyfs_slice_io *slices;
+  legacyfs_device_io_t devs[LEGACYFS_MAX_POOL_VDEVS];
+  size_t count = 0;
+  const list_disk_t *elem;
+  size_t i;
+  int rc;
+
+  if (g_legacyfs_disk_list == NULL || ls->slice_size < 0x40000ULL)
+    return -ENOENT;
+
+  primary.disk_car = ls->disk_car;
+  primary.part_offset = ls->partition->part_offset;
+  primary.slice_size = ls->slice_size;
+  memset(&pinfo, 0, sizeof(pinfo));
+  if (legacyfs_probe_io(&legacyfs_slice_read_cb, &primary, primary.slice_size, &pinfo) != 0 ||
+      pinfo.kind != LEGACYFS_KIND_ZFS ||
+      pinfo.uuid[0] == '\0')
+    return -ENOENT;
+
+  slices = (struct legacyfs_slice_io *)calloc(LEGACYFS_MAX_POOL_VDEVS, sizeof(*slices));
+  if (slices == NULL)
+    return -ENOMEM;
+
+  slices[count++] = primary;
+
+  for (elem = g_legacyfs_disk_list; elem != NULL && count < LEGACYFS_MAX_POOL_VDEVS; elem = elem->next)
+  {
+    disk_t *d = elem->disk;
+    if (d == NULL || d->disk_size < 0x40000ULL)
+      continue;
+    /* Probe whole-disk vdev */
+    legacyfs_try_add_zfs_member(slices, &count, d, 0ULL, d->disk_size, pinfo.uuid);
+    /* Probe sibling partitions on this disk */
+    if (d->arch == NULL)
+      autodetect_arch(d, NULL);
+    if (d->arch != NULL && d->arch->read_part != NULL)
+    {
+      list_part_t *parts = d->arch->read_part(d, 0, 0);
+      const list_part_t *pe;
+      for (pe = parts; pe != NULL && count < LEGACYFS_MAX_POOL_VDEVS; pe = pe->next)
+      {
+        const partition_t *p = pe->part;
+        if (p == NULL || p->part_size < 0x40000ULL)
+          continue;
+        legacyfs_try_add_zfs_member(slices, &count, d, p->part_offset, p->part_size, pinfo.uuid);
+      }
+      part_free_list(parts);
+    }
+  }
+
+  if (count <= 1U)
+  {
+    free(slices);
+    return -ENOENT;
+  }
+
+  for (i = 0; i < count; i++)
+  {
+    devs[i].read_fn = &legacyfs_slice_read_cb;
+    devs[i].io_ctx = &slices[i];
+    devs[i].size = slices[i].slice_size;
+  }
+
+  log_info("legacyfs: opening multi-vdev OpenZFS pool (%u members, pool_guid=%s)\n",
+           (unsigned int)count, pinfo.uuid);
+  rc = legacyfs_open_multi_io(devs, count, LEGACYFS_KIND_ZFS, &ls->fs);
+  if (rc != 0 || ls->fs == NULL)
+  {
+    free(slices);
+    ls->fs = NULL;
+    return rc ? rc : -EIO;
+  }
+  ls->slices = slices;
+  ls->slice_count = count;
+  return 0;
+}
+
+static int legacyfs_td_read_cb(void *io_ctx, uint64_t offset, size_t length, void *buffer)
+{
+  const struct legacyfs_dir_state *ls = (const struct legacyfs_dir_state *)io_ctx;
+  struct legacyfs_slice_io sl;
+  if (ls == NULL || ls->disk_car == NULL || ls->partition == NULL)
+    return -EINVAL;
+  sl.disk_car = ls->disk_car;
+  sl.part_offset = ls->partition->part_offset;
+  sl.slice_size = ls->slice_size;
+  return legacyfs_slice_read_cb(&sl, offset, length, buffer);
 }
 
 static uint32_t lfs_hash_u64(uint64_t x)
@@ -411,6 +562,7 @@ static void dir_partition_legacyfs_close(dir_data_t *dir_data)
     return;
   if (ls->fs != NULL)
     legacyfs_close(ls->fs);
+  free(ls->slices);
   free(ls->ht_slots);
   free(ls->ino_slots);
   free(ls->parent_slots);
@@ -418,6 +570,15 @@ static void dir_partition_legacyfs_close(dir_data_t *dir_data)
   dir_data->private_dir_data = NULL;
 }
 #endif /* HAVE_LIBLEGACYFS */
+
+void legacyfs_dir_set_disk_list(const list_disk_t *list_disk)
+{
+#ifdef HAVE_LIBLEGACYFS
+  g_legacyfs_disk_list = list_disk;
+#else
+  (void)list_disk;
+#endif
+}
 
 int is_legacyfs_browsable(const partition_t *partition)
 {
@@ -486,9 +647,14 @@ dir_partition_t dir_partition_legacyfs_init(
     return DIR_PART_EIO;
   }
 
-  rc = legacyfs_open_io(&legacyfs_td_read_cb, ls, ls->slice_size, LEGACYFS_KIND_UNKNOWN, &ls->fs);
+  rc = -ENOENT;
+  if (partition->upart_type == UP_ZFS)
+    rc = legacyfs_open_zfs_multi(ls);
+  if (rc != 0 || ls->fs == NULL)
+    rc = legacyfs_open_io(&legacyfs_td_read_cb, ls, ls->slice_size, LEGACYFS_KIND_UNKNOWN, &ls->fs);
   if (rc != 0 || ls->fs == NULL)
   {
+    free(ls->slices);
     free(ls);
     return (rc == -ENOTSUP || rc == -EINVAL) ? DIR_PART_ENOIMP : DIR_PART_EIO;
   }
@@ -501,6 +667,7 @@ dir_partition_t dir_partition_legacyfs_init(
   if (ls->ino_slots == NULL || ls->parent_slots == NULL || ls->ht_slots == NULL)
   {
     legacyfs_close(ls->fs);
+    free(ls->slices);
     free(ls->ht_slots);
     free(ls->ino_slots);
     free(ls->parent_slots);

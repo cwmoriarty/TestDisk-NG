@@ -62,41 +62,112 @@ static uint32_t lz4_max_block_bytes(const unsigned int bd_code)
 
 static data_check_t data_check_lz4(const unsigned char *buffer, const unsigned int buffer_size, file_recovery_t *file_recovery)
 {
-  const unsigned int b_checksum = file_recovery->data_check_tmp & 1U;
-  const unsigned int c_checksum = (file_recovery->data_check_tmp >> 1) & 1U;
-  const uint32_t max_bsz = lz4_max_block_bytes((file_recovery->data_check_tmp >> 4) & 7U);
+  const uint64_t half = (uint64_t)(buffer_size / 2U);
 
-  while(file_recovery->calculated_file_size + buffer_size / 2 >= file_recovery->file_size &&
-        file_recovery->calculated_file_size + 4ULL <= file_recovery->file_size + buffer_size / 2)
+  while(file_recovery->calculated_file_size + half >= file_recovery->file_size &&
+        file_recovery->calculated_file_size < file_recovery->file_size + half)
   {
-    const unsigned int i = (unsigned int)(file_recovery->calculated_file_size + buffer_size / 2 - file_recovery->file_size);
-    uint32_t raw_bsz;
-    uint32_t data_len;
+    const unsigned int i = (unsigned int)(file_recovery->calculated_file_size + half - file_recovery->file_size);
+    const unsigned int avail = (i < buffer_size) ? (buffer_size - i) : 0U;
+    const unsigned int at_boundary = (file_recovery->data_check_tmp >> 2) & 1U;
+    const unsigned int done_any = (file_recovery->data_check_tmp >> 3) & 1U;
 
-    if(i + 4U > buffer_size)
-      return DC_CONTINUE;
-
-    raw_bsz = (uint32_t)buffer[i] |
+    if(at_boundary != 0U)
+    {
+      uint32_t magic;
+      if(avail < 4U)
+        return DC_CONTINUE;
+      magic = (uint32_t)buffer[i] |
               ((uint32_t)buffer[i + 1U] << 8) |
               ((uint32_t)buffer[i + 2U] << 16) |
               ((uint32_t)buffer[i + 3U] << 24);
-
-    if(raw_bsz == 0U)
-    {
-      file_recovery->calculated_file_size += 4ULL + (c_checksum ? 4ULL : 0ULL);
-      if(file_recovery->calculated_file_size >= PHOTOREC_MAX_FILE_SIZE)
-        return DC_STOP;
+      if(magic == 0x184D2204U)
+      {
+        unsigned char flg, bd;
+        unsigned int bd_code, hdr_size;
+        uint32_t first_bsz, max_bsz;
+        if(avail < 6U)
+          return DC_CONTINUE;
+        flg = buffer[i + 4U];
+        bd = buffer[i + 5U];
+        bd_code = (bd >> 4) & 7U;
+        if(((flg >> 6) & 3U) == 1U && (flg & 2U) == 0U && bd_code >= 4U && (bd & 0x8FU) == 0U)
+        {
+          hdr_size = 7U + (((flg >> 3) & 1U) ? 8U : 0U) + ((flg & 1U) ? 4U : 0U);
+          if(avail < hdr_size + 4U)
+            return DC_CONTINUE;
+          first_bsz = (uint32_t)buffer[i + hdr_size] |
+                      ((uint32_t)buffer[i + hdr_size + 1U] << 8) |
+                      ((uint32_t)buffer[i + hdr_size + 2U] << 16) |
+                      ((uint32_t)buffer[i + hdr_size + 3U] << 24);
+          max_bsz = lz4_max_block_bytes(bd_code);
+          if(first_bsz == 0U || ((first_bsz & 0x7FFFFFFFU) > 0U && (first_bsz & 0x7FFFFFFFU) <= max_bsz))
+          {
+            if(file_recovery->calculated_file_size + (uint64_t)hdr_size >= PHOTOREC_MAX_FILE_SIZE)
+              break;
+            file_recovery->calculated_file_size += (uint64_t)hdr_size;
+            file_recovery->data_check_tmp =
+                ((flg >> 4) & 1U) |
+                (((flg >> 2) & 1U) << 1) |
+                (1U << 3) |
+                (bd_code << 4);
+            continue;
+          }
+        }
+      }
+      else if((magic & 0xFFFFFFF0U) == 0x184D2A50U)
+      {
+        uint32_t skip_sz;
+        if(avail < 8U)
+          return DC_CONTINUE;
+        skip_sz = (uint32_t)buffer[i + 4U] |
+                  ((uint32_t)buffer[i + 5U] << 8) |
+                  ((uint32_t)buffer[i + 6U] << 16) |
+                  ((uint32_t)buffer[i + 7U] << 24);
+        if(file_recovery->calculated_file_size + 8ULL + (uint64_t)skip_sz < PHOTOREC_MAX_FILE_SIZE)
+        {
+          file_recovery->calculated_file_size += 8ULL + (uint64_t)skip_sz;
+          continue;
+        }
+      }
       file_recovery->data_check = &data_check_size;
       return data_check_size(buffer, buffer_size, file_recovery);
     }
 
-    data_len = raw_bsz & 0x7FFFFFFFU;
-    if(data_len == 0U || data_len > max_bsz)
-      return DC_STOP;
+    {
+      const unsigned int b_checksum = file_recovery->data_check_tmp & 1U;
+      const unsigned int c_checksum = (file_recovery->data_check_tmp >> 1) & 1U;
+      const uint32_t max_bsz = lz4_max_block_bytes((file_recovery->data_check_tmp >> 4) & 7U);
+      uint32_t raw_bsz;
+      uint32_t data_len;
 
-    file_recovery->calculated_file_size += 4ULL + (uint64_t)data_len + (b_checksum ? 4ULL : 0ULL);
-    if(file_recovery->calculated_file_size >= PHOTOREC_MAX_FILE_SIZE)
-      return DC_STOP;
+      if(avail < 4U)
+        return DC_CONTINUE;
+
+      raw_bsz = (uint32_t)buffer[i] |
+                ((uint32_t)buffer[i + 1U] << 8) |
+                ((uint32_t)buffer[i + 2U] << 16) |
+                ((uint32_t)buffer[i + 3U] << 24);
+
+      if(raw_bsz == 0U)
+      {
+        const uint64_t end_bytes = 4ULL + (c_checksum ? 4ULL : 0ULL);
+        if(file_recovery->calculated_file_size + end_bytes >= PHOTOREC_MAX_FILE_SIZE)
+          return done_any ? DC_STOP : DC_ERROR;
+        file_recovery->calculated_file_size += end_bytes;
+        /* Stay in data_check_lz4 at frame boundary to pick up concatenated frames */
+        file_recovery->data_check_tmp = (1U << 2) | (1U << 3);
+        continue;
+      }
+
+      data_len = raw_bsz & 0x7FFFFFFFU;
+      if(data_len == 0U || data_len > max_bsz)
+        return done_any ? DC_STOP : DC_ERROR;
+
+      if(file_recovery->calculated_file_size + 4ULL + (uint64_t)data_len + (b_checksum ? 4ULL : 0ULL) >= PHOTOREC_MAX_FILE_SIZE)
+        return done_any ? DC_STOP : DC_ERROR;
+      file_recovery->calculated_file_size += 4ULL + (uint64_t)data_len + (b_checksum ? 4ULL : 0ULL);
+    }
   }
   return DC_CONTINUE;
 }
@@ -143,8 +214,8 @@ static int header_check_lz4(const unsigned char *buffer, const unsigned int buff
 
   if(file_recovery->file_stat != NULL &&
      file_recovery->file_stat->file_hint == &file_hint_lz4 &&
-     file_recovery->data_check != NULL &&
-     file_recovery->file_size < file_recovery->calculated_file_size)
+     file_recovery->data_check == &data_check_lz4 &&
+     file_recovery->file_size <= file_recovery->calculated_file_size)
   {
     header_ignored(file_recovery_new);
     return 0;

@@ -647,6 +647,7 @@ int main( int argc, char **argv )
   if(safe==0)
     hd_update_all_geometry(list_disk, verbose);
   log_disk_list(list_disk);
+  legacyfs_dir_set_disk_list(list_disk);
 #ifdef SUDO_BIN
   if(list_disk==NULL && geteuid()!=0)
   {
@@ -691,6 +692,7 @@ int main( int argc, char **argv )
   }
   cmd_device=NULL;
   cmd_run=NULL;
+  legacyfs_dir_set_disk_list(NULL);
   write_used=delete_list_disk(list_disk);
   log_info("TestDisk-NG exited normally.\n");
   if(log_close()!=0)

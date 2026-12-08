@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -42,23 +42,25 @@ jobs:
       - name: Install Dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install autoconf automake libtool pkg-config ncurses
+          brew install autoconf automake libtool pkg-config
 
       - name: Configure and Build
         run: |
           ./autogen.sh
-          if [ "${{ runner.os }}" = "macOS" ]; then
-            NCURSES_PREFIX="$(brew --prefix ncurses 2>/dev/null || echo '')"
-            if [ -n "$NCURSES_PREFIX" ]; then
-              export CPPFLAGS="-I$NCURSES_PREFIX/include $CPPFLAGS"
-              export LDFLAGS="-L$NCURSES_PREFIX/lib $LDFLAGS"
-            fi
-            ./configure --without-ewf --without-ntfs3g
-          else
-            ./configure --without-ewf --without-ntfs3g
-          fi
+          ./configure --without-ewf --without-ntfs3g
           NCPU=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
           make -j"$NCPU"
+
+      - name: Verify Standalone macOS Linkage
+        if: runner.os == 'macOS'
+        run: |
+          for bin in src/testdisk-ng src/photorec-ng src/fidentify; do
+            otool -L "$bin"
+            if otool -L "$bin" | grep -qE '/opt/homebrew|/usr/local'; then
+              echo "ERROR: $bin links a non-system dynamic library"
+              exit 1
+            fi
+          done
 
       - name: Verify Built Binaries
         run: |
@@ -75,7 +77,7 @@ jobs:
 
       - name: Package Release Archive
         run: |
-          VERSION_TAG="v7.7.0-ng"
+          VERSION_TAG="v7.7.1-ng"
           if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
             VERSION_TAG="${GITHUB_REF#refs/tags/}"
           fi
@@ -84,6 +86,7 @@ jobs:
           cp src/testdisk-ng dist/bin/
           cp src/photorec-ng dist/bin/
           cp src/fidentify dist/bin/
+          cp COPYING dist/
           cp AUTHORS ChangeLog NEWS README.md dist/ 2>/dev/null || true
           tar -czvf "$TAR_NAME" -C dist .
           shasum -a 256 "$TAR_NAME" > "${TAR_NAME}.sha256"
@@ -97,12 +100,23 @@ jobs:
             ${{ env.TAR_NAME }}
             ${{ env.TAR_NAME }}.sha256
 
-      - name: Publish GitHub Release Asset
-        if: startsWith(github.ref, 'refs/tags/v')
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Build Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release Assets
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            ${{ env.TAR_NAME }}
-            ${{ env.TAR_NAME }}.sha256
+          files: release-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

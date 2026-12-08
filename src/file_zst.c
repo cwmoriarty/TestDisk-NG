@@ -67,50 +67,114 @@ static unsigned int zstd_frame_header_size(const unsigned char fhd)
   return 4U + 1U + window_desc_len + dict_id_sizes[dict_id_flag] + fcs_len;
 }
 
+static int zstd_valid_block_hdr(const unsigned char *p, unsigned int *out_last, uint64_t *out_payload)
+{
+  const uint32_t bh = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
+  const unsigned int last_block = bh & 1U;
+  const unsigned int block_type = (bh >> 1) & 3U;
+  const uint32_t block_size = bh >> 3;
+
+  /* Block_Type 3 is reserved and invalid; compressed blocks must be non-empty and <= 128 KiB */
+  if(block_type == 3U)
+    return 0;
+  if(block_type == 2U && (block_size == 0U || block_size > ZSTD_MAX_BLOCK_SIZE))
+    return 0;
+  if(block_type == 0U && block_size > ZSTD_MAX_BLOCK_SIZE)
+    return 0;
+
+  /* RLE_Block (type 1) stores a single byte on disk regardless of regenerated Block_Size */
+  if(out_last != NULL)
+    *out_last = last_block;
+  if(out_payload != NULL)
+    *out_payload = (block_type == 1U) ? 1ULL : (uint64_t)block_size;
+  return 1;
+}
+
 static data_check_t data_check_zst(const unsigned char *buffer, const unsigned int buffer_size, file_recovery_t *file_recovery)
 {
-  while(file_recovery->calculated_file_size + buffer_size / 2 >= file_recovery->file_size &&
-        file_recovery->calculated_file_size + 3ULL <= file_recovery->file_size + buffer_size / 2)
+  const uint64_t half = (uint64_t)(buffer_size / 2U);
+  while(file_recovery->calculated_file_size + half >= file_recovery->file_size &&
+        file_recovery->calculated_file_size < file_recovery->file_size + half)
   {
-    const unsigned int i = (unsigned int)(file_recovery->calculated_file_size + buffer_size / 2 - file_recovery->file_size);
-    uint32_t bh;
-    unsigned int last_block;
-    unsigned int block_type;
-    uint32_t block_size;
-    uint64_t payload_bytes;
+    const unsigned int i = (unsigned int)(file_recovery->calculated_file_size + half - file_recovery->file_size);
+    const unsigned int avail = (i < buffer_size) ? (buffer_size - i) : 0U;
+    const unsigned int at_boundary = (file_recovery->data_check_tmp >> 1) & 1U;
+    const unsigned int done_any = (file_recovery->data_check_tmp >> 2) & 1U;
 
-    if(i + 3U > buffer_size)
-      return DC_CONTINUE;
-
-    bh = (uint32_t)buffer[i] | ((uint32_t)buffer[i + 1U] << 8) | ((uint32_t)buffer[i + 2U] << 16);
-    last_block = bh & 1U;
-    block_type = (bh >> 1) & 3U;
-    block_size = bh >> 3;
-
-    /* Block_Type 3 is reserved and invalid; compressed blocks must be non-empty and <= 128 KiB */
-    if(block_type == 3U)
-      return DC_STOP;
-    if(block_type == 2U && (block_size == 0U || block_size > ZSTD_MAX_BLOCK_SIZE))
-      return DC_STOP;
-    if(block_type == 0U && block_size > ZSTD_MAX_BLOCK_SIZE)
-      return DC_STOP;
-
-    /* RLE_Block (type 1) stores a single byte on disk regardless of regenerated Block_Size */
-    payload_bytes = (block_type == 1U) ? 1ULL : (uint64_t)block_size;
-    file_recovery->calculated_file_size += 3ULL + payload_bytes;
-
-    if(last_block != 0U)
+    if(at_boundary != 0U)
     {
-      if((file_recovery->data_check_tmp & 1U) != 0U)
-        file_recovery->calculated_file_size += 4ULL;
-      if(file_recovery->calculated_file_size >= PHOTOREC_MAX_FILE_SIZE)
-        return DC_STOP;
+      uint32_t magic;
+      if(avail < 4U)
+        return DC_CONTINUE;
+      magic = (uint32_t)buffer[i] |
+              ((uint32_t)buffer[i + 1U] << 8) |
+              ((uint32_t)buffer[i + 2U] << 16) |
+              ((uint32_t)buffer[i + 3U] << 24);
+      if(magic == 0xFD2FB528U)
+      {
+        unsigned char fhd;
+        unsigned int hdr_size;
+        if(avail < 5U)
+          return DC_CONTINUE;
+        fhd = buffer[i + 4U];
+        if((fhd & 0x08U) == 0U)
+        {
+          hdr_size = zstd_frame_header_size(fhd);
+          if(avail < hdr_size + 3U)
+            return DC_CONTINUE;
+          if(zstd_valid_block_hdr(&buffer[i + hdr_size], NULL, NULL))
+          {
+            if(file_recovery->calculated_file_size + (uint64_t)hdr_size >= PHOTOREC_MAX_FILE_SIZE)
+              break;
+            file_recovery->calculated_file_size += (uint64_t)hdr_size;
+            file_recovery->data_check_tmp = ((fhd >> 2) & 1U) | (1U << 2);
+            continue;
+          }
+        }
+      }
+      else if((magic & 0xFFFFFFF0U) == 0x184D2A50U)
+      {
+        uint32_t skip_sz;
+        if(avail < 8U)
+          return DC_CONTINUE;
+        skip_sz = (uint32_t)buffer[i + 4U] |
+                  ((uint32_t)buffer[i + 5U] << 8) |
+                  ((uint32_t)buffer[i + 6U] << 16) |
+                  ((uint32_t)buffer[i + 7U] << 24);
+        if(file_recovery->calculated_file_size + 8ULL + (uint64_t)skip_sz < PHOTOREC_MAX_FILE_SIZE)
+        {
+          file_recovery->calculated_file_size += 8ULL + (uint64_t)skip_sz;
+          continue;
+        }
+      }
       file_recovery->data_check = &data_check_size;
       return data_check_size(buffer, buffer_size, file_recovery);
     }
 
-    if(file_recovery->calculated_file_size >= PHOTOREC_MAX_FILE_SIZE)
-      return DC_STOP;
+    {
+      unsigned int last_block = 0U;
+      uint64_t payload_bytes = 0ULL;
+      if(avail < 3U)
+        return DC_CONTINUE;
+      if(!zstd_valid_block_hdr(&buffer[i], &last_block, &payload_bytes))
+        return done_any ? DC_STOP : DC_ERROR;
+
+      if(file_recovery->calculated_file_size + 3ULL + payload_bytes >= PHOTOREC_MAX_FILE_SIZE)
+        return done_any ? DC_STOP : DC_ERROR;
+      file_recovery->calculated_file_size += 3ULL + payload_bytes;
+
+      if(last_block != 0U)
+      {
+        if((file_recovery->data_check_tmp & 1U) != 0U)
+        {
+          if(file_recovery->calculated_file_size + 4ULL >= PHOTOREC_MAX_FILE_SIZE)
+            return done_any ? DC_STOP : DC_ERROR;
+          file_recovery->calculated_file_size += 4ULL;
+        }
+        /* Stay in data_check_zst at frame boundary to pick up concatenated frames */
+        file_recovery->data_check_tmp = (1U << 1) | (1U << 2);
+      }
+    }
   }
   return DC_CONTINUE;
 }
@@ -151,8 +215,8 @@ static int header_check_zst(const unsigned char *buffer, const unsigned int buff
 
   if(file_recovery->file_stat != NULL &&
      file_recovery->file_stat->file_hint == &file_hint_zst &&
-     file_recovery->data_check != NULL &&
-     file_recovery->file_size < file_recovery->calculated_file_size)
+     file_recovery->data_check == &data_check_zst &&
+     file_recovery->file_size <= file_recovery->calculated_file_size)
   {
     header_ignored(file_recovery_new);
     return 0;

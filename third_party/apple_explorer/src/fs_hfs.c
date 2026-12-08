@@ -214,20 +214,29 @@ static int read_fork_bytes(
         }
 
         if (!found && file_cnid > 4U && hp->ext_node_size >= 512U) {
-            hfs_extent_t ov[8];
-            if (lookup_overflow_extents(hp, file_cnid, fork_type, accum, ov) == 0) {
+            for (unsigned int ov_round = 0U; ov_round < 4096U && !found; ov_round++) {
+                hfs_extent_t ov[8];
+                uint32_t prev_accum = accum;
+                if (lookup_overflow_extents(hp, file_cnid, fork_type, accum, ov) != 0)
+                    break;
                 for (int i = 0; i < 8; i++) {
                     uint32_t cnt = ov[i].block_count;
                     if (cnt == 0) break;
-                    if (fblk >= accum && fblk < accum + cnt) {
+                    if (fblk >= accum && fblk < (uint64_t)accum + (uint64_t)cnt) {
                         uint32_t delta = (uint32_t)(fblk - accum);
                         phys_blk = ov[i].start_block + delta;
                         rem_blks = cnt - delta;
                         found = 1;
                         break;
                     }
+                    if (UINT32_MAX - accum < cnt) {
+                        accum = prev_accum;
+                        break;
+                    }
                     accum += cnt;
                 }
+                if (accum == prev_accum)
+                    break;
             }
         }
 

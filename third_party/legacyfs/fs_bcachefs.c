@@ -132,6 +132,14 @@ typedef struct {
     bch_tree_root_t roots[3]; /* 0=extents, 1=inodes, 2=dirents */
     bch_node_cache_entry_t node_cache[BCH_NODE_CACHE_SLOTS];
     uint64_t cache_tick;
+    /* 1-entry decompressed data extent cache */
+    int ext_cache_valid;
+    uint8_t ext_cache_dev;
+    uint8_t ext_cache_comp_type;
+    uint64_t ext_cache_off_sec;
+    size_t ext_cache_comp_bytes;
+    size_t ext_cache_len;
+    uint8_t *ext_cache_buf;
 } bch_priv_t;
 
 static void bch_free_priv(bch_priv_t *priv) {
@@ -139,6 +147,7 @@ static void bch_free_priv(bch_priv_t *priv) {
     for (size_t i = 0; i < BCH_NODE_CACHE_SLOTS; i++) {
         free(priv->node_cache[i].data);
     }
+    free(priv->ext_cache_buf);
     free(priv);
 }
 
@@ -375,7 +384,7 @@ static int bch_decompress_gzip(const uint8_t *src, size_t src_len, uint8_t *dst,
     if (rc != Z_OK) return -EIO;
     rc = inflate(&strm, Z_FINISH);
     inflateEnd(&strm);
-    if (rc == Z_STREAM_END || rc == Z_OK || rc == Z_BUF_ERROR) return 0;
+    if (rc == Z_STREAM_END || (rc == Z_OK && strm.avail_out == 0)) return 0;
 
     memset(&strm, 0, sizeof(strm));
     strm.next_in = (Bytef *)src;
@@ -386,7 +395,7 @@ static int bch_decompress_gzip(const uint8_t *src, size_t src_len, uint8_t *dst,
     if (rc != Z_OK) return -EIO;
     rc = inflate(&strm, Z_FINISH);
     inflateEnd(&strm);
-    return (rc == Z_STREAM_END || rc == Z_OK || rc == Z_BUF_ERROR) ? 0 : -EIO;
+    return (rc == Z_STREAM_END || (rc == Z_OK && strm.avail_out == 0)) ? 0 : -EIO;
 }
 
 static int bch_read_from_ptrs_ex(
@@ -1091,6 +1100,7 @@ static int bch_readdir(legacyfs_t *fs, uint64_t dir_ino, legacyfs_readdir_cb cb,
 
 typedef struct {
     const legacyfs_t *fs;
+    bch_priv_t *priv;
     uint64_t ino;
     uint64_t req_off;
     size_t req_len;
@@ -1187,12 +1197,46 @@ static int bch_extent_cb(void *ctx_ptr, const bch_key_t *k) {
         return 1;
     }
 
+    bch_priv_t *priv = r->priv;
+    const int is_comp = (comp_type == BCH_COMP_LZ4 || comp_type == BCH_COMP_LZ4_OLD ||
+                         comp_type == BCH_COMP_GZIP || comp_type == BCH_COMP_ZSTD);
+    if (is_comp && priv && priv->ext_cache_valid && priv->ext_cache_buf &&
+        priv->ext_cache_comp_type == comp_type &&
+        priv->ext_cache_comp_bytes == comp_bytes &&
+        priv->ext_cache_len == uncomp_bytes) {
+        int cache_hit = 0;
+        for (size_t pi = 0; pi < nptrs; pi++) {
+            if (!ptrs[pi].unwritten &&
+                ptrs[pi].dev == priv->ext_cache_dev &&
+                ptrs[pi].offset_sec == priv->ext_cache_off_sec) {
+                cache_hit = 1;
+                break;
+            }
+        }
+        if (cache_hit) {
+            uint64_t ov_start = ext_start > r->req_off ? ext_start : r->req_off;
+            uint64_t ov_end = ext_end < req_end ? ext_end : req_end;
+            if (ov_end > ov_start) {
+                size_t src_off = slice_off + (size_t)(ov_start - ext_start);
+                size_t dst_off = (size_t)(ov_start - r->req_off);
+                size_t cpy = (size_t)(ov_end - ov_start);
+                if (src_off < priv->ext_cache_len) {
+                    if (src_off + cpy > priv->ext_cache_len) cpy = priv->ext_cache_len - src_off;
+                    memcpy(r->dst + dst_off, priv->ext_cache_buf + src_off, cpy);
+                }
+            }
+            return 0;
+        }
+    }
+
     uint8_t *raw_buf = (uint8_t *)malloc(comp_bytes);
     if (!raw_buf) {
         r->err = -ENOMEM;
         return 1;
     }
-    int rc = bch_read_from_ptrs(r->fs, ptrs, nptrs, comp_bytes, raw_buf);
+    uint8_t used_dev = ptrs[0].dev;
+    uint64_t used_off_sec = ptrs[0].offset_sec;
+    int rc = bch_read_from_ptrs_ex(r->fs, ptrs, nptrs, comp_bytes, raw_buf, &used_dev, &used_off_sec);
     if (rc != 0) {
         free(raw_buf);
         r->err = rc;
@@ -1253,6 +1297,18 @@ static int bch_extent_cb(void *ctx_ptr, const bch_key_t *k) {
         }
     }
 
+    if (decomp && priv) {
+        free(priv->ext_cache_buf);
+        priv->ext_cache_buf = decomp;
+        priv->ext_cache_len = plain_len;
+        priv->ext_cache_dev = used_dev;
+        priv->ext_cache_off_sec = used_off_sec;
+        priv->ext_cache_comp_bytes = comp_bytes;
+        priv->ext_cache_comp_type = comp_type;
+        priv->ext_cache_valid = 1;
+        decomp = NULL;
+    }
+
     free(decomp);
     free(raw_buf);
     return 0;
@@ -1283,13 +1339,16 @@ static int bch_read_data(
     bch_read_ctx_t rctx;
     memset(&rctx, 0, sizeof(rctx));
     rctx.fs = fs;
+    rctx.priv = priv;
     rctx.ino = ino;
     rctx.req_off = offset;
     rctx.req_len = to_read;
     rctx.dst = (uint8_t *)buffer;
 
+    /* Bcachefs extents are end-keyed (k.p.offset = end sector), so an extent covering
+     * [offset, offset + to_read) may end arbitrarily past (offset + to_read) >> 9. */
     bch_bpos_t kmin = { ino, offset >> 9, 0U };
-    bch_bpos_t kmax = { ino, (offset + (uint64_t)to_read + 511ULL) >> 9, UINT32_MAX };
+    bch_bpos_t kmax = { ino, UINT64_MAX, UINT32_MAX };
     int rc = bch_walk_tree(fs, priv, BCH_BTREE_ID_extents, kmin, kmax, bch_extent_cb, &rctx);
     if (rctx.err != 0) return rctx.err;
     if (rc != 0) return rc;

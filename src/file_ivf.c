@@ -63,17 +63,17 @@ static data_check_t data_check_ivf(const unsigned char *buffer, const unsigned i
 
     if(frame_size == 0U || frame_size > IVF_MAX_FRAME_SIZE)
     {
-      if(file_recovery->data_check_tmp == 0U)
+      if(file_recovery->data_check_tmp == 0U && file_recovery->calculated_file_size > 32ULL)
       {
         file_recovery->data_check = &data_check_size;
         return data_check_size(buffer, buffer_size, file_recovery);
       }
-      return DC_STOP;
+      return DC_ERROR;
     }
 
     file_recovery->calculated_file_size += 12ULL + (uint64_t)frame_size;
     if(file_recovery->calculated_file_size >= PHOTOREC_MAX_FILE_SIZE)
-      return DC_STOP;
+      return DC_ERROR;
 
     if(file_recovery->data_check_tmp > 0U)
     {

@@ -409,7 +409,9 @@ typedef int (*apfs_kv_cb)(
     uint16_t val_len
 );
 
-static int apfs_btree_scan_id(
+#define APFS_MAX_BTREE_VISITS 8192U
+
+static int apfs_btree_scan_id_impl(
     const apfs_priv_t *ap,
     uint64_t tree_root_paddr,
     uint64_t omap_tree_paddr, /* 0 if physical tree (like snap_meta_tree), non-0 if virtual FS tree */
@@ -419,9 +421,12 @@ static int apfs_btree_scan_id(
     uint64_t target_obj_id,
     apfs_kv_cb cb,
     void *cb_ctx,
-    int depth
+    int depth,
+    unsigned int *visits
 ) {
     if (tree_root_paddr == 0 || depth > 16) return 0;
+    if (*visits >= APFS_MAX_BTREE_VISITS) return -EIO;
+    (*visits)++;
     uint8_t *nbuf = (uint8_t *)malloc(ap->block_size);
     if (!nbuf) return -ENOMEM;
 
@@ -496,16 +501,35 @@ static int apfs_btree_scan_id(
                     continue;
                 }
             }
-            int sub = apfs_btree_scan_id(
+            int sub = apfs_btree_scan_id_impl(
                 ap, child_paddr, omap_tree_paddr, max_xid, is_encrypted,
-                filter_by_id, target_obj_id, cb, cb_ctx, depth + 1
+                filter_by_id, target_obj_id, cb, cb_ctx, depth + 1, visits
             );
-            if (sub == 1) { free(nbuf); return 1; }
+            if (sub != 0) { free(nbuf); return sub; }
         }
     }
 
     free(nbuf);
     return 0;
+}
+
+static int apfs_btree_scan_id(
+    const apfs_priv_t *ap,
+    uint64_t tree_root_paddr,
+    uint64_t omap_tree_paddr,
+    uint64_t max_xid,
+    int is_encrypted,
+    int filter_by_id,
+    uint64_t target_obj_id,
+    apfs_kv_cb cb,
+    void *cb_ctx,
+    int depth
+) {
+    unsigned int visits = 0U;
+    return apfs_btree_scan_id_impl(
+        ap, tree_root_paddr, omap_tree_paddr, max_xid, is_encrypted,
+        filter_by_id, target_obj_id, cb, cb_ctx, depth, &visits
+    );
 }
 
 /* Parse Snapshot Metadata B-tree (snap_meta_tree_oid) */
@@ -829,11 +853,12 @@ static int read_dstream_bytes(
     memset(buffer, 0, length);
 
     apfs_ext_read_t er = { ap, tree_paddr, max_xid, offset, length, (uint8_t *)buffer, 0, 0 };
-    (void)apfs_btree_scan_id(
+    int wrc = apfs_btree_scan_id(
         ap, tree_paddr, ap->vol_omap_tree_paddr, max_xid, 1,
         1, private_id, read_extent_cb, &er, 0
     );
     if (er.err != 0) return er.err;
+    if (wrc < 0) return wrc;
     *out_read = length;
     return 0;
 }

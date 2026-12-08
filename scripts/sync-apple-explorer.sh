@@ -5,6 +5,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APPLE_EXPLORER_REF="${1:-v0.4.0}"
 APPLE_EXPLORER_V040_SHA256="c02b2d637e0ec254be3d5fc617258d97658d77e7630760dee80595756c62cbc0"
+EXPECTED_SHA256="${2:-${APPLE_EXPLORER_SHA256:-}}"
 
 TMP_WORK="$(mktemp -d /tmp/sync_apple_explorer_XXXXXX)"
 trap 'rm -rf "$TMP_WORK"' EXIT
@@ -15,12 +16,17 @@ mkdir -p "$SRC_DIR"
 
 if [ "$APPLE_EXPLORER_REF" = "v0.4.0" ]; then
     APPLE_EXPLORER_URL="https://github.com/cwmoriarty/apple-explorer/archive/refs/tags/v0.4.0.tar.gz"
-    curl -fsSL -o "$ARCHIVE" "$APPLE_EXPLORER_URL"
-    echo "${APPLE_EXPLORER_V040_SHA256}  ${ARCHIVE}" | shasum -a 256 -c - >/dev/null
+    EXPECTED_SHA256="$APPLE_EXPLORER_V040_SHA256"
 else
+    if [ -z "$EXPECTED_SHA256" ]; then
+        echo "Error: SHA-256 is required for custom ref '${APPLE_EXPLORER_REF}'." >&2
+        echo "Usage: $0 <ref> <sha256>  (or set APPLE_EXPLORER_SHA256)" >&2
+        exit 1
+    fi
     APPLE_EXPLORER_URL="https://github.com/cwmoriarty/apple-explorer/archive/${APPLE_EXPLORER_REF}.tar.gz"
-    curl -fsSL -o "$ARCHIVE" "$APPLE_EXPLORER_URL"
 fi
+curl -fsSL -o "$ARCHIVE" "$APPLE_EXPLORER_URL"
+echo "${EXPECTED_SHA256}  ${ARCHIVE}" | shasum -a 256 -c - >/dev/null
 
 tar -xzf "$ARCHIVE" --strip-components=1 -C "$SRC_DIR"
 

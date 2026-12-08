@@ -221,14 +221,24 @@ static void file_rename_mov(file_recovery_t *file_recovery)
   @*/
 static inline int is_known_atom(const unsigned char *atom)
 {
-  if( (atom[0]=='b' && atom[1]=='x' && atom[2]=='m' && atom[3]=='l') ||
+  if( (atom[0]=='b' && atom[1]=='r' && atom[2]=='o' && atom[3]=='b') ||
+      (atom[0]=='b' && atom[1]=='x' && atom[2]=='m' && atom[3]=='l') ||
       (atom[0]=='c' && atom[1]=='m' && atom[2]=='o' && atom[3]=='v') ||
       (atom[0]=='c' && atom[1]=='m' && atom[2]=='v' && atom[3]=='d') ||
       (atom[0]=='d' && atom[1]=='c' && atom[2]=='o' && atom[3]=='m') ||
+      (atom[0]=='E' && atom[1]=='x' && atom[2]=='i' && atom[3]=='f') ||
       (atom[0]=='f' && atom[1]=='r' && atom[2]=='e' && atom[3]=='a') ||
       (atom[0]=='f' && atom[1]=='r' && atom[2]=='e' && atom[3]=='e') ||
       (atom[0]=='f' && atom[1]=='t' && atom[2]=='y' && atom[3]=='p') ||
+      (atom[0]=='h' && atom[1]=='r' && atom[2]=='g' && atom[3]=='m') ||
+      (atom[0]=='j' && atom[1]=='b' && atom[2]=='r' && atom[3]=='d') ||
       (atom[0]=='j' && atom[1]=='p' && atom[2]=='2' && atom[3]=='h') ||
+      (atom[0]=='J' && atom[1]=='X' && atom[2]=='L' && atom[3]==' ') ||
+      (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='c') ||
+      (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='i') ||
+      (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='l') ||
+      (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='p') ||
+      (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='r') ||
       (atom[0]=='m' && atom[1]=='d' && atom[2]=='i' && atom[3]=='a') ||
       (atom[0]=='m' && atom[1]=='e' && atom[2]=='t' && atom[3]=='a') ||
       (atom[0]=='m' && atom[1]=='o' && atom[2]=='o' && atom[3]=='v') ||
@@ -239,7 +249,8 @@ static inline int is_known_atom(const unsigned char *atom)
       (atom[0]=='t' && atom[1]=='h' && atom[2]=='u' && atom[3]=='m') ||
       (atom[0]=='t' && atom[1]=='r' && atom[2]=='a' && atom[3]=='k') ||
       (atom[0]=='u' && atom[1]=='u' && atom[2]=='i' && atom[3]=='d') ||
-      (atom[0]=='w' && atom[1]=='i' && atom[2]=='d' && atom[3]=='e') )
+      (atom[0]=='w' && atom[1]=='i' && atom[2]=='d' && atom[3]=='e') ||
+      (atom[0]=='x' && atom[1]=='m' && atom[2]=='l' && atom[3]==' ') )
     return 1;
   return 0;
 }
@@ -282,6 +293,16 @@ static data_check_t data_check_mov(const unsigned char *buffer, const unsigned i
       if(atom_size<16)
 	return DC_STOP;
       /*@ assert atom_size >= 16; */
+    }
+    else if(atom_size==0 && file_recovery->extension==extension_jxl &&
+        buffer[i+4]=='j' && buffer[i+5]=='x' && buffer[i+6]=='l' &&
+        (buffer[i+7]=='c' || buffer[i+7]=='p'))
+    {
+      /* ISO/IEC 18181-2 allows the final jxlc/jxlp box to declare size 0 (until EOF) */
+      file_recovery->calculated_file_size=0;
+      file_recovery->file_check=NULL;
+      file_recovery->data_check=NULL;
+      return DC_CONTINUE;
     }
     else if(atom_size<8)
       return DC_STOP;
@@ -775,6 +796,12 @@ static void register_header_check_mov(file_stat_t *file_stat)
   register_header_check(4, (const unsigned char*)"trak",4, &header_check_mov, file_stat);
   register_header_check(4, (const unsigned char*)"wide",4, &header_check_mov, file_stat);
   register_header_check(4, (const unsigned char*)"jP  ",4, &header_check_mov, file_stat);
+  {
+    static const unsigned char jxl_sig[12] = {
+      0x00, 0x00, 0x00, 0x0c, 'J', 'X', 'L', ' ', 0x0d, 0x0a, 0x87, 0x0a
+    };
+    register_header_check(0, jxl_sig, sizeof(jxl_sig), &header_check_mov, file_stat);
+  }
 #endif
 }
 #endif

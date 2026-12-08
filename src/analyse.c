@@ -356,6 +356,8 @@ int search_type_16(unsigned char *buffer, disk_t *disk,partition_t *partition,co
     if(le64(zfs->vb_magic)==VDEV_BOOT_MAGIC &&
 	recover_ZFS(disk, zfs, partition, verbose, dump_ind)==0)
       return 1;
+    if(recover_openzfs(disk, partition)==0)
+      return 1;
   }
 #endif
   return 0;

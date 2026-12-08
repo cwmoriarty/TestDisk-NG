@@ -809,8 +809,9 @@ static int btrfs_read_extents(
     btrfs_read_ctx_t rctx = { offset, to_read, (uint8_t *)buffer, 0 };
     btrfs_key_t emin = { ino, BTRFS_EXTENT_DATA_KEY, 0 };
     btrfs_key_t emax = { ino, BTRFS_EXTENT_DATA_KEY, offset + to_read };
-    (void)btrfs_walk_range(fs, p->fs_root_logical, 0, &emin, &emax, btrfs_extent_cb, &rctx);
+    int wrc = btrfs_walk_range(fs, p->fs_root_logical, 0, &emin, &emax, btrfs_extent_cb, &rctx);
     if (rctx.err != 0) return rctx.err;
+    if (wrc < 0) return wrc;
 
     *out_read = to_read;
     return 0;

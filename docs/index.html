@@ -63,6 +63,36 @@
       text-decoration: underline;
     }
 
+    :where(a:any-link, button):focus-visible {
+      outline: 3px solid var(--accent);
+      outline-offset: 3px;
+    }
+
+    .visually-hidden:where(:not(:focus-within, :active)) {
+      position: absolute !important;
+      clip-path: inset(50%) !important;
+      overflow: hidden !important;
+      width: 1px !important;
+      height: 1px !important;
+      margin: -1px !important;
+      padding: 0 !important;
+      border: 0 !important;
+      white-space: nowrap !important;
+    }
+
+    .skip-link:focus-visible {
+      position: fixed;
+      inset-block-start: 12px;
+      inset-inline-start: 12px;
+      z-index: 100;
+      padding: 10px 16px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: var(--on-accent);
+      font-weight: 600;
+      text-decoration: none;
+    }
+
     .wrap {
       max-width: var(--max-w);
       margin: 0 auto;
@@ -76,10 +106,12 @@
     }
     .nav {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      height: 60px;
-      gap: 16px;
+      min-height: 60px;
+      padding: 10px 0;
+      gap: 12px 16px;
     }
     .brand {
       font-weight: 700;
@@ -101,11 +133,17 @@
     }
     .nav-links {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 20px;
+      gap: 12px 20px;
       font-size: 0.92rem;
     }
-    .nav-links a { color: var(--muted); }
+    .nav-links a {
+      color: var(--muted);
+      min-block-size: 24px;
+      display: inline-flex;
+      align-items: center;
+    }
     .nav-links a:hover { color: var(--text); text-decoration: none; }
 
     /* Hero */
@@ -195,6 +233,8 @@
     }
     .btn-copy {
       padding: 6px 12px;
+      min-inline-size: 64px;
+      min-block-size: 32px;
       font-size: 0.82rem;
       flex-shrink: 0;
     }
@@ -354,10 +394,11 @@
 </head>
 <body>
   <header>
+    <a class="skip-link visually-hidden" href="#content">Skip to main content</a>
     <div class="wrap nav">
       <a class="brand" href="#">
         TestDisk-NG
-        <span class="version-pill">v7.7.0-ng</span>
+        <span class="version-pill">v7.7.1-ng</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="#features">Features</a>
@@ -372,36 +413,37 @@
     <div class="wrap hero">
       <div class="hero-grid">
         <div>
-          <h1>Recover lost partitions and files without guesswork.</h1>
+          <h1 id="content" tabindex="-1">Recover lost partitions and files without guesswork.</h1>
           <p class="lead">
             TestDisk-NG and PhotoRec-NG bring a clean terminal interface, automatic pre-write rollback snapshots, and built-in Apple and Unix filesystem browsing to macOS and Linux.
           </p>
 
           <div class="install-bar">
             <code><span class="prompt">$</span><span id="brew-cmd">brew install cwmoriarty/tap/testdisk-ng</span></code>
-            <button class="btn btn-primary btn-copy" type="button" id="copy-btn">Copy</button>
+            <button class="btn btn-primary btn-copy" type="button" id="copy-btn" command="--copy" commandfor="brew-cmd">Copy</button>
+            <span class="visually-hidden" role="status" id="copy-status"></span>
           </div>
 
           <div class="cta-row">
-            <a class="btn btn-primary" href="https://github.com/cwmoriarty/TestDisk-NG/releases/latest">Download v7.7.0-ng</a>
+            <a class="btn btn-primary" href="https://github.com/cwmoriarty/TestDisk-NG/releases/latest">Download v7.7.1-ng</a>
             <a class="btn btn-secondary" href="https://github.com/cwmoriarty/TestDisk-NG">View Source on GitHub</a>
           </div>
         </div>
 
-        <div class="terminal" aria-label="TestDisk-NG terminal preview">
+        <div class="terminal">
           <div class="term-bar">
             <div class="term-dots" aria-hidden="true"><span></span><span></span><span></span></div>
             <span>sudo testdisk-ng</span>
             <span>macOS / Linux</span>
           </div>
-          <pre class="term-body"><span class="t-accent">TestDisk-NG 7.7.0</span>  <span class="t-muted">|  Media Selection  |  root</span>
+          <pre class="term-body"><span class="t-accent">TestDisk-NG 7.7.1</span>  <span class="t-muted">|  Media Selection  |  root</span>
 <span class="t-muted">────────────────────────────────────────────────────</span>
 <span class="t-sel">&gt; [NVMe] /dev/rdisk0    1.0 TB  APPLE SSD AP1024R</span>
   [USB ] /dev/rdisk4    4.0 TB  External Backup
   [SD  ] /dev/rdisk5   64.0 GB  SDXC Card
 
 <span class="t-muted">Live Media Inspector</span>
-  Protocol:     <span class="t-accent">PCIe NVMe</span>  (4096 B physical)
+  Protocol:     <span class="t-accent">PCIe NVMe</span>  (4096 B logical)
   Partition:    EFI GPT (APFS, HFS+, FAT32)
   SMART Health: <span class="t-accent">Verified (Healthy)</span>
   Rollback:     Auto-snapshot enabled before write</pre>
@@ -437,7 +479,7 @@
 
           <article class="card">
             <h3>Hardware &amp; S.M.A.R.T. <span class="tag">live</span></h3>
-            <p>Inspect bus type, sector sizing (512e vs 4Kn), partition maps, and controller S.M.A.R.T. health right in the drive list.</p>
+            <p>Inspect bus type, logical sector size, partition maps, and controller S.M.A.R.T. status right in the drive list.</p>
           </article>
 
           <article class="card">
@@ -457,6 +499,7 @@
           <div class="step-card">
             <h3>1. Install with Homebrew</h3>
             <pre>brew tap cwmoriarty/tap
+brew trust cwmoriarty/tap
 brew install testdisk-ng</pre>
           </div>
 
@@ -473,7 +516,7 @@ sudo testdisk-ng /list</pre>
 
           <div class="step-card">
             <h3>4. Undo a partition write anytime</h3>
-            <pre>sudo testdisk-ng --undo testdisk_undo_*.bin</pre>
+            <pre>sudo testdisk-ng --undo testdisk_undo_rdisk2_&lt;timestamp&gt;.bin /dev/rdisk2</pre>
           </div>
         </div>
       </div>
@@ -492,17 +535,68 @@ sudo testdisk-ng /list</pre>
   </footer>
 
   <script>
-    const btn = document.getElementById('copy-btn');
-    const cmd = document.getElementById('brew-cmd').textContent;
-    btn.addEventListener('click', async () => {
+    const copyTimers = new WeakMap();
+    let lastAnnouncement = '';
+
+    function legacyCopy(text) {
+      const previousFocus = document.activeElement;
+      const field = Object.assign(document.createElement('textarea'), { value: text });
+      field.setAttribute('readonly', '');
+      field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0';
+      document.body.append(field);
+      field.select();
       try {
-        await navigator.clipboard.writeText(cmd);
-        btn.textContent = 'Copied';
-        setTimeout(() => { btn.textContent = 'Copy'; }, 1800);
-      } catch {
-        btn.textContent = 'Copy';
+        return document.execCommand('copy');
+      } finally {
+        field.remove();
+        previousFocus?.focus({ preventScroll: true });
       }
-    });
+    }
+
+    function reportCopy(button, ok) {
+      const status = document.getElementById('copy-status');
+      clearTimeout(copyTimers.get(button));
+      const label = ok ? 'Copied' : 'Copy failed';
+      button.textContent = label;
+      let announcement = label;
+      if (announcement === lastAnnouncement) announcement += '\u00A0';
+      lastAnnouncement = announcement;
+      if (status) {
+        status.textContent = '';
+        requestAnimationFrame(() => { status.textContent = announcement; });
+      }
+      copyTimers.set(button, setTimeout(() => {
+        button.textContent = 'Copy';
+        if (status) status.textContent = '';
+      }, 2000));
+    }
+
+    async function copyTarget(button, target) {
+      const text = target.innerText.trim();
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        reportCopy(button, true);
+      } catch {
+        reportCopy(button, legacyCopy(text));
+      }
+    }
+
+    if ('CommandEvent' in window) {
+      document.addEventListener('command', (event) => {
+        if (event.command === '--copy' && event.source && event.target) {
+          copyTarget(event.source, event.target);
+        }
+      }, true);
+    } else {
+      document.addEventListener('click', (event) => {
+        if (event.defaultPrevented) return;
+        const button = event.target.closest('button[command="--copy"]');
+        if (!button) return;
+        const target = document.getElementById(button.getAttribute('commandfor'));
+        if (target) copyTarget(button, target);
+      });
+    }
   </script>
 </body>
 </html>

@@ -53,6 +53,7 @@ int check_ZFS(disk_t *disk, partition_t *partition);
   @ requires separation: \separated(disk, ZFS_header, partition);
   @*/
 int recover_ZFS(const disk_t *disk, const struct vdev_boot_header *ZFS_header, partition_t *partition, const int verbose, const int dump_ind);
+int recover_openzfs(disk_t *disk, partition_t *partition);
 #ifdef __cplusplus
 } /* closing brace for extern "C" */
 #endif
