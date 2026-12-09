@@ -494,13 +494,21 @@ int testdisk_rollback_restore(const char *undo_filename, const char *override_de
     }
   }
 
-  /* Open target device without following symlinks */
+  /* Open target device without following symlinks, except validated /dev/ device-mapper/by-id symlinks */
   int target_flags = O_RDWR;
 #ifdef O_SYNC
   target_flags |= O_SYNC;
 #endif
 #ifdef O_NOFOLLOW
-  target_flags |= O_NOFOLLOW;
+  {
+    struct stat dev_st;
+    int allow_dev_symlink = 0;
+    if(strncmp(target_dev, "/dev/", 5) == 0 && stat(target_dev, &dev_st) == 0 &&
+       (S_ISBLK(dev_st.st_mode) || S_ISCHR(dev_st.st_mode)))
+      allow_dev_symlink = 1;
+    if(!allow_dev_symlink)
+      target_flags |= O_NOFOLLOW;
+  }
 #endif
   int fd = open(target_dev, target_flags);
   if(fd < 0)

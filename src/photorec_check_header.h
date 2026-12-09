@@ -179,6 +179,7 @@ inline static pstatus_t photorec_check_header(file_recovery_t *file_recovery, st
   file_recovery_new.location.start=offset;
 #if !defined(SINGLE_FORMAT) || defined(SINGLE_FORMAT_tar)
   if(file_recovery->file_stat!=NULL && file_recovery->file_stat->file_hint==&file_hint_tar &&
+      blocksize >= 0x200 &&
       is_valid_tar_header((const struct tar_posix_header *)(buffer-0x200)))
   { /* Currently saving a tar, do not check the data for know header */
 #ifndef __FRAMAC__

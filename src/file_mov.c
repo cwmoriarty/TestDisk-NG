@@ -107,18 +107,19 @@ static uint64_t mov_rd64_be(const unsigned char *p)
 static int mov_scan_mvhd_date(const unsigned char *buffer, size_t n, char *date_str, size_t date_sz, time_t *out_time)
 {
   size_t off;
-  for(off = 0; off + 16U <= n; off++)
+  for(off = 4; off + 16U <= n; off++)
   {
     if(buffer[off] == 'm' && buffer[off+1] == 'v' && buffer[off+2] == 'h' && buffer[off+3] == 'd')
     {
+      const uint32_t box_size = mov_rd32_be(&buffer[off - 4]);
       const unsigned int version = buffer[off + 4];
       uint64_t creation_time = 0;
       /* Verify FullBox flags are 0 and box size matches mvhd before accepting */
       if(buffer[off + 5] != 0 || buffer[off + 6] != 0 || buffer[off + 7] != 0)
         continue;
-      if(version == 0 && off + 12U <= n)
+      if(version == 0 && box_size >= 108U && box_size <= 160U && off + 12U <= n)
         creation_time = mov_rd32_be(&buffer[off + 8]);
-      else if(version == 1 && off + 16U <= n)
+      else if(version == 1 && box_size >= 120U && box_size <= 176U && off + 16U <= n)
         creation_time = mov_rd64_be(&buffer[off + 8]);
       else
         continue;
@@ -226,28 +227,37 @@ static inline int is_known_atom(const unsigned char *atom)
       (atom[0]=='c' && atom[1]=='m' && atom[2]=='o' && atom[3]=='v') ||
       (atom[0]=='c' && atom[1]=='m' && atom[2]=='v' && atom[3]=='d') ||
       (atom[0]=='d' && atom[1]=='c' && atom[2]=='o' && atom[3]=='m') ||
+      (atom[0]=='e' && atom[1]=='m' && atom[2]=='s' && atom[3]=='g') ||
       (atom[0]=='E' && atom[1]=='x' && atom[2]=='i' && atom[3]=='f') ||
       (atom[0]=='f' && atom[1]=='r' && atom[2]=='e' && atom[3]=='a') ||
       (atom[0]=='f' && atom[1]=='r' && atom[2]=='e' && atom[3]=='e') ||
-      (atom[0]=='f' && atom[1]=='t' && atom[2]=='y' && atom[3]=='p') ||
       (atom[0]=='h' && atom[1]=='r' && atom[2]=='g' && atom[3]=='m') ||
       (atom[0]=='j' && atom[1]=='b' && atom[2]=='r' && atom[3]=='d') ||
       (atom[0]=='j' && atom[1]=='p' && atom[2]=='2' && atom[3]=='h') ||
-      (atom[0]=='J' && atom[1]=='X' && atom[2]=='L' && atom[3]==' ') ||
+      (atom[0]=='j' && atom[1]=='u' && atom[2]=='m' && atom[3]=='b') ||
       (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='c') ||
       (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='i') ||
       (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='l') ||
       (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='p') ||
       (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='r') ||
       (atom[0]=='m' && atom[1]=='d' && atom[2]=='i' && atom[3]=='a') ||
+      (atom[0]=='m' && atom[1]=='e' && atom[2]=='c' && atom[3]=='o') ||
       (atom[0]=='m' && atom[1]=='e' && atom[2]=='t' && atom[3]=='a') ||
+      (atom[0]=='m' && atom[1]=='f' && atom[2]=='r' && atom[3]=='a') ||
+      (atom[0]=='m' && atom[1]=='o' && atom[2]=='o' && atom[3]=='f') ||
       (atom[0]=='m' && atom[1]=='o' && atom[2]=='o' && atom[3]=='v') ||
+      (atom[0]=='p' && atom[1]=='d' && atom[2]=='i' && atom[3]=='n') ||
       (atom[0]=='P' && atom[1]=='I' && atom[2]=='C' && atom[3]=='T') ||
       (atom[0]=='p' && atom[1]=='n' && atom[2]=='o' && atom[3]=='t') ||
+      (atom[0]=='p' && atom[1]=='r' && atom[2]=='f' && atom[3]=='t') ||
+      (atom[0]=='s' && atom[1]=='i' && atom[2]=='d' && atom[3]=='x') ||
       (atom[0]=='s' && atom[1]=='k' && atom[2]=='i' && atom[3]=='p') ||
+      (atom[0]=='s' && atom[1]=='s' && atom[2]=='i' && atom[3]=='x') ||
       (atom[0]=='s' && atom[1]=='t' && atom[2]=='b' && atom[3]=='l') ||
+      (atom[0]=='s' && atom[1]=='t' && atom[2]=='y' && atom[3]=='p') ||
       (atom[0]=='t' && atom[1]=='h' && atom[2]=='u' && atom[3]=='m') ||
       (atom[0]=='t' && atom[1]=='r' && atom[2]=='a' && atom[3]=='k') ||
+      (atom[0]=='u' && atom[1]=='d' && atom[2]=='t' && atom[3]=='a') ||
       (atom[0]=='u' && atom[1]=='u' && atom[2]=='i' && atom[3]=='d') ||
       (atom[0]=='w' && atom[1]=='i' && atom[2]=='d' && atom[3]=='e') ||
       (atom[0]=='x' && atom[1]=='m' && atom[2]=='l' && atom[3]==' ') )
@@ -294,11 +304,13 @@ static data_check_t data_check_mov(const unsigned char *buffer, const unsigned i
 	return DC_STOP;
       /*@ assert atom_size >= 16; */
     }
-    else if(atom_size==0 && file_recovery->extension==extension_jxl &&
-        buffer[i+4]=='j' && buffer[i+5]=='x' && buffer[i+6]=='l' &&
-        (buffer[i+7]=='c' || buffer[i+7]=='p'))
+    else if(atom_size==0 &&
+        ((file_recovery->extension==extension_jxl &&
+          buffer[i+4]=='j' && buffer[i+5]=='x' && buffer[i+6]=='l' &&
+          (buffer[i+7]=='c' || buffer[i+7]=='p')) ||
+         (buffer[i+4]=='m' && buffer[i+5]=='d' && buffer[i+6]=='a' && buffer[i+7]=='t')))
     {
-      /* ISO/IEC 18181-2 allows the final jxlc/jxlp box to declare size 0 (until EOF) */
+      /* ISO 14496-12 / ISO 18181-2 allow final mdat or jxlc/jxlp box to declare size 0 (until EOF) */
       file_recovery->calculated_file_size=0;
       file_recovery->file_check=NULL;
       file_recovery->data_check=NULL;
@@ -472,230 +484,109 @@ static int header_check_mov_aux(const unsigned char *buffer, const unsigned int 
       if(atom_size < 16 || (atom_size&3)!=0 || atom_size>256)
 	return 0;
       /*@ assert 16 <= atom_size <= 256; */
-      if(memcmp(&buffer[i+8], "isom", 4)==0 ||
-	  memcmp(&buffer[i+8], "mp41", 4)==0 ||
-	  memcmp(&buffer[i+8], "mp42", 4)==0 ||
-	  memcmp(&buffer[i+8], "mmp4", 4)==0 ||
-	  memcmp(&buffer[i+8], "M4B", 3)==0 ||
-	  memcmp(&buffer[i+8], "M4P", 3)==0 ||
-	  memcmp(&buffer[i+8], "XAVC", 4)==0)
       {
-	reset_file_recovery(file_recovery_new);
-	file_recovery_new->extension=extension_mp4;
-	if(file_recovery->blocksize < 16)
-	{
-	  file_recovery_new->min_filesize=calculated_file_size;
-	  return 1;
-	}
-	file_recovery_new->data_check=&data_check_mov;
-	file_recovery_new->file_check=&file_check_size;
-	file_recovery_new->calculated_file_size=calculated_file_size;
-	return 1;
-      }
-      else if(memcmp(&buffer[i+8], "M4A ", 4)==0)
-      {
-	reset_file_recovery(file_recovery_new);
-	file_recovery_new->extension=extension_m4a;
-	if(file_recovery->blocksize < 16)
-	{
-	  file_recovery_new->min_filesize=calculated_file_size;
-	  return 1;
-	}
-	file_recovery_new->data_check=&data_check_mov;
-	file_recovery_new->file_check=&file_check_size;
-	file_recovery_new->calculated_file_size=calculated_file_size;
-	return 1;
-      }
-      else if(memcmp(&buffer[i+8], "3gp", 3)==0)
-      {
-	/* Video for 3G mobile phone (GSM) */
-	reset_file_recovery(file_recovery_new);
-	file_recovery_new->extension=extension_3gp;
-	if(file_recovery->blocksize < 16)
-	{
-	  file_recovery_new->min_filesize=calculated_file_size;
-	  return 1;
-	}
-	file_recovery_new->data_check=&data_check_mov;
-	file_recovery_new->file_check=&file_check_size;
-	file_recovery_new->calculated_file_size=calculated_file_size;
-	return 1;
-      }
-      else if(memcmp(&buffer[i+8], "3g2", 3)==0)
-      {
-	/* Video for 3G mobile phone (CDMA) */
-	reset_file_recovery(file_recovery_new);
-	file_recovery_new->extension=extension_3g2;
-	if(file_recovery->blocksize < 16)
-	{
-	  file_recovery_new->min_filesize=calculated_file_size;
-	  return 1;
-	}
-	file_recovery_new->data_check=&data_check_mov;
-	file_recovery_new->file_check=&file_check_size;
-	file_recovery_new->calculated_file_size=calculated_file_size;
-	return 1;
-      }
-      else if(memcmp(&buffer[i+8], "avif", 4)==0 || memcmp(&buffer[i+8], "avis", 4)==0)
-      {
-	reset_file_recovery(file_recovery_new);
-	file_recovery_new->extension=extension_avif;
-	if(file_recovery->blocksize < 16)
-	{
-	  file_recovery_new->min_filesize=calculated_file_size;
-	  return 1;
-	}
-	file_recovery_new->data_check=&data_check_mov;
-	file_recovery_new->file_check=&file_check_size;
-	file_recovery_new->calculated_file_size=calculated_file_size;
-	return 1;
-      }
-      else if(memcmp(&buffer[i+8], "heic", 4)==0 || memcmp(&buffer[i+8], "heix", 4)==0 ||
-              memcmp(&buffer[i+8], "heim", 4)==0 || memcmp(&buffer[i+8], "heis", 4)==0 ||
-              memcmp(&buffer[i+8], "hevc", 4)==0 || memcmp(&buffer[i+8], "hevm", 4)==0 ||
-              memcmp(&buffer[i+8], "hevs", 4)==0 || memcmp(&buffer[i+8], "mif1", 4)==0 ||
-              memcmp(&buffer[i+8], "msf1", 4)==0)
-      {
-	reset_file_recovery(file_recovery_new);
-	file_recovery_new->extension=extension_heic;
-	if(file_recovery->blocksize < 16)
-	{
-	  file_recovery_new->min_filesize=calculated_file_size;
-	  return 1;
-	}
-	file_recovery_new->data_check=&data_check_mov;
-	file_recovery_new->file_check=&file_check_size;
-	file_recovery_new->calculated_file_size=calculated_file_size;
-	return 1;
-      }
-      else if(memcmp(&buffer[i+8], "jxl ", 4)==0)
-      {
-	reset_file_recovery(file_recovery_new);
-	file_recovery_new->extension=extension_jxl;
-	if(file_recovery->blocksize < 16)
-	{
-	  file_recovery_new->min_filesize=calculated_file_size;
-	  return 1;
-	}
-	file_recovery_new->data_check=&data_check_mov;
-	file_recovery_new->file_check=&file_check_size;
-	file_recovery_new->calculated_file_size=calculated_file_size;
-	return 1;
-      }
-      else if(memcmp(&buffer[i+8], "jp2 ", 4)==0)
-      {
-	reset_file_recovery(file_recovery_new);
-	file_recovery_new->extension=extension_jp2;
-	file_recovery_new->min_filesize=calculated_file_size;
-	/* jP + ftyp "jp2 " + jp2h + jp2c (atom_size=0) => no data check */
-	return 1;
-      }
-      else if(memcmp(&buffer[i+8], "qt  ", 4)==0)
-      {
-	reset_file_recovery(file_recovery_new);
-	file_recovery_new->extension=file_hint_mov.extension;
-	file_recovery_new->file_rename=&file_rename_mov;
-	if(file_recovery->blocksize < 16)
-	{
-	  file_recovery_new->min_filesize=calculated_file_size;
-	  return 1;
-	}
-	file_recovery_new->data_check=&data_check_mov;
-	file_recovery_new->file_check=&file_check_size;
-	file_recovery_new->calculated_file_size=calculated_file_size;
-	return 1;
-      }
-      else if(memcmp(&buffer[i+8], "crx ", 4)==0 || memcmp(&buffer[i+8], "cr3 ", 4)==0)
-      {
-	reset_file_recovery(file_recovery_new);
-	file_recovery_new->extension=extension_cr3;
-	if(file_recovery->blocksize < 16)
-	{
-	  file_recovery_new->min_filesize=calculated_file_size;
-	  return 1;
-	}
-	file_recovery_new->data_check=&data_check_mov;
-	file_recovery_new->file_check=&file_check_size;
-	file_recovery_new->calculated_file_size=calculated_file_size;
-	return 1;
-      }
-      else if(memcmp(&buffer[i+8], "braw", 4)==0)
-      {
-	reset_file_recovery(file_recovery_new);
-	file_recovery_new->extension=extension_braw;
-	if(file_recovery->blocksize < 16)
-	{
-	  file_recovery_new->min_filesize=calculated_file_size;
-	  return 1;
-	}
-	file_recovery_new->data_check=&data_check_mov;
-	file_recovery_new->file_check=&file_check_size;
-	file_recovery_new->calculated_file_size=calculated_file_size;
-	return 1;
-      }
-      else
-      {
-        /* Check compatible brands in ftyp atom */
-        uint32_t b;
-        for(b = i + 16; b + 4 <= i + atom_size && b + 4 <= buffer_size; b += 4)
+        const char *ext = NULL;
+        int is_qt_mov = 0;
+        const unsigned char *major = &buffer[i + 8];
+        if(memcmp(major, "avif", 4)==0 || memcmp(major, "avis", 4)==0)
+          ext = extension_avif;
+        else if(memcmp(major, "heic", 4)==0 || memcmp(major, "heix", 4)==0 ||
+                memcmp(major, "heim", 4)==0 || memcmp(major, "heis", 4)==0 ||
+                memcmp(major, "hevc", 4)==0 || memcmp(major, "hevm", 4)==0 ||
+                memcmp(major, "hevs", 4)==0)
+          ext = extension_heic;
+        else if(memcmp(major, "jxl ", 4)==0)
+          ext = extension_jxl;
+        else if(memcmp(major, "jp2 ", 4)==0)
         {
-          if(memcmp(&buffer[b], "heic", 4)==0 || memcmp(&buffer[b], "mif1", 4)==0 ||
-             memcmp(&buffer[b], "msf1", 4)==0 || memcmp(&buffer[b], "heix", 4)==0)
+          reset_file_recovery(file_recovery_new);
+          file_recovery_new->extension=extension_jp2;
+          file_recovery_new->min_filesize=calculated_file_size;
+          /* jP + ftyp "jp2 " + jp2h + jp2c (atom_size=0) => no data check */
+          return 1;
+        }
+        else if(memcmp(major, "crx ", 4)==0 || memcmp(major, "cr3 ", 4)==0)
+          ext = extension_cr3;
+        else if(memcmp(major, "braw", 4)==0)
+          ext = extension_braw;
+        else if(memcmp(major, "M4A ", 4)==0)
+          ext = extension_m4a;
+        else if(memcmp(major, "3gp", 3)==0)
+          ext = extension_3gp;
+        else if(memcmp(major, "3g2", 3)==0)
+          ext = extension_3g2;
+        else if(memcmp(major, "M4B", 3)==0 || memcmp(major, "M4P", 3)==0 ||
+                memcmp(major, "XAVC", 4)==0)
+          ext = extension_mp4;
+        else
+        {
+          /* Scan compatible brands before falling back to generic container major brands
+           * (e.g. mif1+avif, qt  +braw, isom+crx , isom+M4A ). */
+          uint64_t b;
+          const char *compat_heic = NULL;
+          for(b = i + 16; b + 4 <= i + atom_size && b + 4 <= buffer_size; b += 4)
           {
-            reset_file_recovery(file_recovery_new);
-            file_recovery_new->extension=extension_heic;
-            if(file_recovery->blocksize < 16)
+            if(memcmp(&buffer[b], "avif", 4)==0 || memcmp(&buffer[b], "avis", 4)==0)
             {
-              file_recovery_new->min_filesize=calculated_file_size;
-              return 1;
+              ext = extension_avif;
+              break;
             }
-            file_recovery_new->data_check=&data_check_mov;
-            file_recovery_new->file_check=&file_check_size;
-            file_recovery_new->calculated_file_size=calculated_file_size;
+            else if(memcmp(&buffer[b], "crx ", 4)==0 || memcmp(&buffer[b], "cr3 ", 4)==0)
+            {
+              ext = extension_cr3;
+              break;
+            }
+            else if(memcmp(&buffer[b], "braw", 4)==0)
+            {
+              ext = extension_braw;
+              break;
+            }
+            else if(memcmp(&buffer[b], "M4A ", 4)==0)
+            {
+              ext = extension_m4a;
+              break;
+            }
+            else if(compat_heic == NULL &&
+                    (memcmp(&buffer[b], "heic", 4)==0 || memcmp(&buffer[b], "heix", 4)==0 ||
+                     memcmp(&buffer[b], "heim", 4)==0 || memcmp(&buffer[b], "heis", 4)==0 ||
+                     memcmp(&buffer[b], "hevc", 4)==0 || memcmp(&buffer[b], "hevm", 4)==0 ||
+                     memcmp(&buffer[b], "hevs", 4)==0 || memcmp(&buffer[b], "mif1", 4)==0 ||
+                     memcmp(&buffer[b], "msf1", 4)==0))
+            {
+              compat_heic = extension_heic;
+            }
+          }
+          if(ext == NULL)
+          {
+            if(compat_heic != NULL)
+              ext = compat_heic;
+            else if(memcmp(major, "mif1", 4)==0 || memcmp(major, "msf1", 4)==0)
+              ext = extension_heic;
+            else if(memcmp(major, "qt  ", 4)==0)
+            {
+              ext = file_hint_mov.extension;
+              is_qt_mov = 1;
+            }
+            else if(memcmp(major, "isom", 4)==0 || memcmp(major, "mp41", 4)==0 ||
+                    memcmp(major, "mp42", 4)==0 || memcmp(major, "mmp4", 4)==0)
+              ext = extension_mp4;
+          }
+        }
+        if(ext != NULL)
+        {
+          reset_file_recovery(file_recovery_new);
+          file_recovery_new->extension = ext;
+          if(is_qt_mov)
+            file_recovery_new->file_rename = &file_rename_mov;
+          if(file_recovery->blocksize < 16)
+          {
+            file_recovery_new->min_filesize = calculated_file_size;
             return 1;
           }
-          else if(memcmp(&buffer[b], "avif", 4)==0 || memcmp(&buffer[b], "avis", 4)==0)
-          {
-            reset_file_recovery(file_recovery_new);
-            file_recovery_new->extension=extension_avif;
-            if(file_recovery->blocksize < 16)
-            {
-              file_recovery_new->min_filesize=calculated_file_size;
-              return 1;
-            }
-            file_recovery_new->data_check=&data_check_mov;
-            file_recovery_new->file_check=&file_check_size;
-            file_recovery_new->calculated_file_size=calculated_file_size;
-            return 1;
-          }
-          else if(memcmp(&buffer[b], "crx ", 4)==0)
-          {
-            reset_file_recovery(file_recovery_new);
-            file_recovery_new->extension=extension_cr3;
-            if(file_recovery->blocksize < 16)
-            {
-              file_recovery_new->min_filesize=calculated_file_size;
-              return 1;
-            }
-            file_recovery_new->data_check=&data_check_mov;
-            file_recovery_new->file_check=&file_check_size;
-            file_recovery_new->calculated_file_size=calculated_file_size;
-            return 1;
-          }
-          else if(memcmp(&buffer[b], "braw", 4)==0)
-          {
-            reset_file_recovery(file_recovery_new);
-            file_recovery_new->extension=extension_braw;
-            if(file_recovery->blocksize < 16)
-            {
-              file_recovery_new->min_filesize=calculated_file_size;
-              return 1;
-            }
-            file_recovery_new->data_check=&data_check_mov;
-            file_recovery_new->file_check=&file_check_size;
-            file_recovery_new->calculated_file_size=calculated_file_size;
-            return 1;
-          }
+          file_recovery_new->data_check = &data_check_mov;
+          file_recovery_new->file_check = &file_check_size;
+          file_recovery_new->calculated_file_size = calculated_file_size;
+          return 1;
         }
       }
     }
@@ -800,7 +691,7 @@ static void register_header_check_mov(file_stat_t *file_stat)
     static const unsigned char jxl_sig[12] = {
       0x00, 0x00, 0x00, 0x0c, 'J', 'X', 'L', ' ', 0x0d, 0x0a, 0x87, 0x0a
     };
-    register_header_check(0, jxl_sig, sizeof(jxl_sig), &header_check_mov, file_stat);
+    register_header_check(0, jxl_sig, sizeof(jxl_sig), &header_check_mov_aux, file_stat);
   }
 #endif
 }

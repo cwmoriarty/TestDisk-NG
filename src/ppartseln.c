@@ -28,7 +28,8 @@
 #undef HAVE_NCURSES
 #endif
 
-extern int need_to_stop;
+#include <signal.h>
+extern volatile sig_atomic_t need_to_stop;
 
 #include <stdio.h>
 #ifdef HAVE_STDLIB_H

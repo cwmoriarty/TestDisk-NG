@@ -58,14 +58,14 @@ typedef struct {
   uint32_t dwFourCC;
   uint32_t dwSize;
 //  char data[dwSize];   // contains headers or video/audio data
-} riff_chunk_header;
+} __attribute__ ((gcc_struct, __packed__)) riff_chunk_header;
 
 typedef struct {
   uint32_t dwList;
   uint32_t dwSize;
   uint32_t dwFourCC;
 //  char data[dwSize-4];
-} riff_list_header_t;
+} __attribute__ ((gcc_struct, __packed__)) riff_list_header_t;
 
 #ifdef DEBUG_RIFF
 static void log_riff_list(const uint64_t offset, const unsigned int depth, const riff_list_header_t *list_header)
@@ -306,56 +306,61 @@ data_check_t data_check_avi_stream(const unsigned char *buffer, const unsigned i
 static void file_rename_webp(file_recovery_t *file_recovery)
 {
   FILE *file;
-  unsigned char *buffer;
-  const size_t buf_sz = 65536U;
-  size_t n;
-  size_t pos;
+  unsigned char hdr[12];
+  unsigned char chdr[8];
+  unsigned int chunks = 0;
   char date_str[32] = "";
   char model_str[64] = "";
   time_t exif_time = (time_t)0;
 
   if((file = fopen(file_recovery->filename, "rb")) == NULL)
     return;
-  buffer = (unsigned char *)MALLOC(buf_sz);
-  n = fread(buffer, 1, buf_sz, file);
-  fclose(file);
-
-  if(n < 20U || memcmp(buffer, "RIFF", 4) != 0 || memcmp(&buffer[8], "WEBP", 4) != 0)
+  if(fread(hdr, 1, sizeof(hdr), file) != sizeof(hdr) ||
+     memcmp(hdr, "RIFF", 4) != 0 || memcmp(&hdr[8], "WEBP", 4) != 0)
   {
-    free(buffer);
+    fclose(file);
     return;
   }
 
-  pos = 12;
-  while(pos + 8U <= n)
+  while(chunks++ < 4096U && fread(chdr, 1, sizeof(chdr), file) == sizeof(chdr))
   {
-    const unsigned char *chunk_type = &buffer[pos];
-    const uint32_t chunk_len = (uint32_t)buffer[pos+4] | ((uint32_t)buffer[pos+5] << 8) | ((uint32_t)buffer[pos+6] << 16) | ((uint32_t)buffer[pos+7] << 24);
-    const unsigned char *chunk_data = &buffer[pos + 8];
-    size_t step;
+    const uint32_t chunk_len = (uint32_t)chdr[4] | ((uint32_t)chdr[5] << 8) | ((uint32_t)chdr[6] << 16) | ((uint32_t)chdr[7] << 24);
+    const uint64_t step = (uint64_t)chunk_len + (uint64_t)(chunk_len & 1U);
 
-    if((size_t)chunk_len > n - pos - 8U)
-      break;
-
-    if(memcmp(chunk_type, "EXIF", 4) == 0 && chunk_len >= 14U)
+    if(memcmp(chdr, "EXIF", 4) == 0 && chunk_len >= 14U && chunk_len <= 65536U)
     {
-      const unsigned char *exif_buf = chunk_data;
-      size_t exif_len = (size_t)chunk_len;
-      if(exif_len >= 6U && memcmp(exif_buf, "Exif\0\0", 6) == 0)
+      unsigned char *ebuf = (unsigned char *)MALLOC(chunk_len);
+      if(fread(ebuf, 1, chunk_len, file) != chunk_len)
       {
-        exif_buf += 6;
-        exif_len -= 6;
+        free(ebuf);
+        break;
       }
-      if(file_extract_tiff_exif_meta(exif_buf, exif_len, date_str, sizeof(date_str),
-                                     model_str, sizeof(model_str), &exif_time))
+      {
+        const unsigned char *exif_buf = ebuf;
+        size_t exif_len = (size_t)chunk_len;
+        if(exif_len >= 6U && memcmp(exif_buf, "Exif\0\0", 6) == 0)
+        {
+          exif_buf += 6;
+          exif_len -= 6;
+        }
+        if(file_extract_tiff_exif_meta(exif_buf, exif_len, date_str, sizeof(date_str),
+                                       model_str, sizeof(model_str), &exif_time))
+        {
+          free(ebuf);
+          break;
+        }
+      }
+      free(ebuf);
+      if((chunk_len & 1U) != 0U && my_fseek(file, 1, SEEK_CUR) < 0)
         break;
     }
-    step = (size_t)chunk_len + (size_t)(chunk_len & 1U);
-    if(step > n - pos - 8U)
-      break;
-    pos += 8U + step;
+    else
+    {
+      if(step > 0x7FFFFFF0ULL || my_fseek(file, (off_t)step, SEEK_CUR) < 0)
+        break;
+    }
   }
-  free(buffer);
+  fclose(file);
 
   if(date_str[0] != '\0')
   {

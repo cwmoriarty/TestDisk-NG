@@ -499,6 +499,8 @@ static int testdisk_disk_selection_ncurses(int verbose,int dump_ind, const list_
     wrefresh(stdscr);
 
     ch = wgetch(stdscr);
+    if(ch == ERR)
+      return 0;
 
     if(filter_mode)
     {
@@ -607,6 +609,7 @@ static int testdisk_disk_selection_ncurses(int verbose,int dump_ind, const list_
             if(click_row >= 0 && click_row < max_items && (offset + click_row) < match_count)
             {
               pos_num = offset + click_row;
+              current_disk = matched_disks[pos_num];
               if(event.bstate & BUTTON1_DOUBLE_CLICKED)
                 goto do_proceed;
             }

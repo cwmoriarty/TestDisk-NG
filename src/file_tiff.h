@@ -55,14 +55,14 @@ typedef struct {
         uint16_t  tiff_magic;     /* magic number (defines byte order) */
         uint16_t  tiff_version;   /* TIFF version number */
         uint32_t  tiff_diroff;    /* byte offset to first directory */
-} TIFFHeader;
+} __attribute__ ((gcc_struct, __packed__)) TIFFHeader;
 
 typedef struct {
         uint16_t          tdir_tag;       /* see below */
         uint16_t          tdir_type;      /* data type; see below */
         uint32_t          tdir_count;     /* number of items; length in spec */
         uint32_t          tdir_offset;    /* byte offset to field data */
-} TIFFDirEntry;
+} __attribute__ ((gcc_struct, __packed__)) TIFFDirEntry;
 
 /* Work around a gcc bug https://gcc.gnu.org/bugzilla/show_bug.cgi?id=52991 */
 struct ifd_header {

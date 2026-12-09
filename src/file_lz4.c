@@ -127,6 +127,7 @@ static data_check_t data_check_lz4(const unsigned char *buffer, const unsigned i
         if(file_recovery->calculated_file_size + 8ULL + (uint64_t)skip_sz < PHOTOREC_MAX_FILE_SIZE)
         {
           file_recovery->calculated_file_size += 8ULL + (uint64_t)skip_sz;
+          file_recovery->offset_ok = file_recovery->calculated_file_size;
           continue;
         }
       }
@@ -153,19 +154,41 @@ static data_check_t data_check_lz4(const unsigned char *buffer, const unsigned i
       {
         const uint64_t end_bytes = 4ULL + (c_checksum ? 4ULL : 0ULL);
         if(file_recovery->calculated_file_size + end_bytes >= PHOTOREC_MAX_FILE_SIZE)
-          return done_any ? DC_STOP : DC_ERROR;
+        {
+          if(done_any != 0U)
+          {
+            file_recovery->calculated_file_size = file_recovery->offset_ok;
+            return DC_STOP;
+          }
+          return DC_ERROR;
+        }
         file_recovery->calculated_file_size += end_bytes;
-        /* Stay in data_check_lz4 at frame boundary to pick up concatenated frames */
+        /* Record exact end of last valid complete frame before probing concatenated frames */
+        file_recovery->offset_ok = file_recovery->calculated_file_size;
         file_recovery->data_check_tmp = (1U << 2) | (1U << 3);
         continue;
       }
 
       data_len = raw_bsz & 0x7FFFFFFFU;
       if(data_len == 0U || data_len > max_bsz)
-        return done_any ? DC_STOP : DC_ERROR;
+      {
+        if(done_any != 0U)
+        {
+          file_recovery->calculated_file_size = file_recovery->offset_ok;
+          return DC_STOP;
+        }
+        return DC_ERROR;
+      }
 
       if(file_recovery->calculated_file_size + 4ULL + (uint64_t)data_len + (b_checksum ? 4ULL : 0ULL) >= PHOTOREC_MAX_FILE_SIZE)
-        return done_any ? DC_STOP : DC_ERROR;
+      {
+        if(done_any != 0U)
+        {
+          file_recovery->calculated_file_size = file_recovery->offset_ok;
+          return DC_STOP;
+        }
+        return DC_ERROR;
+      }
       file_recovery->calculated_file_size += 4ULL + (uint64_t)data_len + (b_checksum ? 4ULL : 0ULL);
     }
   }

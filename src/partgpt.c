@@ -63,6 +63,7 @@
 #include "bfs.h"
 #include "exfat.h"
 #include "fat.h"
+#include "zfs.h"
 #include "hfs.h"
 #include "hfsp.h"
 #include "lvm.h"
@@ -462,7 +463,7 @@ list_part_t *add_partition_gpt_cli(const disk_t *disk_car, list_part_t *list_par
         return new_list_part;
       }
       new_partition->status=STATUS_PRIM;
-      if(test_structure_gpt(list_part)!=0)
+      if(test_structure_gpt(new_list_part)!=0)
         new_partition->status=STATUS_DELETED;
       /*@ assert valid_list_part(new_list_part); */
       return new_list_part;
@@ -578,6 +579,33 @@ static int check_part_gpt(disk_t *disk, const int verbose,partition_t *partition
     ret=check_APFS(disk, partition);
     if(ret!=0)
       screen_buffer_add("No valid APFS structure\n");
+  }
+  else if(guid_cmp(partition->part_type_gpt, GPT_ENT_TYPE_EFI)==0)
+  {
+    ret=check_FAT(disk, partition, verbose);
+    if(ret!=0)
+      screen_buffer_add("No FAT marker\n");
+  }
+  else if(guid_cmp(partition->part_type_gpt, GPT_ENT_TYPE_LINUX_DATA)==0 ||
+          guid_cmp(partition->part_type_gpt, GPT_ENT_TYPE_LINUX_HOME)==0 ||
+          guid_cmp(partition->part_type_gpt, GPT_ENT_TYPE_LINUX_SRV)==0 ||
+          guid_cmp(partition->part_type_gpt, GPT_ENT_TYPE_LINUX_ROOT_X86_64)==0 ||
+          guid_cmp(partition->part_type_gpt, GPT_ENT_TYPE_LINUX_ROOT_ARM64)==0 ||
+          guid_cmp(partition->part_type_gpt, GPT_ENT_TYPE_LINUX_ROOT_ARM)==0 ||
+          guid_cmp(partition->part_type_gpt, GPT_ENT_TYPE_LINUX_USR_X86_64)==0 ||
+          guid_cmp(partition->part_type_gpt, GPT_ENT_TYPE_LINUX_USR_ARM64)==0 ||
+          guid_cmp(partition->part_type_gpt, GPT_ENT_TYPE_CHROMEOS_ROOTFS)==0)
+  {
+    ret=check_linux(disk, partition, verbose);
+    if(ret!=0)
+      screen_buffer_add("No Linux filesystem marker\n");
+  }
+  else if(guid_cmp(partition->part_type_gpt, GPT_ENT_TYPE_SOLARIS_USR)==0 ||
+          guid_cmp(partition->part_type_gpt, GPT_ENT_TYPE_FREEBSD_ZFS)==0)
+  {
+    ret=check_ZFS(disk, partition);
+    if(ret!=0)
+      screen_buffer_add("No ZFS structure\n");
   }
   else if(guid_cmp(partition->part_type_gpt, GPT_ENT_TYPE_BEOS_BFS)==0)
   {

@@ -77,7 +77,8 @@
 #define READ_SIZE 1024*512
 extern file_check_list_t file_check_list;
 extern uint64_t free_list_allocation_end;
-extern int need_to_stop;
+#include <signal.h>
+extern volatile sig_atomic_t need_to_stop;
 
 typedef enum { BF_OK=0, BF_STOP=1, BF_EACCES=2, BF_ENOSPC=3, BF_FRAG_FOUND=4, BF_EOF=5, BF_ENOENT=6, BF_ERANGE=7} bf_status_t;
 
@@ -127,12 +128,13 @@ pstatus_t photorec_bf(struct ph_param *params, const struct ph_options *options,
   struct td_list_head *p= NULL;
   unsigned char *buffer_start;
   const unsigned int blocksize=params->blocksize;
+  const unsigned int io_read_size=(blocksize>READ_SIZE?blocksize:READ_SIZE);
   const unsigned int read_size=(blocksize>65536?blocksize:65536);
   unsigned int buffer_size;
   pstatus_t ind_stop=PSTATUS_OK;
   int pass2=params->pass;
   int phase;
-  buffer_size=blocksize+READ_SIZE;
+  buffer_size=blocksize+io_read_size;
   buffer_start=(unsigned char *)MALLOC(buffer_size);
   for(phase=0; phase<2; phase++)
   {
@@ -156,7 +158,7 @@ pstatus_t photorec_bf(struct ph_param *params, const struct ph_options *options,
       buffer_olddata=buffer_start;
       buffer=buffer_olddata + blocksize;
       memset(buffer_olddata, 0, blocksize);
-      params->disk->pread(params->disk, buffer, READ_SIZE, offset);
+      params->disk->pread(params->disk, buffer, io_read_size, offset);
       info_list_search_space(list_search_space, current_search_space, params->disk->sector_size, 0, options->verbose);
 #ifdef DEBUG_BF
 #endif
@@ -272,7 +274,7 @@ pstatus_t photorec_bf(struct ph_param *params, const struct ph_options *options,
 		  (unsigned long long)((offset - params->partition->part_offset) / params->disk->sector_size),
 		  (unsigned long long)((params->partition->part_size-1) / params->disk->sector_size));
 	    }
-	    params->disk->pread(params->disk, buffer, READ_SIZE, offset);
+	    params->disk->pread(params->disk, buffer, io_read_size, offset);
 	  }
 	}
       } while(need_to_check_file==0);

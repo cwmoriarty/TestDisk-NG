@@ -89,7 +89,8 @@
 /* #define DEBUG_BF */
 #define DEFAULT_IMAGE_NAME "image_remaining.dd"
 
-extern int need_to_stop;
+#include <signal.h>
+extern volatile sig_atomic_t need_to_stop;
 
 static int interface_cannot_create_file(void);
 

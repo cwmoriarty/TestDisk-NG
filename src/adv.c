@@ -113,7 +113,13 @@ int is_part_linux(const partition_t *partition)
       (
        guid_cmp(partition->part_type_gpt,GPT_ENT_TYPE_LINUX_DATA)==0 ||
        guid_cmp(partition->part_type_gpt,GPT_ENT_TYPE_LINUX_HOME)==0 ||
-       guid_cmp(partition->part_type_gpt,GPT_ENT_TYPE_LINUX_SRV)==0
+       guid_cmp(partition->part_type_gpt,GPT_ENT_TYPE_LINUX_SRV)==0 ||
+       guid_cmp(partition->part_type_gpt,GPT_ENT_TYPE_LINUX_ROOT_X86_64)==0 ||
+       guid_cmp(partition->part_type_gpt,GPT_ENT_TYPE_LINUX_ROOT_ARM64)==0 ||
+       guid_cmp(partition->part_type_gpt,GPT_ENT_TYPE_LINUX_ROOT_ARM)==0 ||
+       guid_cmp(partition->part_type_gpt,GPT_ENT_TYPE_LINUX_USR_X86_64)==0 ||
+       guid_cmp(partition->part_type_gpt,GPT_ENT_TYPE_LINUX_USR_ARM64)==0 ||
+       guid_cmp(partition->part_type_gpt,GPT_ENT_TYPE_CHROMEOS_ROOTFS)==0
       ))
       return 1;
   return 0;

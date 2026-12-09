@@ -180,6 +180,8 @@ int log_open_default(const char*default_filename, const int mode, int *errsv)
   @*/
 int log_flush(void)
 {
+  if(log_handle==NULL)
+    return 0;
   return fflush(log_handle);
 }
 

@@ -36,6 +36,7 @@
 #ifdef HAVE_STRING_H
 #include <string.h>
 #endif
+#include <time.h>
 #include "types.h"
 #include "common.h"
 #include "intrf.h"
@@ -122,7 +123,7 @@ void photorec_info(WINDOW *window, const file_stat_t *file_stats)
   free(new_file_stats);
 }
 
-pstatus_t photorec_progressbar(WINDOW *window, const unsigned int pass, const struct ph_param *params, const uint64_t offset, const time_t current_time)
+pstatus_t photorec_progressbar(WINDOW *window, const unsigned int pass, struct ph_param *params, const uint64_t offset, const time_t current_time)
 {
   const partition_t *partition = params->partition;
   const unsigned int sector_size = params->disk->sector_size;
@@ -147,9 +148,9 @@ pstatus_t photorec_progressbar(WINDOW *window, const unsigned int pass, const st
     elapsed_time = current_time - params->real_start_time;
     if(elapsed_time > 0)
       speed_mb_s = (double)bytes_done / (1024.0 * 1024.0 * (double)elapsed_time);
-    if(offset > partition->part_offset && bytes_done > 0)
+    if(offset > partition->part_offset && bytes_done > 0 && bytes_done < partition->part_size)
     {
-      eta = (partition->part_size - bytes_done) * elapsed_time / bytes_done;
+      eta = (time_t)(((double)(partition->part_size - bytes_done) * (double)elapsed_time) / (double)bytes_done);
     }
   }
 
@@ -171,23 +172,30 @@ pstatus_t photorec_progressbar(WINDOW *window, const unsigned int pass, const st
     /* Row box_y + 2: Progress Bar & Speed */
     {
       int bar_w = inner_w - 42;
-      int filled, b;
-      if(bar_w > 44) bar_w = 44;
-      if(bar_w < 10) bar_w = 10;
-      filled = (int)(pct * (double)bar_w / 100.0);
-      if(filled > bar_w) filled = bar_w;
-      if(filled < 0) filled = 0;
+      if(bar_w < 6)
+      {
+        snprintf(line_buf, sizeof(line_buf), "Progress: %5.1f%%  Speed: %5.1f MB/s", pct, speed_mb_s);
+        mvwprintw(window, box_y + 2, 2, "%-*.*s", inner_w, inner_w, line_buf);
+      }
+      else
+      {
+        int filled, b;
+        if(bar_w > 44) bar_w = 44;
+        filled = (int)(pct * (double)bar_w / 100.0);
+        if(filled > bar_w) filled = bar_w;
+        if(filled < 0) filled = 0;
 
-      mvwprintw(window, box_y + 2, 2, "Progress: [");
-      if(has_colors()) wattron(window, A_BOLD | COLOR_PAIR(3));
-      for(b = 0; b < filled; b++)
-        waddch(window, '=');
-      if(filled < bar_w)
-        waddch(window, '>');
-      for(b = filled + 1; b < bar_w; b++)
-        waddch(window, ' ');
-      if(has_colors()) wattroff(window, A_BOLD | COLOR_PAIR(3));
-      wprintw(window, "] %5.1f%%  Speed: %5.1f MB/s", pct, speed_mb_s);
+        mvwprintw(window, box_y + 2, 2, "Progress: [");
+        if(has_colors()) wattron(window, A_BOLD | COLOR_PAIR(3));
+        for(b = 0; b < filled; b++)
+          waddch(window, '=');
+        if(filled < bar_w)
+          waddch(window, '>');
+        for(b = filled + 1; b < bar_w; b++)
+          waddch(window, ' ');
+        if(has_colors()) wattroff(window, A_BOLD | COLOR_PAIR(3));
+        wprintw(window, "] %5.1f%%  Speed: %5.1f MB/s", pct, speed_mb_s);
+      }
     }
 
     /* Visual Block Map */
@@ -218,6 +226,7 @@ pstatus_t photorec_progressbar(WINDOW *window, const unsigned int pass, const st
   if(key_action == 4)
   {
     /* Opaque Paused Modal (clears interior to prevent background bleed-through) */
+    const time_t pause_start = time(NULL);
     int modal_w = (COLS >= 60 ? 58 : (COLS > 12 ? COLS - 2 : COLS));
     int modal_h = 5;
     int modal_x = (COLS - modal_w) / 2;
@@ -246,7 +255,12 @@ pstatus_t photorec_progressbar(WINDOW *window, const unsigned int pass, const st
         return PSTATUS_STOP;
       /* Resume only on Space/P (never Enter, to prevent accidental double-Enter stop) */
       if(ch == ' ' || ch == 'p' || ch == 'P')
+      {
+        const time_t pause_end = time(NULL);
+        if(pause_end > pause_start)
+          params->real_start_time += (pause_end - pause_start);
         break;
+      }
       if(ch == 'q' || ch == 'Q' || ch == 's' || ch == 'S')
         return PSTATUS_STOP;
     }

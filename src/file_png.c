@@ -321,91 +321,104 @@ static int header_check_mng(const unsigned char *buffer, const unsigned int buff
 static void file_rename_png(file_recovery_t *file_recovery)
 {
   FILE *file;
-  unsigned char *buffer;
-  const size_t buf_sz = 65536U;
-  size_t n;
-  size_t pos;
+  unsigned char sig[8];
+  unsigned char chdr[8];
+  unsigned int chunks = 0;
   char date_str[32] = "";
   char model_str[64] = "";
   time_t meta_time = (time_t)0;
 
   if((file = fopen(file_recovery->filename, "rb")) == NULL)
     return;
-  buffer = (unsigned char *)MALLOC(buf_sz);
-  n = fread(buffer, 1, buf_sz, file);
-  fclose(file);
-
-  if(n < 32U || memcmp(buffer, "\x89PNG\r\n\x1a\n", 8) != 0)
+  if(fread(sig, 1, sizeof(sig), file) != sizeof(sig) || memcmp(sig, "\x89PNG\r\n\x1a\n", 8) != 0)
   {
-    free(buffer);
+    fclose(file);
     return;
   }
 
-  pos = 8;
-  while(pos + 12U <= n)
+  while(chunks++ < 4096U && fread(chdr, 1, sizeof(chdr), file) == sizeof(chdr))
   {
-    const uint32_t chunk_len = ((uint32_t)buffer[pos] << 24) | ((uint32_t)buffer[pos+1] << 16) | ((uint32_t)buffer[pos+2] << 8) | buffer[pos+3];
-    const unsigned char *chunk_type = &buffer[pos + 4];
-    const unsigned char *chunk_data = &buffer[pos + 8];
+    const uint32_t chunk_len = ((uint32_t)chdr[0] << 24) | ((uint32_t)chdr[1] << 16) | ((uint32_t)chdr[2] << 8) | chdr[3];
+    const unsigned char *chunk_type = &chdr[4];
 
-    if((size_t)chunk_len > n - pos - 12U)
+    if(memcmp(chunk_type, "IEND", 4) == 0)
       break;
 
-    if(memcmp(chunk_type, "tIME", 4) == 0 && chunk_len >= 7U && date_str[0] == '\0')
+    if(memcmp(chunk_type, "tIME", 4) == 0 && chunk_len >= 7U && chunk_len <= 64U && date_str[0] == '\0')
     {
-      const uint16_t year = (uint16_t)(((uint16_t)chunk_data[0] << 8) | chunk_data[1]);
-      const uint8_t mon = chunk_data[2];
-      const uint8_t day = chunk_data[3];
-      const uint8_t hour = chunk_data[4];
-      const uint8_t min = chunk_data[5];
-      const uint8_t sec = chunk_data[6];
-      if(year >= 1990 && year <= 2050 && mon >= 1 && mon <= 12 && day >= 1 && day <= 31 && hour < 24 && min < 60 && sec <= 60)
+      unsigned char tdata[7];
+      if(fread(tdata, 1, sizeof(tdata), file) != sizeof(tdata))
+        break;
       {
-        struct tm tm_date;
-        time_t t;
-        memset(&tm_date, 0, sizeof(tm_date));
-        tm_date.tm_year = year - 1900;
-        tm_date.tm_mon = mon - 1;
-        tm_date.tm_mday = day;
-        tm_date.tm_hour = hour;
-        tm_date.tm_min = min;
-        tm_date.tm_sec = sec;
-#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
-        t = timegm(&tm_date);
-#else
-        tm_date.tm_isdst = 0;
-        t = mktime(&tm_date);
-#endif
-        if(t != (time_t)-1)
+        const uint16_t year = (uint16_t)(((uint16_t)tdata[0] << 8) | tdata[1]);
+        const uint8_t mon = tdata[2];
+        const uint8_t day = tdata[3];
+        const uint8_t hour = tdata[4];
+        const uint8_t min = tdata[5];
+        const uint8_t sec = tdata[6];
+        if(year >= 1990 && year <= 2050 && mon >= 1 && mon <= 12 && day >= 1 && day <= 31 && hour < 24 && min < 60 && sec <= 60)
         {
-          snprintf(date_str, sizeof(date_str), "%04d%02d%02d_%02d%02d%02d",
-                   year, mon, day, hour, min, sec);
-          meta_time = t;
+          struct tm tm_date;
+          time_t t;
+          memset(&tm_date, 0, sizeof(tm_date));
+          tm_date.tm_year = year - 1900;
+          tm_date.tm_mon = mon - 1;
+          tm_date.tm_mday = day;
+          tm_date.tm_hour = hour;
+          tm_date.tm_min = min;
+          tm_date.tm_sec = sec;
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+          t = timegm(&tm_date);
+#else
+          tm_date.tm_isdst = 0;
+          t = mktime(&tm_date);
+#endif
+          if(t != (time_t)-1)
+          {
+            snprintf(date_str, sizeof(date_str), "%04d%02d%02d_%02d%02d%02d",
+                     year, mon, day, hour, min, sec);
+            meta_time = t;
+            break;
+          }
+        }
+      }
+      if(my_fseek(file, (off_t)(chunk_len - 7U + 4U), SEEK_CUR) < 0)
+        break;
+    }
+    else if(memcmp(chunk_type, "eXIf", 4) == 0 && chunk_len >= 14U && chunk_len <= 65536U)
+    {
+      unsigned char *ebuf = (unsigned char *)MALLOC(chunk_len);
+      if(fread(ebuf, 1, chunk_len, file) != chunk_len)
+      {
+        free(ebuf);
+        break;
+      }
+      {
+        const unsigned char *exif_buf = ebuf;
+        size_t exif_len = (size_t)chunk_len;
+        if(exif_len >= 6U && memcmp(exif_buf, "Exif\0\0", 6) == 0)
+        {
+          exif_buf += 6;
+          exif_len -= 6;
+        }
+        if(file_extract_tiff_exif_meta(exif_buf, exif_len, date_str, sizeof(date_str),
+                                       model_str, sizeof(model_str), &meta_time))
+        {
+          free(ebuf);
           break;
         }
       }
-    }
-    else if(memcmp(chunk_type, "eXIf", 4) == 0 && chunk_len >= 14U)
-    {
-      const unsigned char *exif_buf = chunk_data;
-      size_t exif_len = (size_t)chunk_len;
-      if(exif_len >= 6U && memcmp(exif_buf, "Exif\0\0", 6) == 0)
-      {
-        exif_buf += 6;
-        exif_len -= 6;
-      }
-      if(file_extract_tiff_exif_meta(exif_buf, exif_len, date_str, sizeof(date_str),
-                                     model_str, sizeof(model_str), &meta_time))
+      free(ebuf);
+      if(my_fseek(file, 4, SEEK_CUR) < 0)
         break;
     }
-    else if(memcmp(chunk_type, "IEND", 4) == 0)
+    else
     {
-      break;
+      if((uint64_t)chunk_len > 0x7FFFFFF0ULL || my_fseek(file, (off_t)chunk_len + 4, SEEK_CUR) < 0)
+        break;
     }
-
-    pos += 12U + (size_t)chunk_len;
   }
-  free(buffer);
+  fclose(file);
 
   if(date_str[0] != '\0')
   {

@@ -100,7 +100,7 @@ int get_string(WINDOW *window, char *str, const int len, const char *def)
   }
 
   wrefresh(window);
-  while ((c = wgetch(window)) != '\n' && c != key_CR
+  while ((c = wgetch(window)) != ERR && c != '\n' && c != key_CR
 #ifdef PADENTER
       && c!= PADENTER
 #endif
@@ -128,7 +128,7 @@ int get_string(WINDOW *window, char *str, const int len, const char *def)
 	}
 	break;
       default:
-	if (i < len && isprint(c)) {
+	if (i < len && c >= 0 && c <= 0xFF && isprint(c)) {
 	  mvwaddch(window, y, x+i, c);
 	  if (use_def) {
 	    wclrtoeol(window);
@@ -316,6 +316,11 @@ int wmenuSelect_ext(WINDOW *window, const int yinfo, const int y, const int x, c
     key = wgetch(window);
     if(real_key!=NULL)
       *real_key=key;
+    if(key == ERR)
+    {
+      key = 0;
+      break;
+    }
 
     /* Clear out all prompts and such */
     for( i = y; i < ylast; i ++ )
@@ -325,7 +330,7 @@ int wmenuSelect_ext(WINDOW *window, const int yinfo, const int y, const int x, c
     }
     wmove(window, yinfo, 0 );
     wclrtoeol(window);
-    if(strchr(available, key)==NULL)
+    if(!(key > 0 && key <= 0xFF && strchr(available, key)!=NULL))
     {
       if(key=='2' || key=='j' || key=='J')
 	key=KEY_DOWN;
@@ -357,50 +362,53 @@ int wmenuSelect_ext(WINDOW *window, const int yinfo, const int y, const int x, c
 #endif
         if(event.bstate & (BUTTON1_CLICKED | BUTTON1_PRESSED | BUTTON1_DOUBLE_CLICKED))
         {
-          if((menuType & MENU_VERT)!=0)
+          /* Mirror exact wmenuUpdate() layout so hitboxes match skipped items, padding, and wrapping */
+          int cur_x = x;
+          int cur_y = y;
+          unsigned int idx;
+          int matched = 0;
+          for(idx = 0; menuItems[idx].key != 0; idx++)
           {
-            int clicked_idx = event.y - y;
-            if(clicked_idx >= 0)
+            unsigned int lenName;
+            int item_w;
+            if(strchr(available, menuItems[idx].key) == NULL)
+              continue;
+            lenName = (unsigned int)strlen(menuItems[idx].name);
+            item_w = (int)((lenName < itemLength ? itemLength : lenName) + 1U + ((menuType & MENU_BUTTON) ? 2U : 0U));
+            if(event.y == cur_y && event.x >= cur_x && event.x < cur_x + item_w)
             {
-              int idx = 0;
-              while(menuItems[idx].key != 0 && idx < clicked_idx) idx++;
-              if(menuItems[idx].key != 0 && strchr(available, menuItems[idx].key) != NULL)
+              *current = idx;
+              if(event.bstate & (BUTTON1_DOUBLE_CLICKED | BUTTON1_CLICKED))
+                key = menuItems[*current].key;
+              else
+                key = 0;
+              matched = 1;
+              break;
+            }
+            if(menuType & MENU_VERT)
+            {
+              cur_y += 1;
+              if(cur_y >= yinfo - 1)
               {
-                *current = idx;
-                if(event.bstate & (BUTTON1_DOUBLE_CLICKED | BUTTON1_CLICKED))
-                  key = menuItems[*current].key;
-                else
-                  key = 0;
+                cur_y = y;
+                cur_x += (int)(lenName < itemLength ? itemLength : lenName) + MENU_SPACING;
+                if(menuType & MENU_BUTTON) cur_x += 2;
+              }
+            }
+            else
+            {
+              cur_x += (int)(lenName < itemLength ? itemLength : lenName) + MENU_SPACING;
+              if(menuType & MENU_BUTTON) cur_x += 2;
+              if(cur_x + x + 12 > COLUMNS)
+              {
+                cur_x = x;
+                cur_y++;
               }
             }
           }
-          else
+          if(!matched && (menuType & MENU_ACCEPT_OTHERS)!=0)
           {
-            int cur_x = x;
-            unsigned int idx;
-            int matched = 0;
-            for(idx = 0; menuItems[idx].key != 0; idx++)
-            {
-              int item_w = strlen(menuItems[idx].name) + 4;
-              if(event.y == y && event.x >= cur_x && event.x < cur_x + item_w)
-              {
-                if(strchr(available, menuItems[idx].key) != NULL)
-                {
-                  *current = idx;
-                  if(event.bstate & (BUTTON1_DOUBLE_CLICKED | BUTTON1_CLICKED))
-                    key = menuItems[*current].key;
-                  else
-                    key = 0;
-                }
-                matched = 1;
-                break;
-              }
-              cur_x += item_w + 1;
-            }
-            if(!matched && (menuType & MENU_ACCEPT_OTHERS)!=0)
-            {
-              ungetmouse(&event);
-            }
+            ungetmouse(&event);
           }
         }
       }
@@ -467,7 +475,7 @@ int wmenuSelect_ext(WINDOW *window, const int yinfo, const int y, const int x, c
       key = menuItems[*current].key;
 #endif
     /* Is pressed key among acceptable ones */
-    if( key!=0 && (strchr(available, toupper(key))!=NULL || strchr(available, key)!=NULL))
+    if( key > 0 && key <= 0xFF && (strchr(available, toupper(key))!=NULL || strchr(available, key)!=NULL))
     {
       const unsigned int old_current=*current;
       for(i=0; menuItems[i].key != 0 && menuItems[i].key != key; i++);
@@ -970,7 +978,13 @@ int ask_YN(WINDOW *window)
   wrefresh(window);
   do
   {
-    res=toupper(wgetch(window));
+    const int ch = wgetch(window);
+    if(ch == ERR)
+    {
+      curs_set(0);
+      return 0;
+    }
+    res = (ch > 0 && ch <= 0xFF) ? toupper(ch) : 0;
   } while(res!=c_NO && res!=c_YES);
   curs_set(0);
   wprintw(window,"%c\n",res);
@@ -1345,14 +1359,16 @@ void display_message(const char*msg)
 uint64_t ask_int_ncurses(const char *string)
 {
   WINDOW *local_win;
-  const int height = 3;
-  const int width = 40;
-  const int starty = (LINES - height) / 2;	/* Calculating for a center placement */
-  const int startx = (COLS - width) / 2;		/* of the window		*/
+  const int height = (LINES >= 3) ? 3 : LINES;
+  const int width = (COLS >= 40) ? 40 : COLS;
+  const int starty = (LINES > height) ? (LINES - height) / 2 : 0;
+  const int startx = (COLS > width) ? (COLS - width) / 2 : 0;
   uint64_t min_size=0;
   char response[128];
 
   local_win = newwin(height, width, starty, startx);
+  if(local_win == NULL)
+    return 0;
   keypad(local_win, TRUE); 		/* Need it to get arrow key */
   box(local_win, 0 , 0);		/* 0, 0 gives default characters 
 					 * for the vertical and horizontal
@@ -1373,13 +1389,16 @@ uint64_t ask_int_ncurses(const char *string)
 const char *ask_string_ncurses(const char *string)
 {
   WINDOW *local_win;
-  const int height = 3;
-  const int width = 60;
-  const int starty = (LINES - height) / 2;	/* Calculating for a center placement */
-  const int startx = (COLS - width) / 2;		/* of the window		*/
+  const int height = (LINES >= 3) ? 3 : LINES;
+  const int width = (COLS >= 60) ? 60 : COLS;
+  const int starty = (LINES > height) ? (LINES - height) / 2 : 0;
+  const int startx = (COLS > width) ? (COLS - width) / 2 : 0;
   static char response[128];
+  response[0] = '\0';
 
   local_win = newwin(height, width, starty, startx);
+  if(local_win == NULL)
+    return &response[0];
   keypad(local_win, TRUE); 		/* Need it to get arrow key */
   box(local_win, 0 , 0);		/* 0, 0 gives default characters 
 					 * for the vertical and horizontal
@@ -1611,7 +1630,7 @@ void tui_get_disk_badge(const disk_t *disk, char *badge, size_t badgelen, int *c
     if(color_pair) *color_pair = 4; /* Yellow */
   }
   else if((disk->bus_type && (strstr(disk->bus_type, "SATA") != NULL || strstr(disk->bus_type, "IDE") != NULL)) ||
-          (disk->medium_type && strstr(disk->medium_type, "Rotational") != NULL))
+          (disk->medium_type && (strstr(disk->medium_type, "Rotational") != NULL || strstr(disk->medium_type, "HDD Spinning") != NULL)))
   {
     snprintf(badge, badgelen, "[SATA]");
   }

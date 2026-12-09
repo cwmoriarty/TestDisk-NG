@@ -921,16 +921,20 @@ static void file_rename_jpg(file_recovery_t *file_recovery)
     if(pos + 4U > n)
       break;
     len = ((size_t)buffer[pos + 2] << 8) | buffer[pos + 3];
-    if(len < 2U || len > n - pos - 2U)
+    if(len < 2U)
       break;
 
-    if(marker == 0xE1 && len >= 14U && memcmp(&buffer[pos + 4], "Exif\0\0", 6) == 0)
+    if(marker == 0xE1 && len >= 14U && pos + 10U <= n && memcmp(&buffer[pos + 4], "Exif\0\0", 6) == 0)
     {
-      file_extract_tiff_exif_meta(&buffer[pos + 10], len - 8U,
+      const size_t avail = n - pos - 10U;
+      const size_t exif_len = (len - 8U < avail) ? (len - 8U) : avail;
+      file_extract_tiff_exif_meta(&buffer[pos + 10], exif_len,
                                   date_str, sizeof(date_str),
                                   model_str, sizeof(model_str), &exif_time);
       break;
     }
+    if(len > n - pos - 2U)
+      break;
     pos += 2U + len;
   }
   free(buffer);

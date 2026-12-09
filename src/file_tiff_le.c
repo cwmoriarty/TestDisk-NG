@@ -636,13 +636,6 @@ static uint64_t file_check_tiff_le_aux(file_recovery_t *fr, const uint32_t tiff_
 	  }
 	  break;
 	case TIFFTAG_SUBIFD:
-	  if(fr->extension == extension_arw)
-	  {
-	    /* DSLR-A100 is boggus, may be A100DataOffset */
-	    if(max_offset < tmp)
-	      max_offset=tmp;
-	  }
-	  else
 	  {
 	    /*@ assert \valid(fr); */
 	    /*@ assert valid_file_recovery(fr); */
@@ -655,8 +648,17 @@ static uint64_t file_check_tiff_le_aux(file_recovery_t *fr, const uint32_t tiff_
 	    /*@ assert \valid_read(&fr->extension); */
 	    /*@ assert valid_read_string(fr->extension); */
 	    if(new_offset==TIFF_ERROR)
-	      return TIFF_ERROR;
-	    if(max_offset < new_offset)
+	    {
+	      if(fr->extension == extension_arw)
+	      {
+	        /* DSLR-A100 is bogus, may be A100DataOffset instead of a SubIFD */
+	        if(max_offset < tmp)
+	          max_offset=tmp;
+	      }
+	      else
+	        return TIFF_ERROR;
+	    }
+	    else if(max_offset < new_offset)
 	      max_offset=new_offset;
 	  }
 	  break;
@@ -884,16 +886,23 @@ int header_check_tiff_le(const unsigned char *buffer, const unsigned int buffer_
     if(tag_make!=0 && tag_make < buffer_size && buffer_size - tag_make >= 5)
     {
       const unsigned int rem = buffer_size - tag_make;
-      if(memcmp(&buffer[tag_make], "SONY", 5)==0 || memcmp(&buffer[tag_make], "Sony", 4)==0)
+      if(memcmp(&buffer[tag_make], "SONY", 5)==0 || memcmp(&buffer[tag_make], "SONY ", 5)==0 || memcmp(&buffer[tag_make], "Sony", 4)==0)
       {
-        const unsigned int tag_model=find_tag_from_tiff_header_le(buffer, buffer_size, 0x0110, &potential_error);
-        if(tag_model!=0 && tag_model < buffer_size && buffer_size - tag_model >= 3 && memcmp(&buffer[tag_model], "ARQ", 3)==0)
+        const unsigned int tag_model=find_tag_from_tiff_header_le(buffer, buffer_size, TIFFTAG_MODEL, &potential_error);
+        const unsigned int tag_sff=find_tag_from_tiff_header_le(buffer, buffer_size, TIFFTAG_SONY_FILEFORMAT, &potential_error);
+        const unsigned int tag_subifd=find_tag_from_tiff_header_le(buffer, buffer_size, TIFFTAG_SUBIFD, &potential_error);
+        const unsigned int tag_dngpriv=find_tag_from_tiff_header_le(buffer, buffer_size, TIFFTAG_DNGPRIVATEDATA, &potential_error);
+        const unsigned int tag_photo=find_tag_from_tiff_header_le(buffer, buffer_size, 0x0106, &potential_error);
+        const unsigned int tag_spp=find_tag_from_tiff_header_le(buffer, buffer_size, 0x0115, &potential_error);
+        if(tag_model!=0 && tag_model < buffer_size && buffer_size - tag_model >= 6 && memcmp(&buffer[tag_model], "DSC-R1", 6)==0)
+          file_recovery_new->extension=extension_sr2;
+        else if(tag_photo == 34892U && tag_spp == 4U)
           file_recovery_new->extension=extension_arq;
-        else
+        else if(tag_sff != 0 || tag_subifd != 0 || tag_dngpriv != 0 || memcmp(&buffer[tag_make], "SONY ", 5)==0)
           file_recovery_new->extension=extension_arw;
+        else if(memcmp(&buffer[tag_make], "SONY", 5)==0 && tag_photo == 32803U)
+          file_recovery_new->extension=extension_sr2;
       }
-      else if(memcmp(&buffer[tag_make], "SONY ",5)==0)
-	file_recovery_new->extension=extension_arw;
       else if(rem >= 18 && memcmp(&buffer[tag_make], "NIKON CORPORATION", 18)==0)
 	file_recovery_new->extension=extension_nef;
       else if(rem >= 10 && (memcmp(&buffer[tag_make], "Hasselblad", 10)==0 || memcmp(&buffer[tag_make], "HASSELBLAD", 10)==0))
@@ -901,9 +910,20 @@ int header_check_tiff_le(const unsigned char *buffer, const unsigned int buffer_
       else if(rem >= 9 && memcmp(&buffer[tag_make], "Phase One", 9)==0)
         file_recovery_new->extension=extension_iiq;
       else if(rem >= 6 && memcmp(&buffer[tag_make], "PENTAX", 6)==0)
-        file_recovery_new->extension=extension_pef;
+      {
+        const unsigned int tag_comp=find_tag_from_tiff_header_le(buffer, buffer_size, 0x0103, &potential_error);
+        const unsigned int tag_photo=find_tag_from_tiff_header_le(buffer, buffer_size, 0x0106, &potential_error);
+        const unsigned int tag_subifd=find_tag_from_tiff_header_le(buffer, buffer_size, TIFFTAG_SUBIFD, &potential_error);
+        if(tag_comp == 65535U || tag_photo == 32803U || tag_subifd != 0)
+          file_recovery_new->extension=extension_pef;
+      }
       else if(rem >= 7 && memcmp(&buffer[tag_make], "OLYMPUS", 7)==0)
-        file_recovery_new->extension=extension_orf;
+      {
+        const unsigned int tag_photo=find_tag_from_tiff_header_le(buffer, buffer_size, 0x0106, &potential_error);
+        const unsigned int tag_subifd=find_tag_from_tiff_header_le(buffer, buffer_size, TIFFTAG_SUBIFD, &potential_error);
+        if(tag_photo == 32803U || tag_subifd != 0)
+          file_recovery_new->extension=extension_orf;
+      }
     }
   }
   file_recovery_new->time=get_date_from_tiff_header(buffer, buffer_size);

@@ -1839,6 +1839,7 @@ static int file_pread_aux(const disk_t *disk, void *buf, const unsigned int coun
 #endif
   if(ret!=count)
   {
+    const int saved_errno = errno;
     if(offset+count <= disk->disk_size && offset+count <= disk->disk_real_size)
     {
       const unsigned int ss_safe = (disk->sector_size > 0) ? disk->sector_size : DEFAULT_SECTOR_SIZE;
@@ -1857,7 +1858,7 @@ static int file_pread_aux(const disk_t *disk, void *buf, const unsigned int coun
 	  offset2head(disk, offset),
 	  offset2sector(disk, offset));
       if(ret<0)
-        log_error("%s\n", strerror(errno));
+        log_error("%s\n", strerror(saved_errno));
       else if(ret==0)
         log_error("read after end of file\n");
       else

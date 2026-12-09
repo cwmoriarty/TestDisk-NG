@@ -91,7 +91,7 @@
 #include "nodisk.h"
 #include "dfxml.h"
 
-int need_to_stop=0;
+volatile sig_atomic_t need_to_stop=0;
 extern file_enable_t array_file_enable[];
 #ifndef DISABLED_FOR_FRAMAC
 extern uint64_t gpfh_nbr;
@@ -104,13 +104,22 @@ static void sighup_hdlr(int sig);
 
 static void sighup_hdlr(int sig)
 {
+  const char *msg = "SIGTERM detected! PhotoRec has been killed.\n";
+  size_t len = 44;
   if(sig == SIGINT)
-    log_critical("SIGINT detected! PhotoRec has been killed.\n");
+  {
+    msg = "SIGINT detected! PhotoRec has been killed.\n";
+    len = 43;
+  }
   else if(sig == SIGHUP)
-    log_critical("SIGHUP detected! PhotoRec has been killed.\n");
-  else
-    log_critical("SIGTERM detected! PhotoRec has been killed.\n");
-  log_flush();
+  {
+    msg = "SIGHUP detected! PhotoRec has been killed.\n";
+    len = 43;
+  }
+  if(write(STDERR_FILENO, msg, len) < 0)
+  {
+    /* ignore write error inside signal handler */
+  }
   if(need_to_stop==1)
   {
     action.sa_handler=SIG_DFL;

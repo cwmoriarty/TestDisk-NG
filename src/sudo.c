@@ -87,15 +87,7 @@ void run_sudo(const int argc, char **argv, const int create_log)
   const char *prog = (argc > 0 && argv != NULL && argv[0] != NULL) ? argv[0] : "testdisk-ng";
   const char *self_path = resolve_self_path(prog, self_buf, sizeof(self_buf));
   char *extra_arg = NULL;
-  if(argc <= 1 && create_log==TD_LOG_NONE)
-  {
-    argv2 = (char **)MALLOC(sizeof(char *) * 4);
-    argv2[0] = strdup(SUDO_BIN);
-    argv2[1] = strdup("--");
-    argv2[2] = strdup(self_path);
-    argv2[3] = NULL;
-  }
-  else if(argc <= 1)
+  if(argc <= 1)
   {
     extra_arg = strdup(create_log==TD_LOG_NONE?"/nolog":"/log");
     argv2 = (char **)MALLOC(sizeof(char *) * 5);

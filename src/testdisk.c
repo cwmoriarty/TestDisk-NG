@@ -84,7 +84,7 @@
 #include "rollback.h"
 
 #ifdef HAVE_SIGACTION
-int need_to_stop=0;
+volatile sig_atomic_t need_to_stop=0;
 static struct sigaction action;
 
 static void sighup_hdlr(int sig)

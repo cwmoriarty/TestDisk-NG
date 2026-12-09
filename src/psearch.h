@@ -70,21 +70,31 @@ static inline void file_recovery_cpy(file_recovery_t *dst, const file_recovery_t
   @ requires \valid_read(buffer + (0 .. blocksize-1));
   @ assigns \result;
   @*/
+static inline uint32_t psearch_rd32_le(const unsigned char *p)
+{
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
 static inline int ind_block(const unsigned char *buffer, const unsigned int blocksize)
 {
-  const uint32_t *p32=(const uint32_t *)buffer;
   unsigned int i;
   unsigned int diff=1;	/* IND: Indirect block */
-  if(le32(p32[0])==0)
+  const uint32_t v0=psearch_rd32_le(buffer);
+  const uint32_t v1=psearch_rd32_le(buffer+4);
+  if(v0==0)
     return 0;
-  if(le32(p32[1])==le32(p32[0])+blocksize/4+1)
+  if(v1==v0+blocksize/4+1)
     diff=blocksize/4+1;	/* DIND: Double Indirect block */
   /*@
     @ loop assigns i;
     @*/
-  for(i=0;i<blocksize/4-1 && le32(p32[i+1])!=0;i++)
+  for(i=0;i<blocksize/4-1;i++)
   {
-    if(le32(p32[i+1])!=le32(p32[i])+diff)
+    const uint32_t cur=psearch_rd32_le(buffer + i*4);
+    const uint32_t nxt=psearch_rd32_le(buffer + (i+1)*4);
+    if(nxt==0)
+      break;
+    if(nxt!=cur+diff)
     {
       return 0;
     }
@@ -93,7 +103,7 @@ static inline int ind_block(const unsigned char *buffer, const unsigned int bloc
   /*@
     @ loop assigns i;
     @*/
-  for(;i<blocksize/4 && le32(p32[i])==0;i++);
+  for(;i<blocksize/4 && psearch_rd32_le(buffer + i*4)==0;i++);
   if(i<blocksize/4)
   {
     return 0;

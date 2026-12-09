@@ -134,7 +134,10 @@ static long int dir_aff_ncurses(disk_t *disk, const partition_t *partition, dir_
       wprintw(window, "Directory: ");
       if(has_colors())
 	wattrset(window, A_BOLD);
-      wprintw(window, "%s", dir_data->current_directory);
+      {
+	int max_dir_w = (COLS > 30) ? (COLS - 28) : (COLS > 12 ? COLS - 12 : 1);
+	wprintw(window, "%.*s", max_dir_w, dir_data->current_directory);
+      }
       if(offset > 0)
       {
 	wmove(window, 4, (COLS > 35 ? COLS - 16 : 40));
@@ -152,7 +155,7 @@ static long int dir_aff_ncurses(disk_t *disk, const partition_t *partition, dir_
 	wattrset(window, A_BOLD | COLOR_PAIR(8));
       else
 	wattrset(window, A_STANDOUT);
-      wprintw(window, "   %-6s %-10s %10s  %-17s  %s", "Type", "Mode", "Size", "Date Modified", "Name");
+      wprintw(window, "  %-6s %-10s %10s  %-17s  %s", "Type", "Mode", "Size", "Date Modified", "Name");
       if(has_colors())
 	wattrset(window, COLOR_PAIR(0));
       else
@@ -712,6 +715,8 @@ static copy_dir_t copy_dir(WINDOW *window, disk_t *disk, const partition_t *part
   struct td_list_head *file_walker = NULL;
   TD_INIT_LIST_HEAD(&dir_list.list);
   if(dir_data->get_dir==NULL || dir_data->copy_file==NULL)
+    return CD_FINISHED;
+  if(dir_nbr >= MAX_DIR_NBR)
     return CD_FINISHED;
   inode_known[dir_nbr++]=dir->st_ino;
   dir_name=mkdir_local(dir_data->local_dir, dir_data->current_directory);

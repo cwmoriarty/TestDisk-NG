@@ -211,7 +211,7 @@ static int interface_part_bad_ncurses(disk_t *disk_car, list_part_t *list_part)
     wprintw(stdscr,"The following partitions can't be recovered:");
   }
   mvwaddstr(stdscr,10,0,msg_PART_HEADER);
-  wmove(stdscr,22,0);
+  wmove(stdscr, (LINES > 2 ? LINES - 2 : 0), 0);
   wattrset(stdscr, A_REVERSE);
   wprintw(stdscr,"[ Continue ]");
   wattroff(stdscr, A_REVERSE);
@@ -362,7 +362,7 @@ static void warning_geometry_ncurses(disk_t *disk_car, const unsigned int recomm
   wprintw(stdscr,"- some partitions are not found by TestDisk");
   wmove(stdscr,11,0);
   wprintw(stdscr,"- or the partition table can not be written because partitions overlap.");
-  wmove(stdscr,22,0);
+  wmove(stdscr, (LINES > 2 ? LINES - 2 : 0), 0);
   wattrset(stdscr, A_REVERSE);
   wprintw(stdscr,"[ Continue ]");
   wattroff(stdscr, A_REVERSE);
@@ -576,7 +576,7 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
 #ifdef HAVE_NCURSES
   search_start_time=time(NULL);
   search_last_update=search_start_time;
-  wmove(stdscr,22,0);
+  wmove(stdscr, (LINES > 2 ? LINES - 2 : 0), 0);
   wclrtoeol(stdscr);
   if(has_colors())
     wbkgdset(stdscr, ' ' | COLOR_PAIR(2));
@@ -917,9 +917,6 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
         }
         if(res<=0 && test_nbr==12)
         {
-          /* read to fill the cache */
-          disk_car->pread(disk_car, buffer_disk, 8 * DEFAULT_SECTOR_SIZE,
-	      partition->part_offset + (63 + 16) * 512);
           /* Try to catch disklabel before BSD FFS partition */
           res=search_type_128(buffer_disk,disk_car,partition,verbose,dump_ind);
           test_nbr++;
@@ -937,7 +934,7 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
         if(res<0)
         {
 #ifdef HAVE_NCURSES
-	  wmove(stdscr,ANALYSE_Y+1,ANALYSE_X);
+	  wmove(stdscr,ANALYSE_Y+2,ANALYSE_X);
 	  wclrtoeol(stdscr);
 	  wprintw(stdscr, "Read error at %lu/%u/%u (lba=%lu)\n", start.cylinder,start.head,start.sector,(unsigned long)(partition->part_offset/disk_car->sector_size));
 #endif

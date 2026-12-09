@@ -35,7 +35,7 @@
 #include "hdcache.h"
 #include "log.h"
 
-#define CACHE_BUFFER_NBR 16
+#define CACHE_BUFFER_NBR 64
 #define CACHE_DEFAULT_SIZE 64*512
 //#define DEBUG_CACHE 1
 

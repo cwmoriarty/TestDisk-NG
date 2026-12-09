@@ -73,8 +73,9 @@
 #endif
 #include "psearchn.h"
 #include "photorec_check_header.h"
+#include <signal.h>
 #define READ_SIZE 1024*512
-extern int need_to_stop;
+extern volatile sig_atomic_t need_to_stop;
 
 pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options, alloc_data_t *list_search_space)
 {
@@ -87,9 +88,10 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
   time_t start_time;
   time_t previous_time;
   time_t next_checkpoint;
-  const unsigned int blocksize=params->blocksize; 
-  const unsigned int buffer_size=blocksize + READ_SIZE;
-  /*@ assert buffer_size==blocksize + READ_SIZE; */
+  const unsigned int blocksize=params->blocksize;
+  const unsigned int io_read_size=(blocksize>READ_SIZE?blocksize:READ_SIZE);
+  const unsigned int buffer_size=blocksize + io_read_size;
+  /*@ assert buffer_size==blocksize + io_read_size; */
   const unsigned int read_size=(blocksize>65536?blocksize:65536);
   uint64_t offset_before_back=0;
   unsigned int back=0;
@@ -131,7 +133,7 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 	(unsigned long long)((params->partition->part_size-1)/params->disk->sector_size));
   }
 #endif
-  params->disk->pread(params->disk, buffer, READ_SIZE, offset);
+  params->disk->pread(params->disk, buffer, io_read_size, offset);
   header_ignored(NULL);
 #ifndef DISABLED_FOR_FRAMAC
   /*@ loop invariant valid_file_recovery(&file_recovery); */
@@ -315,14 +317,13 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
     }
     buffer_olddata+=blocksize;
     buffer+=blocksize;
-    if(file_recovered!=PFSTATUS_BAD ||
-        old_offset+blocksize!=offset ||
+    if(old_offset+blocksize!=offset ||
         buffer+read_size>buffer_start+buffer_size)
     {
-      if(file_recovered!=PFSTATUS_BAD)
+      if(file_recovery.file_stat==NULL)
         memset(buffer_start,0,blocksize);
       else
-        memcpy(buffer_start,buffer_olddata,blocksize);
+        memmove(buffer_start,buffer_olddata,blocksize);
       buffer_olddata=buffer_start;
       buffer=buffer_olddata + blocksize;
 #ifndef DISABLED_FOR_FRAMAC
@@ -333,7 +334,7 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 	    (unsigned long long)((params->partition->part_size-1)/params->disk->sector_size));
       }
 #endif
-      if(params->disk->pread(params->disk, buffer, READ_SIZE, offset) != READ_SIZE)
+      if(params->disk->pread(params->disk, buffer, io_read_size, offset) != (int)io_read_size)
       {
 #ifdef HAVE_NCURSES
 	wmove(stdscr,11,0);
@@ -367,6 +368,11 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 	    next_checkpoint=regular_session_save(list_search_space, params, options, current_time);
         }
       }
+    }
+    else if(file_recovery.file_stat==NULL && file_recovered!=PFSTATUS_BAD)
+    {
+      /* No active file: clear previous file's trailing block in place without discarding buffered read-ahead */
+      memset(buffer_olddata,0,blocksize);
     }
     file_recovered_old=file_recovered;
   } /* end while(current_search_space!=list_search_space) */

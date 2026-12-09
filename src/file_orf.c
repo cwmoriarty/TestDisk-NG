@@ -54,6 +54,7 @@ static int header_check_orf_IIRS(const unsigned char *buffer, const unsigned int
 {
   reset_file_recovery(file_recovery_new);
   file_recovery_new->extension=file_hint_orf.extension;
+  file_recovery_new->file_rename=&file_rename_tiff;
   return 1;
 }
 

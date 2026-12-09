@@ -365,9 +365,11 @@ static int photorec_disk_selection_ncurses(struct ph_param *params, struct ph_op
 
     /* Layout calculations */
     top_y = 3;
-    bottom_y = LINES - 2;
+    bottom_y = (LINES > 2) ? (LINES - 2) : 0;
     box_h = bottom_y - top_y + 1;
-    if(box_h < 6) box_h = 6;
+    if(box_h < 4) box_h = 4;
+    if(LINES > top_y + 1 && box_h > LINES - top_y - 1)
+      box_h = LINES - top_y - 1;
     is_split = (COLS >= 90 && box_h >= 10);
 
     if(is_split)
@@ -510,6 +512,8 @@ static int photorec_disk_selection_ncurses(struct ph_param *params, struct ph_op
     wrefresh(stdscr);
 
     ch = wgetch(stdscr);
+    if(ch == ERR)
+      return 0;
 
     if(filter_mode)
     {
@@ -618,6 +622,7 @@ static int photorec_disk_selection_ncurses(struct ph_param *params, struct ph_op
             if(click_row >= 0 && click_row < max_items && (offset + click_row) < match_count)
             {
               pos_num = offset + click_row;
+              current_disk = matched_disks[pos_num];
               if(event.bstate & BUTTON1_DOUBLE_CLICKED)
                 goto do_proceed;
             }

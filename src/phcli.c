@@ -19,7 +19,8 @@
     Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
  */
-extern int need_to_stop;
+#include <signal.h>
+extern volatile sig_atomic_t need_to_stop;
 
 #ifdef HAVE_CONFIG_H
 #include <config.h>

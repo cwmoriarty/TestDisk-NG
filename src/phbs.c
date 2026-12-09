@@ -59,7 +59,8 @@
 extern const file_hint_t file_hint_tar;
 #endif
 extern file_check_list_t file_check_list;
-extern int need_to_stop;
+#include <signal.h>
+extern volatile sig_atomic_t need_to_stop;
 
 /*@
   @ requires \valid(dst);
@@ -83,6 +84,7 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
   time_t previous_time;
   unsigned int buffer_size;
   const unsigned int blocksize=params->blocksize;
+  const unsigned int io_read_size=(blocksize>READ_SIZE?blocksize:READ_SIZE);
   const unsigned int read_size=(blocksize>65536?blocksize:65536);
   /*@ assert read_size >= 65536; */
   alloc_data_t *current_search_space;
@@ -91,7 +93,7 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
   params->file_nbr=0;
   reset_file_recovery(&file_recovery);
   file_recovery.blocksize=blocksize;
-  buffer_size=blocksize + READ_SIZE;
+  buffer_size=blocksize + io_read_size;
   buffer_start=(unsigned char *)MALLOC(buffer_size);
   buffer_olddata=buffer_start;
   buffer=buffer_olddata + blocksize;
@@ -103,7 +105,7 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
     offset=current_search_space->start;
   if(options->verbose>0)
     info_list_search_space(list_search_space, current_search_space, params->disk->sector_size, 0, options->verbose);
-  params->disk->pread(params->disk, buffer, READ_SIZE, offset);
+  params->disk->pread(params->disk, buffer, io_read_size, offset);
   while(current_search_space!=list_search_space)
   {
     const uint64_t old_offset=offset;
@@ -113,6 +115,7 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
       file_recovery_new.location.start=offset;
 #if !defined(SINGLE_FORMAT) || defined(SINGLE_FORMAT_tar)
       if(file_recovery.file_stat!=NULL && file_recovery.file_stat->file_hint==&file_hint_tar &&
+          blocksize >= 0x200 &&
           is_valid_tar_header((const struct tar_posix_header *)(buffer-0x200)))
       { /* Currently saving a tar, do not check the data for know header */
       }
@@ -192,7 +195,7 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
 	    (unsigned long long)((offset - params->partition->part_offset) / params->disk->sector_size),
 	    (unsigned long long)((params->partition->part_size-1) / params->disk->sector_size));
       }
-      if(params->disk->pread(params->disk, buffer, READ_SIZE, offset) != READ_SIZE)
+      if(params->disk->pread(params->disk, buffer, io_read_size, offset) != (int)io_read_size)
       {
 #ifdef HAVE_NCURSES
 	wmove(stdscr,11,0);

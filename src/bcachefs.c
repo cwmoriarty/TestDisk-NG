@@ -173,7 +173,7 @@ int recover_bcachefs(const disk_t *disk, const unsigned char *sb, partition_t *p
   }
   else
   {
-    partition->sb_offset = BCACHEFS_SUPER_OFFSET;
+    partition->sb_offset = 0;
   }
   partition->sborg_offset = BCACHEFS_SUPER_OFFSET;
   partition->sb_size = BCACHEFS_SUPER_SIZE;

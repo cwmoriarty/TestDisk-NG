@@ -95,6 +95,8 @@ static void file_rename_raf(file_recovery_t *file_recovery)
   while(m > 0 && model_str[m-1] == '_') m--;
   model_str[m] = '\0';
 
+  time_t exif_time = (time_t)0;
+
   if(be32(hdr.jpg_offset) >= sizeof(hdr) && be32(hdr.jpg_size) >= 32U)
   {
     if(my_fseek(file, (off_t)be32(hdr.jpg_offset), SEEK_SET) == 0)
@@ -124,19 +126,19 @@ static void file_rename_raf(file_recovery_t *file_recovery)
           if(pos + 4U > jn)
             break;
           len = ((size_t)jbuf[pos + 2] << 8) | jbuf[pos + 3];
-          if(len < 2U || len > jn - pos - 2U)
+          if(len < 2U)
             break;
-          if(marker == 0xE1 && len >= 14U && memcmp(&jbuf[pos + 4], "Exif\0\0", 6) == 0)
+          if(marker == 0xE1 && len >= 14U && pos + 10U <= jn && memcmp(&jbuf[pos + 4], "Exif\0\0", 6) == 0)
           {
-            time_t exif_time = (time_t)0;
-            if(file_extract_tiff_exif_meta(&jbuf[pos + 10], len - 8U,
-                                           date_str, sizeof(date_str),
-                                           NULL, 0, &exif_time) && exif_time != (time_t)0)
-            {
-              set_date(file_recovery->filename, exif_time, exif_time);
-            }
+            const size_t avail = jn - pos - 10U;
+            const size_t exif_len = (len - 8U < avail) ? (len - 8U) : avail;
+            file_extract_tiff_exif_meta(&jbuf[pos + 10], exif_len,
+                                        date_str, sizeof(date_str),
+                                        NULL, 0, &exif_time);
             break;
           }
+          if(len > jn - pos - 2U)
+            break;
           pos += 2U + len;
         }
       }
@@ -148,6 +150,8 @@ static void file_rename_raf(file_recovery_t *file_recovery)
   if(date_str[0] != '\0')
   {
     char prefix[128];
+    if(exif_time != (time_t)0)
+      set_date(file_recovery->filename, exif_time, exif_time);
     if(model_str[0] != '\0')
       snprintf(prefix, sizeof(prefix), "%s_%s", date_str, model_str);
     else

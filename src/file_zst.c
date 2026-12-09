@@ -144,6 +144,7 @@ static data_check_t data_check_zst(const unsigned char *buffer, const unsigned i
         if(file_recovery->calculated_file_size + 8ULL + (uint64_t)skip_sz < PHOTOREC_MAX_FILE_SIZE)
         {
           file_recovery->calculated_file_size += 8ULL + (uint64_t)skip_sz;
+          file_recovery->offset_ok = file_recovery->calculated_file_size;
           continue;
         }
       }
@@ -157,10 +158,24 @@ static data_check_t data_check_zst(const unsigned char *buffer, const unsigned i
       if(avail < 3U)
         return DC_CONTINUE;
       if(!zstd_valid_block_hdr(&buffer[i], &last_block, &payload_bytes))
-        return done_any ? DC_STOP : DC_ERROR;
+      {
+        if(done_any != 0U)
+        {
+          file_recovery->calculated_file_size = file_recovery->offset_ok;
+          return DC_STOP;
+        }
+        return DC_ERROR;
+      }
 
       if(file_recovery->calculated_file_size + 3ULL + payload_bytes >= PHOTOREC_MAX_FILE_SIZE)
-        return done_any ? DC_STOP : DC_ERROR;
+      {
+        if(done_any != 0U)
+        {
+          file_recovery->calculated_file_size = file_recovery->offset_ok;
+          return DC_STOP;
+        }
+        return DC_ERROR;
+      }
       file_recovery->calculated_file_size += 3ULL + payload_bytes;
 
       if(last_block != 0U)
@@ -168,10 +183,18 @@ static data_check_t data_check_zst(const unsigned char *buffer, const unsigned i
         if((file_recovery->data_check_tmp & 1U) != 0U)
         {
           if(file_recovery->calculated_file_size + 4ULL >= PHOTOREC_MAX_FILE_SIZE)
-            return done_any ? DC_STOP : DC_ERROR;
+          {
+            if(done_any != 0U)
+            {
+              file_recovery->calculated_file_size = file_recovery->offset_ok;
+              return DC_STOP;
+            }
+            return DC_ERROR;
+          }
           file_recovery->calculated_file_size += 4ULL;
         }
-        /* Stay in data_check_zst at frame boundary to pick up concatenated frames */
+        /* Record exact end of last valid complete frame before probing concatenated frames */
+        file_recovery->offset_ok = file_recovery->calculated_file_size;
         file_recovery->data_check_tmp = (1U << 1) | (1U << 2);
       }
     }

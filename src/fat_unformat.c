@@ -56,7 +56,8 @@
 #include <assert.h>
 
 #ifndef DISABLED_FOR_FRAMAC
-extern int need_to_stop;
+#include <signal.h>
+extern volatile sig_atomic_t need_to_stop;
 
 #define READ_SIZE 4*1024*1024
 static int pfind_sectors_per_cluster(disk_t *disk, const partition_t *partition, const int verbose, unsigned int *sectors_per_cluster, uint64_t *offset_org, alloc_data_t *list_search_space)

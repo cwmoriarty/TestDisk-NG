@@ -1148,17 +1148,23 @@ static const uint8_t k_lzvn_opc_tbl[256] = {
                LZVN_OPC_SML_M, LZVN_OPC_SML_M, LZVN_OPC_SML_M, LZVN_OPC_SML_M
 };
 
-int aex_lzvn_decompress(const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_cap, size_t *out_len) {
-    if (!src || !dst || !out_len || src_len == 0) return -EINVAL;
-    if (src[0] == 0x06U && src_len == 1U) { *out_len = 0; return 0; }
+static int lzvn_decompress_with_history(
+    const uint8_t *src,
+    size_t src_len,
+    uint8_t *dst,
+    size_t dst_start,
+    size_t dst_cap,
+    size_t *out_len
+) {
+    if (!src || !dst || !out_len || src_len == 0 || dst_start > dst_cap) return -EINVAL;
 
-    size_t sp = 0, dp = 0, prev_d = 0;
+    size_t sp = 0, dp = dst_start, prev_d = 0;
     while (sp < src_len) {
         uint8_t op = src[sp++];
         size_t L = 0, M = 0, D = 0;
         switch (k_lzvn_opc_tbl[op]) {
             case LZVN_OPC_EOS:
-                *out_len = dp;
+                *out_len = dp - dst_start;
                 return 0;
             case LZVN_OPC_NOP:
                 continue;
@@ -1223,13 +1229,25 @@ int aex_lzvn_decompress(const uint8_t *src, size_t src_len, uint8_t *dst, size_t
         }
         if (D == 0 || D > dp) return -EINVAL;
         prev_d = D;
-        for (size_t i = 0; i < M; i++) {
-            dst[dp] = dst[dp - D];
-            dp++;
+        if (D >= M) {
+            memcpy(dst + dp, dst + dp - D, M);
+            dp += M;
+        } else if (D == 1U) {
+            memset(dst + dp, dst[dp - 1U], M);
+            dp += M;
+        } else {
+            for (size_t i = 0; i < M; i++) {
+                dst[dp] = dst[dp - D];
+                dp++;
+            }
         }
     }
-    *out_len = dp;
-    return 0;
+    /* Stream truncated before required LZVN_OPC_EOS (0x06) marker */
+    return -EIO;
+}
+
+int aex_lzvn_decompress(const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_cap, size_t *out_len) {
+    return lzvn_decompress_with_history(src, src_len, dst, 0, dst_cap, out_len);
 }
 
 /* ---------------- Full Portable Apple LZFSE (bvx1 / bvx2 / bvxn / bvx-) ---------------- */
@@ -1243,7 +1261,7 @@ int aex_lzvn_decompress(const uint8_t *src, size_t src_len, uint8_t *dst, size_t
 #define LZFSE_D_STATES        256
 #define LZFSE_LITERAL_STATES  1024
 #define LZFSE_FREQ_COUNT      (LZFSE_L_SYMBOLS + LZFSE_M_SYMBOLS + LZFSE_D_SYMBOLS + LZFSE_LITERAL_SYMBOLS)
-#define LZFSE_V1_HEADER_SIZE  770U
+#define LZFSE_V1_HEADER_SIZE  772U
 
 typedef struct {
     uint8_t k;
@@ -1667,9 +1685,17 @@ static int lzfse_decode_block(
                 free(literals);
                 return -EINVAL;
             }
-            for (size_t k = 0; k < M; k++) {
-                dst[dp] = dst[dp - prev_d];
-                dp++;
+            if (prev_d >= M) {
+                memcpy(dst + dp, dst + dp - prev_d, M);
+                dp += M;
+            } else if (prev_d == 1U) {
+                memset(dst + dp, dst[dp - 1U], M);
+                dp += M;
+            } else {
+                for (size_t k = 0; k < M; k++) {
+                    dst[dp] = dst[dp - prev_d];
+                    dp++;
+                }
             }
         }
     }
@@ -1702,8 +1728,8 @@ int aex_lzfse_decompress(const uint8_t *src, size_t src_len, uint8_t *dst, size_
             sp += 12U;
             if (n_pay > src_len - sp || n_raw > dst_cap - dp) return -EINVAL;
             size_t got = 0;
-            int rc = aex_lzvn_decompress(src + sp, n_pay, dst + dp, n_raw, &got);
-            if (rc != 0) return rc;
+            int rc = lzvn_decompress_with_history(src + sp, n_pay, dst, dp, dp + n_raw, &got);
+            if (rc != 0 || got != (size_t)n_raw) return rc != 0 ? rc : -EIO;
             sp += n_pay;
             dp += got;
         } else if (magic == 0x31787662U || magic == 0x32787662U) { /* "bvx1" or "bvx2" */

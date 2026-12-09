@@ -1042,7 +1042,9 @@ int lfs_zstd_decompress(
         uint8_t has_cksum = (fhd >> 2) & 1U;
         uint8_t dict_id_flag = fhd & 3U;
 
-        if (unused_bit != 0U || reserved_bit != 0U) {
+        /* RFC 8878 §3.1.1.1.1: Unused_bit (bit 4) is ignored by decoders; only Reserved_bit (bit 3) must be 0 */
+        (void)unused_bit;
+        if (reserved_bit != 0U) {
             rc = -EIO;
             break;
         }

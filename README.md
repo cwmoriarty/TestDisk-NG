@@ -26,7 +26,7 @@ brew install cwmoriarty/tap/testdisk-ng
 ### Prebuilt Binaries
 Download the archive for macOS (`arm64`) or Linux (`x86_64`) from [Releases](https://github.com/cwmoriarty/TestDisk-NG/releases/latest):
 ```bash
-tar -xzf testdisk-ng-v7.7.2-ng-macos-arm64.tar.gz
+tar -xzf testdisk-ng-v7.7.3-ng-macos-arm64.tar.gz
 sudo ./bin/testdisk-ng
 ```
 
