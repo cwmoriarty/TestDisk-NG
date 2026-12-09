@@ -441,7 +441,7 @@ static list_disk_t *hd_parse_apple(list_disk_t *list_disk, const int verbose, co
                 if(strstr(modelName, "ASMedia") || strstr(modelName, "JMicron") ||
                    strstr(modelName, "Realtek") || strstr(modelName, "Sabrent") ||
                    strstr(modelName, "Inateck") || strstr(vendorName, "ASMedia") ||
-                   strstr(vendorName, "JMicron") || disk_car->is_ssd == 0)
+                   strstr(vendorName, "JMicron") || strcasecmp(mediumType, "Rotational") == 0)
                 {
                   disk_car->is_usb_adapter = 1;
                 }
@@ -476,9 +476,16 @@ static list_disk_t *hd_parse_apple(list_disk_t *list_disk, const int verbose, co
                 else
                   snprintf(badge_med, sizeof(badge_med), "[SSD]");
               }
+              else if(strcasecmp(mediumType, "Rotational") == 0)
+              {
+                if(disk_car->is_usb_adapter)
+                  snprintf(badge_med, sizeof(badge_med), "[HDD Spinning via Adapter]");
+                else
+                  snprintf(badge_med, sizeof(badge_med), "[HDD Spinning]");
+              }
               else if(disk_car->is_usb_adapter)
               {
-                snprintf(badge_med, sizeof(badge_med), "[HDD Spinning via Adapter]");
+                snprintf(badge_med, sizeof(badge_med), "[USB Adapter]");
               }
               else if(disk_car->medium_type != NULL)
               {
@@ -1568,8 +1575,26 @@ static void disk_get_model(const int hd_h, disk_t *dev, const unsigned int verbo
         if(strcmp(label, "Preboot") == 0 || strcmp(label, "Recovery") == 0 ||
            strcmp(label, "Update") == 0 || strcmp(label, "VM") == 0)
           continue;
-        if(strstr(vols, label) != NULL)
-          continue;
+        {
+          int dup = 0;
+          const size_t llen = strlen(label);
+          const char *p = vols;
+          while(*p != '\0')
+          {
+            const char *sep = strstr(p, ", ");
+            const size_t tlen = (sep != NULL) ? (size_t)(sep - p) : strlen(p);
+            if(tlen == llen && memcmp(p, label, llen) == 0)
+            {
+              dup = 1;
+              break;
+            }
+            if(sep == NULL)
+              break;
+            p = sep + 2;
+          }
+          if(dup)
+            continue;
+        }
         if(vols[0] != '\0')
           strncat(vols, ", ", sizeof(vols) - strlen(vols) - 1);
         strncat(vols, label, sizeof(vols) - strlen(vols) - 1);

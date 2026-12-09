@@ -44,9 +44,9 @@ echo "========================================================================"
 echo -n "[Test 1/9] Checking binary versions and CLI options... "
 TD_VER="$("$TESTDISK" /version)"
 echo "$TD_VER" | grep -q "TestDisk-NG" || { echo "FAILED: testdisk-ng /version"; exit 1; }
-echo "$TD_VER" | grep -q "Version: 7.7.1" || { echo "FAILED: expected Version: 7.7.1 in /version"; exit 1; }
-echo "$TD_VER" | grep -q "legacyfs lib: 0.6.0" || { echo "FAILED: legacyfs lib 0.6.0 missing in /version"; exit 1; }
-echo "$TD_VER" | grep -q "apple-explorer lib: 0.4.0" || { echo "FAILED: apple-explorer lib 0.4.0 missing in /version"; exit 1; }
+echo "$TD_VER" | grep -q "Version: 7.7.2" || { echo "FAILED: expected Version: 7.7.2 in /version"; exit 1; }
+echo "$TD_VER" | grep -q "legacyfs lib: 0.6.1" || { echo "FAILED: legacyfs lib 0.6.1 missing in /version"; exit 1; }
+echo "$TD_VER" | grep -q "apple-explorer lib: 0.4.1" || { echo "FAILED: apple-explorer lib 0.4.1 missing in /version"; exit 1; }
 
 PH_VER="$("$PHOTOREC" /version)"
 echo "$PH_VER" | grep -q "PhotoRec-NG" || { echo "FAILED: photorec-ng /version"; exit 1; }
@@ -1086,7 +1086,7 @@ def zfs_make_bp(buf, bp_off, blk_off, dva_rel, lsize, psize, comp, otype, txg=9)
     struct.pack_into("<QQ", buf, bp_off + 0, psize >> 9, dva_rel >> 9)
     prop = ((lsize >> 9) - 1) | (((psize >> 9) - 1) << 16) | (comp << 32) | (7 << 40) | (otype << 48) | (1 << 63)
     struct.pack_into("<Q", buf, bp_off + 48, prop)
-    struct.pack_into("<QQ", buf, bp_off + 72, txg, 1)
+    struct.pack_into("<QQ", buf, bp_off + 80, txg, 1)
     struct.pack_into("<QQQQ", buf, bp_off + 96, a, b, c, d)
 
 def mzap_add(buf, blk_off, idx, name, val):
@@ -1288,7 +1288,7 @@ epos = 0
 k = bch_bkey(17, 4098, 1, 1, bch_inline_msg)
 bch[0x6000 + 160 + epos:0x6000 + 160 + epos + len(k)] = k
 epos += len(k)
-crc32_ent = (1 << 1) | (3 << 9) | (0 << 16) | (7 << 23)
+crc32_ent = (1 << 1) | (0 << 2) | (7 << 9) | (0 << 16) | (3 << 28)
 k = bch_bkey(6, 4100, 8, 8, struct.pack("<QQ", crc32_ent, bch_ptr(0x7000)))
 bch[0x6000 + 160 + epos:0x6000 + 160 + epos + len(k)] = k
 epos += len(k)

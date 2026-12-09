@@ -27,12 +27,18 @@
 #ifdef HAVE_LIBAPPLEEXPLORER
 #include "apple_explorer.h"
 
+#define APPLE_STACK_BOUNCE_SIZE 8192U
+#define APPLE_COPY_BUF_SIZE (1024U * 1024U)
+#define APPLE_READDIR_GETATTR_CAP 256U
+
 struct apple_dir_state
 {
   disk_t *disk_car;
   const partition_t *partition;
   uint64_t slice_size;
   aex_t *fs;
+  unsigned char *bounce_buf;
+  size_t bounce_cap;
   uint64_t *ino_slots;
   uint32_t *parent_slots;
   uint32_t slot_count;
@@ -43,7 +49,7 @@ struct apple_dir_state
 
 static int apple_td_read_cb(void *io_ctx, uint64_t offset, size_t length, void *buffer)
 {
-  const struct apple_dir_state *as = (const struct apple_dir_state *)io_ctx;
+  struct apple_dir_state *as = (struct apple_dir_state *)io_ctx;
   uint64_t abs_off;
   unsigned int sector_sz;
 
@@ -75,6 +81,7 @@ static int apple_td_read_cb(void *io_ctx, uint64_t offset, size_t length, void *
     uint64_t aligned_end;
     uint64_t aligned_len_u64;
     size_t aligned_len;
+    unsigned char stack_bounce[APPLE_STACK_BOUNCE_SIZE];
     unsigned char *bounce;
     ssize_t got;
     size_t head_skip;
@@ -91,17 +98,28 @@ static int apple_td_read_cb(void *io_ctx, uint64_t offset, size_t length, void *
     if (aligned_len_u64 > (uint64_t)UINT_MAX || aligned_len_u64 > (uint64_t)SIZE_MAX)
       return -EIO;
     aligned_len = (size_t)aligned_len_u64;
-    bounce = (unsigned char *)MALLOC(aligned_len);
+    if (aligned_len <= sizeof(stack_bounce))
+    {
+      bounce = stack_bounce;
+    }
+    else
+    {
+      if (aligned_len > as->bounce_cap)
+      {
+        unsigned char *nb = (unsigned char *)realloc(as->bounce_buf, aligned_len);
+        if (nb == NULL)
+          return -ENOMEM;
+        as->bounce_buf = nb;
+        as->bounce_cap = aligned_len;
+      }
+      bounce = as->bounce_buf;
+    }
     got = as->disk_car->pread(as->disk_car, bounce, (unsigned int)aligned_len, aligned_start);
     head_skip = (size_t)(abs_off - aligned_start);
 
     if (got < 0 || (size_t)got < head_skip || (size_t)got - head_skip < length)
-    {
-      free(bounce);
       return -EIO;
-    }
     memcpy(buffer, bounce + head_skip, length);
-    free(bounce);
     return 0;
   }
 }
@@ -165,18 +183,18 @@ static uint32_t intern_aex_ino(struct apple_dir_state *as, uint64_t aex_ino, uin
     const uint32_t new_cap = (as->slot_cap == 0) ? 256U : (as->slot_cap * 2U);
     uint64_t *new_inos;
     uint32_t *new_parents;
-    if (new_cap <= as->slot_cap ||
+    if (as->slot_count == UINT32_MAX || new_cap <= as->slot_cap ||
         (size_t)new_cap > SIZE_MAX / sizeof(uint64_t) ||
         (size_t)new_cap > SIZE_MAX / sizeof(uint32_t))
-      return 2U;
+      return 0U;
     new_inos = (uint64_t *)malloc((size_t)new_cap * sizeof(uint64_t));
     if (new_inos == NULL)
-      return 2U;
+      return 0U;
     new_parents = (uint32_t *)malloc((size_t)new_cap * sizeof(uint32_t));
     if (new_parents == NULL)
     {
       free(new_inos);
-      return 2U;
+      return 0U;
     }
     if (as->slot_count > 0)
     {
@@ -193,7 +211,7 @@ static uint32_t intern_aex_ino(struct apple_dir_state *as, uint64_t aex_ino, uin
       (uint64_t)(as->slot_count + 1U) * 10ULL >= (uint64_t)as->ht_cap * 7ULL)
   {
     if (aex_ht_grow(as) != 0)
-      return 2U;
+      return 0U;
   }
   {
     const uint32_t slot = as->slot_count++;
@@ -235,6 +253,7 @@ static void append_apple_file_entry(
     file_info_t *dir_list,
     const char *name,
     uint32_t slot_ino,
+    uint64_t fs_ino,
     const aex_attr_t *attr)
 {
   file_info_t *entry = (file_info_t *)MALLOC(sizeof(*entry));
@@ -255,6 +274,7 @@ static void append_apple_file_entry(
     }
   }
   entry->st_ino = slot_ino;
+  entry->fs_ino = fs_ino;
   entry->st_mode = translate_aex_mode(attr);
   entry->st_uid = attr->uid;
   entry->st_gid = attr->gid;
@@ -271,6 +291,8 @@ struct apple_readdir_pack
   struct apple_dir_state *as;
   uint32_t dir_slot;
   file_info_t *dir_list;
+  uint32_t getattr_count;
+  int err;
 };
 
 static int apple_dir_visitor(void *user_ctx, const char *name, uint64_t child_ino, aex_ftype_t ftype)
@@ -278,6 +300,7 @@ static int apple_dir_visitor(void *user_ctx, const char *name, uint64_t child_in
   struct apple_readdir_pack *pack = (struct apple_readdir_pack *)user_ctx;
   aex_attr_t attr;
   uint32_t child_slot;
+  int need_getattr;
 
   if (pack == NULL || name == NULL || name[0] == '\0')
     return 0;
@@ -285,7 +308,25 @@ static int apple_dir_visitor(void *user_ctx, const char *name, uint64_t child_in
     return 0;
 
   memset(&attr, 0, sizeof(attr));
-  if (aex_getattr(pack->as->fs, child_ino, &attr) != 0)
+  need_getattr = (ftype == AEX_FT_UNKNOWN) ||
+      (ftype == AEX_FT_REG && pack->getattr_count < APPLE_READDIR_GETATTR_CAP);
+  if (need_getattr)
+  {
+    if (ftype == AEX_FT_REG)
+      pack->getattr_count++;
+    if (aex_getattr(pack->as->fs, child_ino, &attr) != 0)
+    {
+      attr.ino = child_ino;
+      attr.ftype = ftype;
+      if (ftype == AEX_FT_DIR)
+        attr.mode = LINUX_S_IFDIR | 0755U;
+      else if (ftype == AEX_FT_SYMLINK)
+        attr.mode = LINUX_S_IFLNK | 0777U;
+      else
+        attr.mode = LINUX_S_IFREG | 0644U;
+    }
+  }
+  else
   {
     attr.ino = child_ino;
     attr.ftype = ftype;
@@ -296,8 +337,23 @@ static int apple_dir_visitor(void *user_ctx, const char *name, uint64_t child_in
     else
       attr.mode = LINUX_S_IFREG | 0644U;
   }
-  child_slot = intern_aex_ino(pack->as, child_ino, pack->dir_slot);
-  append_apple_file_entry(pack->dir_list, name, child_slot, &attr);
+
+  if (attr.ftype == AEX_FT_DIR)
+  {
+    child_slot = intern_aex_ino(pack->as, child_ino, pack->dir_slot);
+    if (child_slot == 0U)
+    {
+      pack->err = -ENOMEM;
+      return 1;
+    }
+  }
+  else
+  {
+    child_slot = (child_ino >= 2ULL && child_ino <= (uint64_t)UINT32_MAX)
+        ? (uint32_t)child_ino
+        : (uint32_t)(aex_hash_u64(child_ino) | 0x80000000U);
+  }
+  append_apple_file_entry(pack->dir_list, name, child_slot, child_ino, &attr);
   return 0;
 }
 
@@ -314,33 +370,25 @@ static int apple_get_dir(
   const uint32_t parent_slot = as->parent_slots[cur_slot];
   const uint64_t dir_ino = slot_to_aex_ino(as, cur_slot);
   const uint64_t parent_ino = slot_to_aex_ino(as, parent_slot);
-  aex_attr_t dot_attr;
-  aex_attr_t dotdot_attr;
+  aex_attr_t dir_attr;
   struct apple_readdir_pack pack;
+  int rc;
 
   (void)disk_car;
   (void)partition;
 
-  memset(&dot_attr, 0, sizeof(dot_attr));
-  if (aex_getattr(as->fs, dir_ino, &dot_attr) != 0)
-  {
-    dot_attr.ftype = AEX_FT_DIR;
-    dot_attr.mode = LINUX_S_IFDIR | 0755U;
-  }
-  append_apple_file_entry(dir_list, ".", cur_slot, &dot_attr);
+  memset(&dir_attr, 0, sizeof(dir_attr));
+  dir_attr.ftype = AEX_FT_DIR;
+  dir_attr.mode = LINUX_S_IFDIR | 0755U;
+  append_apple_file_entry(dir_list, ".", cur_slot, dir_ino, &dir_attr);
+  append_apple_file_entry(dir_list, "..", parent_slot, parent_ino, &dir_attr);
 
-  memset(&dotdot_attr, 0, sizeof(dotdot_attr));
-  if (aex_getattr(as->fs, parent_ino, &dotdot_attr) != 0)
-  {
-    dotdot_attr.ftype = AEX_FT_DIR;
-    dotdot_attr.mode = LINUX_S_IFDIR | 0755U;
-  }
-  append_apple_file_entry(dir_list, "..", parent_slot, &dotdot_attr);
-
+  memset(&pack, 0, sizeof(pack));
   pack.as = as;
   pack.dir_slot = cur_slot;
   pack.dir_list = dir_list;
-  if (aex_readdir(as->fs, dir_ino, &apple_dir_visitor, &pack) != 0)
+  rc = aex_readdir(as->fs, dir_ino, &apple_dir_visitor, &pack);
+  if (pack.err != 0 || rc != 0)
     return -1;
   td_list_sort(&dir_list->list, filesort);
   return 0;
@@ -353,16 +401,32 @@ static copy_file_t apple_copy_file(
     const file_info_t *file)
 {
   struct apple_dir_state *as = (struct apple_dir_state *)dir_data->private_dir_data;
-  const uint64_t aex_ino = slot_to_aex_ino(as, file->st_ino);
+  const uint64_t aex_ino = file->fs_ino;
+  aex_attr_t attr;
   char *new_file = NULL;
   FILE *f_out;
   unsigned char *buf;
+  size_t buf_sz = APPLE_COPY_BUF_SIZE;
   uint64_t off = 0;
   uint64_t max_size = file->st_size;
+  time_t atime = file->td_atime;
+  time_t mtime = file->td_mtime;
+  uint32_t mode = file->st_mode;
   copy_file_t status = CP_OK;
 
   (void)disk_car;
   (void)partition;
+
+  memset(&attr, 0, sizeof(attr));
+  if (aex_getattr(as->fs, aex_ino, &attr) == 0)
+  {
+    const int64_t mtime_val = (attr.mtime_sec != 0) ? attr.mtime_sec : attr.crtime_sec;
+    const int64_t atime_val = (attr.atime_sec != 0) ? attr.atime_sec : mtime_val;
+    max_size = attr.size;
+    atime = (time_t)atime_val;
+    mtime = (time_t)mtime_val;
+    mode = translate_aex_mode(&attr);
+  }
 
   /* Guard against damaged inodes reporting an astronomical sparse size on a small partition */
   if (as->slice_size > 0 &&
@@ -381,11 +445,22 @@ static copy_file_t apple_copy_file(
     return CP_CREATE_FAILED;
   }
 
-  buf = (unsigned char *)MALLOC(65536U);
+  buf = (unsigned char *)malloc(buf_sz);
+  if (buf == NULL)
+  {
+    buf_sz = 65536U;
+    buf = (unsigned char *)malloc(buf_sz);
+  }
+  if (buf == NULL)
+  {
+    fclose(f_out);
+    free(new_file);
+    return CP_NOMEM;
+  }
   while (off < max_size)
   {
     size_t got = 0;
-    const size_t want = (max_size - off > 65536ULL) ? 65536U : (size_t)(max_size - off);
+    const size_t want = (max_size - off > (uint64_t)buf_sz) ? buf_sz : (size_t)(max_size - off);
     const int rc = aex_read(as->fs, aex_ino, off, want, buf, &got);
     if (rc != 0)
     {
@@ -407,8 +482,8 @@ static copy_file_t apple_copy_file(
   free(buf);
   if (fclose(f_out) != 0 && status == CP_OK)
     status = CP_CLOSE_FAILED;
-  set_date(new_file, file->td_atime, file->td_mtime);
-  (void)set_mode(new_file, file->st_mode);
+  set_date(new_file, atime, mtime);
+  (void)set_mode(new_file, mode);
   free(new_file);
   return status;
 }
@@ -420,6 +495,7 @@ static void dir_partition_apple_close(dir_data_t *dir_data)
     return;
   if (as->fs != NULL)
     aex_close(as->fs);
+  free(as->bounce_buf);
   free(as->ht_slots);
   free(as->ino_slots);
   free(as->parent_slots);
@@ -490,6 +566,7 @@ dir_partition_t dir_partition_apple_init(
         partition->upart_type == UP_HFS ||
         partition->upart_type == UP_HFSP ||
         partition->upart_type == UP_HFSX);
+    free(as->bounce_buf);
     free(as);
     if (explicit_apple)
       return DIR_PART_EIO;
@@ -504,6 +581,7 @@ dir_partition_t dir_partition_apple_init(
   if (as->ino_slots == NULL || as->parent_slots == NULL || as->ht_slots == NULL)
   {
     aex_close(as->fs);
+    free(as->bounce_buf);
     free(as->ht_slots);
     free(as->ino_slots);
     free(as->parent_slots);
@@ -511,7 +589,16 @@ dir_partition_t dir_partition_apple_init(
     return DIR_PART_EIO;
   }
   as->slot_count = 2U;
-  intern_aex_ino(as, aex_root_ino(as->fs), 2U);
+  if (intern_aex_ino(as, aex_root_ino(as->fs), 2U) == 0U)
+  {
+    aex_close(as->fs);
+    free(as->bounce_buf);
+    free(as->ht_slots);
+    free(as->ino_slots);
+    free(as->parent_slots);
+    free(as);
+    return DIR_PART_EIO;
+  }
 
   strncpy(dir_data->current_directory, "/", sizeof(dir_data->current_directory));
   dir_data->current_directory[sizeof(dir_data->current_directory) - 1U] = '\0';

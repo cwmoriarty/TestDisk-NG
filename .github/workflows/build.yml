@@ -77,7 +77,7 @@ jobs:
 
       - name: Package Release Archive
         run: |
-          VERSION_TAG="v7.7.1-ng"
+          VERSION_TAG="v7.7.2-ng"
           if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
             VERSION_TAG="${GITHUB_REF#refs/tags/}"
           fi

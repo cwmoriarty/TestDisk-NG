@@ -48,6 +48,7 @@ typedef struct
   struct td_list_head list;
   char *name;
   uint32_t st_ino;
+  uint64_t fs_ino;
   uint32_t st_mode;
   uint32_t st_uid;
   uint32_t st_gid;

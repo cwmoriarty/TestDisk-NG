@@ -1412,7 +1412,13 @@ void tui_draw_box(WINDOW *win, int y, int x, int h, int w, const char *title, in
 {
   int i;
   chtype border_attr = A_DIM;
-  if(win == NULL || h < 2 || w < 2 || y < 0 || x < 0)
+  if(win == NULL || y < 0 || x < 0 || y >= LINES || x >= COLS)
+    return;
+  if(x + w > COLS)
+    w = COLS - x;
+  if(y + h > LINES)
+    h = LINES - y;
+  if(h < 2 || w < 2)
     return;
   if(has_colors())
   {
@@ -1457,14 +1463,13 @@ void tui_draw_header_short(WINDOW *win, const char *prog_name)
 {
   const char *pname = (prog_name ? prog_name : "TestDisk-NG");
   int width = COLS;
-  if(win == NULL)
+  if(win == NULL || width < 1 || LINES < 1)
     return;
-  if(width < 10) width = 10;
   werase(win);
   keypad(win, TRUE);
   if(has_colors()) wattron(win, COLOR_PAIR(3) | A_BOLD);
   else wattron(win, A_BOLD);
-  mvwprintw(win, 0, 0, "%.*s", width - 1, pname);
+  mvwprintw(win, 0, 0, "%.*s", (width > 1 ? width - 1 : 1), pname);
   if(has_colors()) wattroff(win, COLOR_PAIR(3) | A_BOLD);
   else wattroff(win, A_BOLD);
   if((int)strlen(pname) + (int)strlen(VERSION) + 2 < width)
@@ -1479,9 +1484,8 @@ void tui_draw_header(WINDOW *win, const char *prog_name, const char *breadcrumb)
   char left_buf[160];
   char right_buf[64];
   const char *priv_tag = "";
-  if(win == NULL)
+  if(win == NULL || width < 1 || LINES < 1)
     return;
-  if(width < 10) width = 10;
 
   /* Use werase() instead of wclear() to avoid full-screen terminal flicker */
   werase(win);
@@ -1514,17 +1518,27 @@ void tui_draw_header(WINDOW *win, const char *prog_name, const char *breadcrumb)
   }
 
   /* Row 1: Compact attribution line (keeps rows 3+ completely clear for all screens) */
-  if(has_colors()) wattron(win, COLOR_PAIR(5) | A_DIM);
-  else wattron(win, A_DIM);
-  mvwprintw(win, 1, 1, "%.*s", (width > 2 ? width - 2 : 0),
-            "Christophe GRENIER <grenier@cgsecurity.org> | cgsecurity.org | Christopher W Moriarty");
+  if(LINES > 1 && width > 2)
+  {
+    if(has_colors()) wattron(win, COLOR_PAIR(5) | A_DIM);
+    else wattron(win, A_DIM);
+    mvwprintw(win, 1, 1, "%.*s", width - 2,
+              "Christophe GRENIER <grenier@cgsecurity.org> | cgsecurity.org | Christopher W Moriarty");
+    if(has_colors()) wattroff(win, COLOR_PAIR(5) | A_DIM);
+    else wattroff(win, A_DIM);
+  }
 
   /* Row 2: Clean single horizontal rule */
-  wmove(win, 2, 0);
-  for(i = 0; i < width; i++)
-    waddch(win, ACS_HLINE);
-  if(has_colors()) wattroff(win, COLOR_PAIR(5) | A_DIM);
-  else wattroff(win, A_DIM);
+  if(LINES > 2)
+  {
+    if(has_colors()) wattron(win, COLOR_PAIR(5) | A_DIM);
+    else wattron(win, A_DIM);
+    wmove(win, 2, 0);
+    for(i = 0; i < width; i++)
+      waddch(win, ACS_HLINE);
+    if(has_colors()) wattroff(win, COLOR_PAIR(5) | A_DIM);
+    else wattroff(win, A_DIM);
+  }
 }
 
 void tui_draw_footer(WINDOW *win, const char *hotkeys)

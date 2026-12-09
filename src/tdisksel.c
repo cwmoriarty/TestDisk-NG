@@ -88,7 +88,8 @@ static void draw_media_inspector(WINDOW *win, int top_y, int left_x, int box_h, 
   const int val_w = (inner_w > label_w) ? (inner_w - label_w) : 1;
   int sep_i;
 
-  if(box_w < 10 || box_h < 3)
+  if(box_w < 10 || box_h < 3 || top_y < 0 || left_x < 0 ||
+     left_x + box_w > COLS || top_y + box_h > LINES)
     return;
 
   tui_draw_box(win, top_y, left_x, box_h, box_w, "Live Media Inspector", 3);
@@ -343,9 +344,8 @@ static int testdisk_disk_selection_ncurses(int verbose,int dump_ind, const list_
 
     /* Layout calculations */
     top_y = 3;
-    bottom_y = LINES - 2;
-    box_h = bottom_y - top_y + 1;
-    if(box_h < 6) box_h = 6;
+    bottom_y = (LINES > 2) ? (LINES - 2) : (LINES - 1);
+    box_h = (bottom_y >= top_y) ? (bottom_y - top_y + 1) : 0;
     is_split = (COLS >= 90 && box_h >= 10);
 
     if(is_split)
@@ -369,27 +369,38 @@ static int testdisk_disk_selection_ncurses(int verbose,int dump_ind, const list_
     tui_draw_header(stdscr, "TestDisk-NG", "Media Selection");
 
     /* Draw Left Pane (Media List) */
-    tui_draw_box(stdscr, top_y, left_x, left_h, left_w, "Detected Storage Media", 3);
+    if(left_h >= 3 && left_w >= 6)
+      tui_draw_box(stdscr, top_y, left_x, left_h, left_w, "Detected Storage Media", 3);
 
     /* Filter prompt line if filter active */
+    if(left_h >= 3 && left_w >= 6)
     {
-      const int prompt_w = (left_w > 4) ? (left_w - 4) : 1;
+      const int prompt_w = left_w - 4;
       if(filter_mode || filter_str[0] != '\0')
       {
-        int max_f = prompt_w - 26;
-        if(max_f < 1) max_f = 1;
-        mvwprintw(stdscr, top_y + 1, left_x + 2, "Search: [");
-        if(has_colors())
-          wattron(stdscr, COLOR_PAIR(3) | A_BOLD);
-        wprintw(stdscr, "%.*s", max_f, filter_str);
-        if(filter_mode && prompt_w > 11)
-          waddch(stdscr, '_');
-        if(has_colors())
-          wattroff(stdscr, COLOR_PAIR(3) | A_BOLD);
-        if(prompt_w >= 27)
-          wprintw(stdscr, "] (Esc to clear)");
+        if(prompt_w >= 12)
+        {
+          const int show_hint = (prompt_w >= 28);
+          const int overhead = show_hint ? (25 + (filter_mode ? 1 : 0)) : (10 + (filter_mode ? 1 : 0));
+          int max_f = prompt_w - overhead;
+          if(max_f < 1) max_f = 1;
+          mvwprintw(stdscr, top_y + 1, left_x + 2, "Search: [");
+          if(has_colors())
+            wattron(stdscr, COLOR_PAIR(3) | A_BOLD);
+          wprintw(stdscr, "%.*s", max_f, filter_str);
+          if(filter_mode)
+            waddch(stdscr, '_');
+          if(has_colors())
+            wattroff(stdscr, COLOR_PAIR(3) | A_BOLD);
+          if(show_hint)
+            wprintw(stdscr, "] (Esc to clear)");
+          else
+            waddch(stdscr, ']');
+        }
         else
-          waddch(stdscr, ']');
+        {
+          mvwprintw(stdscr, top_y + 1, left_x + 2, "%.*s", prompt_w, filter_str);
+        }
       }
       else
       {

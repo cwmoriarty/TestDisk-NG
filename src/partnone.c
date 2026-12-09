@@ -156,6 +156,7 @@ static const struct systypes none_sys_types[] = {
   {UP_BEOS,	"BeFS"},
   {UP_BTRFS,	"btrfs"},
   {UP_CRAMFS,	"CramFS"},
+  {UP_EROFS,	"EROFS"},
   {UP_EXT2,	"ext2"},
   {UP_EXT3,	"ext3"},
   {UP_EXT4,	"ext4"},
@@ -183,6 +184,7 @@ static const struct systypes none_sys_types[] = {
   {UP_LVM2,	"Linux LVM2"},
   {UP_MD,	"Linux md 0.9 RAID"},
   {UP_MD1,	"Linux md 1.x RAID"},
+  {UP_MINIX,	"Minix"},
   {UP_NETWARE,	"Netware"},
   {UP_NTFS,	"NTFS"},
   {UP_OPENBSD,	"OpenBSD"},
@@ -192,8 +194,11 @@ static const struct systypes none_sys_types[] = {
   {UP_RFS2,	"ReiserFS 3.6"},
   {UP_RFS3,	"ReiserFS 3.x"},
   {UP_RFS4,	"ReiserFS 4"},
+  {UP_ROMFS,	"ROMFS"},
+  {UP_SQUASHFS,	"SquashFS"},
   {UP_SUN,	"Sun"},
   {UP_SYSV4,	"SysV 4"},
+  {UP_UDF,	"UDF"},
   {UP_UFS,	"UFS"},
   {UP_UFS2,	"UFS 2"},
   {UP_UFS_LE,	"UFS - Little Endian"},
@@ -430,6 +435,12 @@ static int check_part_none(disk_t *disk_car,const int verbose,partition_t *parti
       break;
     case UP_CRAMFS:
       ret=check_cramfs(disk_car,partition,verbose);
+      break;
+    case UP_EROFS:
+    case UP_MINIX:
+    case UP_ROMFS:
+    case UP_SQUASHFS:
+    case UP_UDF:
       break;
     case UP_EXT2:
     case UP_EXT3:

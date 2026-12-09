@@ -143,15 +143,19 @@ static int is_linux(const partition_t *partition)
     case UP_BCACHEFS:
     case UP_BTRFS:
     case UP_CRAMFS:
+    case UP_EROFS:
     case UP_EXT2:
     case UP_EXT3:
     case UP_EXT4:
     case UP_F2FS:
     case UP_JFS:
+    case UP_MINIX:
     case UP_RFS:
     case UP_RFS2:
     case UP_RFS3:
     case UP_RFS4:
+    case UP_ROMFS:
+    case UP_SQUASHFS:
     case UP_XFS:
     case UP_XFS2:
     case UP_XFS3:

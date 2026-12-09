@@ -33,8 +33,8 @@ echo " Starting Corrupted-Image and Sanitizer Fuzz Suite"
 echo " Working directory: $TMP_DIR"
 echo "========================================================================"
 
-# Part 1: Compile embedded legacyfs v0.6.0 with ASan and UBSan and run 2,500 mutations
-echo -n "[Fuzz 1/3] Running 2,500 ASan/UBSan in-process legacyfs v0.6.0 mutations... "
+# Part 1: Compile embedded legacyfs v0.6.1 with ASan and UBSan and run 2,500 mutations
+echo -n "[Fuzz 1/3] Running 2,500 ASan/UBSan in-process legacyfs v0.6.1 mutations... "
 
 FUZZ_SRC="$TMP_DIR/fuzz_legacyfs_runner.c"
 FUZZ_BIN="$TMP_DIR/fuzz_legacyfs_runner"
@@ -370,8 +370,8 @@ UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" \
   "$FUZZ_BIN"
 echo "PASSED"
 
-# Part 2: Compile embedded apple-explorer v0.4.0 with ASan and UBSan and run 2,500 mutations
-echo -n "[Fuzz 2/3] Running 2,500 ASan/UBSan in-process apple-explorer v0.4.0 mutations... "
+# Part 2: Compile embedded apple-explorer v0.4.1 with ASan and UBSan and run 2,500 mutations
+echo -n "[Fuzz 2/3] Running 2,500 ASan/UBSan in-process apple-explorer v0.4.1 mutations... "
 
 AEX_FUZZ_SRC="$TMP_DIR/fuzz_aex_runner.c"
 AEX_FUZZ_BIN="$TMP_DIR/fuzz_aex_runner"
@@ -635,7 +635,7 @@ AEX_SRCS=(
   "$AEX_DIR/src/fs_apfs.c"
 )
 
-"$CC_BIN" -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+"$CC_BIN" -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
   -I"$AEX_DIR/include" -I"$AEX_DIR/src" "$AEX_FUZZ_SRC" "${AEX_SRCS[@]}" -o "$AEX_FUZZ_BIN"
 
 ASAN_OPTIONS="detect_leaks=0:halt_on_error=1:abort_on_error=1" \

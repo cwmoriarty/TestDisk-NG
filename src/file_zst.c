@@ -125,7 +125,7 @@ static data_check_t data_check_zst(const unsigned char *buffer, const unsigned i
           if(zstd_valid_block_hdr(&buffer[i + hdr_size], NULL, NULL))
           {
             if(file_recovery->calculated_file_size + (uint64_t)hdr_size >= PHOTOREC_MAX_FILE_SIZE)
-              break;
+              return DC_STOP;
             file_recovery->calculated_file_size += (uint64_t)hdr_size;
             file_recovery->data_check_tmp = ((fhd >> 2) & 1U) | (1U << 2);
             continue;

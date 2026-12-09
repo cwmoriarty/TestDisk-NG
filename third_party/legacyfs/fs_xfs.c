@@ -228,11 +228,8 @@ static int xfs_ext_push(xfs_ext_vec_t *v, const xfs_extent_t *e) {
     return 0;
 }
 
-#define XFS_MAX_BMBT_VISITS 4096U
-
-static int xfs_collect_bmbt_block(legacyfs_t *fs, uint64_t fsb, int depth, unsigned int *visits, xfs_ext_vec_t *vec) {
-    if (depth > 8 || *visits >= XFS_MAX_BMBT_VISITS) return -EIO;
-    (*visits)++;
+static int xfs_collect_bmbt_block(legacyfs_t *fs, uint64_t fsb, int depth, xfs_ext_vec_t *vec) {
+    if (depth > 8) return -EIO;
     const xfs_priv_t *p = (const xfs_priv_t *)fs->priv;
     uint64_t byte_off = xfs_fsb_to_byte(p, fsb);
     if (byte_off == UINT64_MAX) return -EIO;
@@ -273,7 +270,7 @@ static int xfs_collect_bmbt_block(legacyfs_t *fs, uint64_t fsb, int depth, unsig
         size_t ptr_base = hdr_sz + max_ptrs * 8U;
         for (uint16_t i = 0; i < numrecs; i++) {
             uint64_t child_fsb = lfs_be64(blk + ptr_base + (size_t)i * 8U);
-            rc = xfs_collect_bmbt_block(fs, child_fsb, depth + 1, visits, vec);
+            rc = xfs_collect_bmbt_block(fs, child_fsb, depth + 1, vec);
             if (rc != 0) break;
         }
     }
@@ -320,10 +317,9 @@ static int xfs_load_extents(
         size_t max_ptrs = (fork_cap - 4U) / 16U;
         if (numrecs > max_ptrs) numrecs = (uint16_t)max_ptrs;
         size_t ptr_base = 4U + max_ptrs * 8U;
-        unsigned int visits = 0U;
         for (uint16_t i = 0; i < numrecs; i++) {
             uint64_t child_fsb = lfs_be64(fork + ptr_base + (size_t)i * 8U);
-            int rc = xfs_collect_bmbt_block(fs, child_fsb, 1, &visits, vec);
+            int rc = xfs_collect_bmbt_block(fs, child_fsb, 1, vec);
             if (rc != 0) return rc;
         }
         return 0;

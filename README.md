@@ -26,7 +26,7 @@ brew install cwmoriarty/tap/testdisk-ng
 ### Prebuilt Binaries
 Download the archive for macOS (`arm64`) or Linux (`x86_64`) from [Releases](https://github.com/cwmoriarty/TestDisk-NG/releases/latest):
 ```bash
-tar -xzf testdisk-ng-v7.7.1-ng-macos-arm64.tar.gz
+tar -xzf testdisk-ng-v7.7.2-ng-macos-arm64.tar.gz
 sudo ./bin/testdisk-ng
 ```
 
@@ -38,8 +38,8 @@ sudo ./bin/testdisk-ng
 
 ## What It Recovers
 
-- **Apple Drives & Time Machine (`apple-explorer` v0.4.0):** Browse and copy files from Classic HFS, HFS+/HFSX (including `Backups.backupdb` folders), and APFS volumes (including `/Snapshots` and `/Backups` timelines and LZFSE decompression).
-- **Linux, BSD, Flash & Pool Drives (`legacyfs` v0.6.0):** Browse and copy files from `Bcachefs`, `F2FS`, `OpenZFS` (with Zstd and RAID-Z2 Q-parity), `Btrfs`, `XFS`, `ReiserFS`, `UFS/UFS2`, `JFS`, `UDF`, `SquashFS`, `EROFS`, `ISO9660`, `CramFS`, `ROMFS`, `Minix`, and `SysV` partitions.
+- **Apple Drives & Time Machine (`apple-explorer` v0.4.1):** Browse and copy files from Classic HFS, HFS+/HFSX (including `Backups.backupdb` folders), and APFS volumes (including `/Snapshots` and `/Backups` timelines and LZFSE decompression).
+- **Linux, BSD, Flash & Pool Drives (`legacyfs` v0.6.1):** Browse and copy files from `Bcachefs`, `F2FS`, `OpenZFS` (with Zstd and RAID-Z2 Q-parity), `Btrfs`, `XFS`, `ReiserFS`, `UFS/UFS2`, `JFS`, `UDF`, `SquashFS`, `EROFS`, `ISO9660`, `CramFS`, `ROMFS`, `Minix`, and `SysV` partitions.
 - **Standard Partitions & File Carving:** `ext2/3/4`, `FAT`, `exFAT`, `NTFS`, plus `photorec-ng` carving across 300+ formats including `.dng`, `.cr2`, `.cr3`, `.braw`, `.avif`, `.jxl`, `.ivf`, `.zst`, and `.lz4`.
 
 ## Common Commands

@@ -356,8 +356,20 @@ int search_type_16(unsigned char *buffer, disk_t *disk,partition_t *partition,co
     if(le64(zfs->vb_magic)==VDEV_BOOT_MAGIC &&
 	recover_ZFS(disk, zfs, partition, verbose, dump_ind)==0)
       return 1;
-    if(recover_openzfs(disk, partition)==0)
-      return 1;
+    /* OpenZFS vdev_label_t vl_pad2 at +0x2000 is zero-filled when no legacy boot header is present;
+     * check the already-read buffer before issuing an extra +0x4000 pread on every scanned offset. */
+    if(partition->part_offset <= disk->disk_size &&
+       disk->disk_size - partition->part_offset >= 0x40000ULL)
+    {
+      unsigned int z;
+      for(z = 0; z < DEFAULT_SECTOR_SIZE; z++)
+      {
+        if(buffer[z] != 0)
+          break;
+      }
+      if(z == DEFAULT_SECTOR_SIZE && recover_openzfs(disk, partition)==0)
+        return 1;
+    }
   }
 #endif
   return 0;

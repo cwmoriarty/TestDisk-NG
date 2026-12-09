@@ -104,7 +104,7 @@ static data_check_t data_check_lz4(const unsigned char *buffer, const unsigned i
           if(first_bsz == 0U || ((first_bsz & 0x7FFFFFFFU) > 0U && (first_bsz & 0x7FFFFFFFU) <= max_bsz))
           {
             if(file_recovery->calculated_file_size + (uint64_t)hdr_size >= PHOTOREC_MAX_FILE_SIZE)
-              break;
+              return DC_STOP;
             file_recovery->calculated_file_size += (uint64_t)hdr_size;
             file_recovery->data_check_tmp =
                 ((flg >> 4) & 1U) |

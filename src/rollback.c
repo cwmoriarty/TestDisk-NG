@@ -40,6 +40,10 @@
 #include <sys/ioctl.h>
 #include <linux/fs.h>
 #endif
+#if defined(__FreeBSD__) || defined(__DragonFly__)
+#include <sys/ioctl.h>
+#include <sys/disk.h>
+#endif
 #include <sys/stat.h>
 
 #include "types.h"
@@ -86,11 +90,14 @@ static void sanitize_dev_name(const char *dev, char *out, size_t out_sz)
 
 int safety_rollback_backup(disk_t *disk_car, const char *action_desc, char *out_journal_path, size_t path_max)
 {
+  const uint64_t snap_disk_size = (disk_car != NULL && disk_car->disk_real_size > 0)
+      ? disk_car->disk_real_size
+      : (disk_car != NULL ? disk_car->disk_size : 0ULL);
+
   if(disk_car == NULL || disk_car->pread == NULL ||
      disk_car->sector_size < 512U || disk_car->sector_size > 65536U ||
      (disk_car->sector_size & (disk_car->sector_size - 1U)) != 0U ||
-     disk_car->disk_size < disk_car->sector_size ||
-     (disk_car->disk_real_size > 0 && disk_car->disk_real_size < disk_car->sector_size))
+     snap_disk_size < disk_car->sector_size)
   {
     log_error("[SAFETY ROLLBACK] Invalid disk structure, cannot capture snapshot.\n");
     return -1;
@@ -104,7 +111,7 @@ int safety_rollback_backup(disk_t *disk_car, const char *action_desc, char *out_
 
   const unsigned int ss = disk_car->sector_size;
   const uint32_t head_bytes = TD_UNDO_HEAD_SECTORS * ss;
-  const uint64_t aligned_disk_size = (disk_car->disk_size / ss) * ss;
+  const uint64_t aligned_disk_size = (snap_disk_size / ss) * ss;
   uint32_t chunk0_sz = (aligned_disk_size < head_bytes) ? (uint32_t)aligned_disk_size : head_bytes;
 
   unsigned char *chunk0_buf = (unsigned char *)malloc(chunk0_sz);
@@ -184,15 +191,19 @@ int safety_rollback_backup(disk_t *disk_car, const char *action_desc, char *out_
   FILE *fp = (sfd >= 0) ? fdopen(sfd, "wb") : NULL;
   if(fp == NULL && sfd >= 0)
   {
+    int saved_errno = errno;
     close(sfd);
     unlink(filename);
+    errno = saved_errno;
   }
   if(fp == NULL)
   {
-    log_error("[SAFETY ROLLBACK] Failed to create journal file '%s': %s\n", filename, strerror(errno));
+    int saved_errno = errno;
+    log_error("[SAFETY ROLLBACK] Failed to create journal file '%s': %s\n", filename, strerror(saved_errno));
     free(chunk0_buf);
     if(chunk1_buf)
       free(chunk1_buf);
+    errno = saved_errno;
     return -4;
   }
 
@@ -201,7 +212,7 @@ int safety_rollback_backup(disk_t *disk_car, const char *action_desc, char *out_
   memset(&hdr, 0, sizeof(hdr));
   memcpy(hdr.magic, TD_UNDO_MAGIC, TD_UNDO_MAGIC_LEN);
   hdr.timestamp = (uint64_t)now;
-  hdr.disk_size = disk_car->disk_size;
+  hdr.disk_size = snap_disk_size;
   hdr.sector_size = ss;
   if(disk_car->device)
     strncpy(hdr.device, disk_car->device, sizeof(hdr.device) - 1);
@@ -267,21 +278,26 @@ int safety_rollback_backup(disk_t *disk_car, const char *action_desc, char *out_
 
   if(fflush(fp) != 0)
   {
-    log_error("[SAFETY ROLLBACK] Failed flushing journal file '%s': %s\n", filename, strerror(errno));
+    int saved_errno = errno;
+    log_error("[SAFETY ROLLBACK] Failed flushing journal file '%s': %s\n", filename, strerror(saved_errno));
     fclose(fp);
     unlink(filename);
+    errno = saved_errno;
     return -8;
   }
 #if defined(HAVE_FSYNC)
   if(fsync(fileno(fp)) != 0)
   {
-    log_warning("[SAFETY ROLLBACK] fsync warning for '%s': %s\n", filename, strerror(errno));
+    int saved_errno = errno;
+    log_warning("[SAFETY ROLLBACK] fsync warning for '%s': %s\n", filename, strerror(saved_errno));
   }
 #endif
   if(fclose(fp) != 0)
   {
-    log_error("[SAFETY ROLLBACK] Failed closing journal file '%s': %s\n", filename, strerror(errno));
+    int saved_errno = errno;
+    log_error("[SAFETY ROLLBACK] Failed closing journal file '%s': %s\n", filename, strerror(saved_errno));
     unlink(filename);
+    errno = saved_errno;
     return -9;
   }
 
@@ -479,14 +495,18 @@ int testdisk_rollback_restore(const char *undo_filename, const char *override_de
   }
 
   /* Open target device without following symlinks */
-  int target_flags = O_RDWR | O_SYNC;
+  int target_flags = O_RDWR;
+#ifdef O_SYNC
+  target_flags |= O_SYNC;
+#endif
 #ifdef O_NOFOLLOW
   target_flags |= O_NOFOLLOW;
 #endif
   int fd = open(target_dev, target_flags);
   if(fd < 0)
   {
-    fprintf(stderr, "\nError: Cannot open target device '%s' for writing: %s\n", target_dev, strerror(errno));
+    int saved_errno = errno;
+    fprintf(stderr, "\nError: Cannot open target device '%s' for writing: %s\n", target_dev, strerror(saved_errno));
 #if defined(HAVE_GETEUID) && !defined(__CYGWIN__) && !defined(__MINGW32__) && !defined(DJGPP)
     if(geteuid() != 0)
     {
@@ -494,10 +514,12 @@ int testdisk_rollback_restore(const char *undo_filename, const char *override_de
     }
 #endif
     for(uint32_t k = 0; k < hdr.num_chunks; k++) free(chunks[k].data);
+    errno = saved_errno;
     return -13;
   }
 
   /* Verify target capacity & sector size match the journal to prevent wrong-disk overwrites */
+  int target_is_chr = 0;
   {
     struct stat st_target;
     uint64_t target_size = 0;
@@ -505,11 +527,14 @@ int testdisk_rollback_restore(const char *undo_filename, const char *override_de
     int have_size = 0;
     if(fstat(fd, &st_target) != 0)
     {
-      fprintf(stderr, "\nError: Cannot stat target '%s': %s\n", target_dev, strerror(errno));
+      int saved_errno = errno;
+      fprintf(stderr, "\nError: Cannot stat target '%s': %s\n", target_dev, strerror(saved_errno));
       close(fd);
       for(uint32_t k = 0; k < hdr.num_chunks; k++) free(chunks[k].data);
+      errno = saved_errno;
       return -15;
     }
+    target_is_chr = S_ISCHR(st_target.st_mode) ? 1 : 0;
     if((override_device == NULL || *override_device == '\0') &&
        strncmp(hdr.device, "/dev/", 5) == 0 &&
        !S_ISBLK(st_target.st_mode) && !S_ISCHR(st_target.st_mode))
@@ -549,7 +574,30 @@ int testdisk_rollback_restore(const char *undo_filename, const char *override_de
           target_ss = (uint32_t)ss_linux;
       }
 #endif
+#elif defined(DIOCGMEDIASIZE)
+      off_t media_sz = 0;
+      if(ioctl(fd, DIOCGMEDIASIZE, &media_sz) == 0 && media_sz > 0)
+      {
+        target_size = (uint64_t)media_sz;
+        have_size = 1;
+      }
+#ifdef DIOCGSECTORSIZE
+      {
+        unsigned int bsd_ss = 0;
+        if(ioctl(fd, DIOCGSECTORSIZE, &bsd_ss) == 0 && bsd_ss > 0)
+          target_ss = (uint32_t)bsd_ss;
+      }
 #endif
+#endif
+      if(!have_size)
+      {
+        off_t end_off = lseek(fd, 0, SEEK_END);
+        if(end_off > 0)
+        {
+          target_size = (uint64_t)end_off;
+          have_size = 1;
+        }
+      }
     }
     else
     {
@@ -561,12 +609,16 @@ int testdisk_rollback_restore(const char *undo_filename, const char *override_de
 
     if(!have_size)
     {
+#if defined(__APPLE__) || defined(__linux__)
       fprintf(stderr, "\nError: Could not verify size of target device '%s'; aborting for safety.\n", target_dev);
       close(fd);
       for(uint32_t k = 0; k < hdr.num_chunks; k++) free(chunks[k].data);
       return -15;
+#else
+      fprintf(stderr, "\nWarning: Could not query size of target device '%s' on this platform; proceeding with recorded bounds.\n", target_dev);
+#endif
     }
-    if(target_size != hdr.disk_size)
+    else if(target_size != hdr.disk_size)
     {
       fprintf(stderr, "\nError: Target size mismatch on '%s' (target=%llu bytes, journal=%llu bytes).\n"
                       "Refusing to overwrite what may be a different disk or renumbered device!\n",
@@ -598,14 +650,16 @@ int testdisk_rollback_restore(const char *undo_filename, const char *override_de
       ssize_t w = pwrite(fd, chunks[i].data + total_written, sz - total_written, (off_t)(off + total_written));
       if(w < 0)
       {
-        if(errno == EINTR)
+        int saved_errno = errno;
+        if(saved_errno == EINTR)
           continue;
         fprintf(stderr, "Error: Failed writing chunk %u at LBA offset %llu: %s\n",
-                i, (unsigned long long)((off + total_written) / hdr.sector_size), strerror(errno));
+                i, (unsigned long long)((off + total_written) / hdr.sector_size), strerror(saved_errno));
         if(i > 0 || total_written > 0)
           fprintf(stderr, "CRITICAL WARNING: Earlier chunk(s) were already written to '%s'!\n", target_dev);
         close(fd);
         for(uint32_t k = 0; k < hdr.num_chunks; k++) free(chunks[k].data);
+        errno = saved_errno;
         return -14;
       }
       if(w == 0)
@@ -628,20 +682,29 @@ int testdisk_rollback_restore(const char *undo_filename, const char *override_de
 #if defined(HAVE_FSYNC)
   if(fsync(fd) != 0)
   {
-    fprintf(stderr, "Error: fsync() failed on '%s': %s\n", target_dev, strerror(errno));
-    sync_failed = 1;
+    int fsync_err = errno;
+    if(!(target_is_chr && (fsync_err == EINVAL || fsync_err == ENOTSUP || fsync_err == ENOTTY)))
+    {
+      fprintf(stderr, "Error: fsync() failed on '%s': %s\n", target_dev, strerror(fsync_err));
+      sync_failed = 1;
+    }
   }
 #endif
 #ifdef __APPLE__
-  if(fcntl(fd, F_FULLFSYNC) != 0 && errno != ENOTSUP && errno != EINVAL && errno != ENOTTY)
+  if(fcntl(fd, F_FULLFSYNC) != 0)
   {
-    fprintf(stderr, "Error: F_FULLFSYNC failed on '%s': %s\n", target_dev, strerror(errno));
-    sync_failed = 1;
+    int ff_err = errno;
+    if(ff_err != ENOTSUP && ff_err != EINVAL && ff_err != ENOTTY)
+    {
+      fprintf(stderr, "Error: F_FULLFSYNC failed on '%s': %s\n", target_dev, strerror(ff_err));
+      sync_failed = 1;
+    }
   }
 #endif
   if(close(fd) != 0)
   {
-    fprintf(stderr, "Error: close() failed on '%s': %s\n", target_dev, strerror(errno));
+    int close_err = errno;
+    fprintf(stderr, "Error: close() failed on '%s': %s\n", target_dev, strerror(close_err));
     sync_failed = 1;
   }
 

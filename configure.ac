@@ -2,7 +2,7 @@
 # Process this file with autoconf to produce a configure script.
 
 AC_PREREQ([2.59])
-AC_INIT([testdisk-ng],[7.7.1],[oss@cwmoriarty.com])
+AC_INIT([testdisk-ng],[7.7.2],[oss@cwmoriarty.com])
 AC_LANG(C)
 sinclude(acx_pthread.m4)
 sinclude(mkdir.m4)
@@ -840,6 +840,15 @@ if test "x$with_apple_explorer" != "xno"; then
   APPLE_EXPLORER_LIBS="../third_party/apple_explorer/libappleexplorer.a"
   CPPFLAGS="$CPPFLAGS $APPLE_EXPLORER_CFLAGS"
   testdisk_LDADD="$APPLE_EXPLORER_LIBS $testdisk_LDADD"
+  if test "$win_target" != "yes"; then
+    SAVE_LIBS="$LIBS"
+    AC_SEARCH_LIBS([pthread_mutex_init], [pthread], [
+      if test "x$ac_cv_search_pthread_mutex_init" != "xnone required"; then
+        testdisk_LDADD="$testdisk_LDADD $ac_cv_search_pthread_mutex_init"
+      fi
+    ])
+    LIBS="$SAVE_LIBS"
+  fi
   have_apple_explorer=yes
 fi
 AC_SUBST(APPLE_EXPLORER_CFLAGS)

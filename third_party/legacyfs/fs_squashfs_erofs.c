@@ -21,10 +21,6 @@ typedef struct {
     uint64_t dir_table_start;
     uint64_t frag_table_start;
     uint32_t frag_count;
-    /* 1-entry decompressed data block cache */
-    uint64_t cache_blk_off;
-    uint8_t *cache_buf;
-    int cache_valid;
 } sqfs_priv_t;
 
 static int sqfs_decompress_buf(uint16_t comp, const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_cap, size_t *out_len) {
@@ -124,12 +120,8 @@ static int sqfs_mount(legacyfs_t *fs) {
 }
 
 static void sqfs_unmount(legacyfs_t *fs) {
-    if (fs->priv) {
-        sqfs_priv_t *p = (sqfs_priv_t *)fs->priv;
-        free(p->cache_buf);
-        free(p);
-        fs->priv = NULL;
-    }
+    free(fs->priv);
+    fs->priv = NULL;
 }
 
 static uint64_t sqfs_root_ino(const legacyfs_t *fs) {
@@ -379,7 +371,7 @@ static int sqfs_read_fragment(legacyfs_t *fs, uint32_t frag_idx, uint32_t frag_o
 }
 
 static int sqfs_read(legacyfs_t *fs, uint64_t ino, uint64_t offset, size_t length, void *buffer, size_t *out_read) {
-    sqfs_priv_t *p = (sqfs_priv_t *)fs->priv;
+    const sqfs_priv_t *p = (const sqfs_priv_t *)fs->priv;
     sqfs_inode_t si;
     int rc = sqfs_load_inode(fs, ino, &si);
     if (rc != 0) return rc;
@@ -443,8 +435,6 @@ static int sqfs_read(legacyfs_t *fs, uint64_t ino, uint64_t offset, size_t lengt
             int uncomp = (raw_sz & 0x01000000U) != 0;
             if (dsz == 0) {
                 memset(dst + done, 0, chunk);
-            } else if (p->cache_valid && p->cache_buf && p->cache_blk_off == disk_cursor) {
-                memcpy(dst + done, p->cache_buf + boff, chunk);
             } else {
                 if (dsz > p->block_size * 2U) { rc = -EIO; break; }
                 rc = lfs_read_bytes(fs, disk_cursor, dsz, cbuf);
@@ -459,14 +449,6 @@ static int sqfs_read(legacyfs_t *fs, uint64_t ino, uint64_t offset, size_t lengt
                     if (rc != 0) break;
                 }
                 memcpy(dst + done, ubuf + boff, chunk);
-                if (!p->cache_buf) {
-                    p->cache_buf = (uint8_t *)malloc(p->block_size);
-                }
-                if (p->cache_buf) {
-                    memcpy(p->cache_buf, ubuf, p->block_size);
-                    p->cache_blk_off = disk_cursor;
-                    p->cache_valid = 1;
-                }
             }
         } else {
             /* Tail stored in fragment */
@@ -682,11 +664,11 @@ static int erofs_readdir(legacyfs_t *fs, uint64_t dir_ino, legacyfs_readdir_cb c
             uint64_t child_nid = lfs_le64(de + 0);
             uint16_t noff = lfs_le16(de + 8);
             uint8_t ft_raw = de[10];
-            size_t nend = (i + 1U < count) ? (size_t)lfs_le16(blk + (size_t)(i + 1U) * 12U + 8U) : got;
-            if ((size_t)noff >= got || nend > got || nend <= (size_t)noff) continue;
+            uint16_t nend = (i + 1U < count) ? lfs_le16(blk + (size_t)(i + 1U) * 12U + 8U) : (uint16_t)got;
+            if (noff >= got || nend > got || nend <= noff) continue;
 
             size_t nlen = 0;
-            size_t max_n = nend - (size_t)noff;
+            size_t max_n = (size_t)(nend - noff);
             while (nlen < max_n && nlen < 255U && blk[noff + nlen] != 0) {
                 nlen++;
             }

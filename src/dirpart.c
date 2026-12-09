@@ -52,37 +52,74 @@
 #include "log.h"
 #include "log_part.h"
 
+static dir_partition_t dir_part_merge_err(const dir_partition_t cur, const dir_partition_t next)
+{
+  if(next==DIR_PART_OK || cur==DIR_PART_OK)
+    return DIR_PART_OK;
+  if(cur==DIR_PART_EIO || next==DIR_PART_EIO)
+    return DIR_PART_EIO;
+  if(cur==DIR_PART_ENOSYS || next==DIR_PART_ENOSYS)
+    return DIR_PART_ENOSYS;
+  return DIR_PART_ENOIMP;
+}
+
 static dir_partition_t dir_partition_init(disk_t *disk, const partition_t *partition, const int verbose, const int expert, dir_data_t *dir_data)
 {
   dir_partition_t res=DIR_PART_ENOIMP;
+  int tried_fat=0;
+  int tried_ntfs=0;
+  int tried_exfat=0;
+  int tried_ext2=0;
+  int tried_reiser=0;
   int tried_legacyfs=0;
   int tried_apple=0;
+  dir_partition_t fat_prev=DIR_PART_ENOIMP;
+  dir_partition_t ntfs_prev=DIR_PART_ENOIMP;
+  dir_partition_t exfat_prev=DIR_PART_ENOIMP;
+  dir_partition_t ext2_prev=DIR_PART_ENOIMP;
+  dir_partition_t reiser_prev=DIR_PART_ENOIMP;
   dir_partition_t lfs_prev=DIR_PART_ENOIMP;
   dir_partition_t aex_prev=DIR_PART_ENOIMP;
   if(is_part_fat(partition))
-    res=dir_partition_fat_init(disk, partition, dir_data, verbose);
+  {
+    tried_fat=1;
+    fat_prev=dir_partition_fat_init(disk, partition, dir_data, verbose);
+    res=dir_part_merge_err(res, fat_prev);
+  }
   else if(is_part_ntfs(partition))
   {
-    res=dir_partition_ntfs_init(disk, partition, dir_data, verbose, expert);
+    tried_ntfs=1;
+    ntfs_prev=dir_partition_ntfs_init(disk, partition, dir_data, verbose, expert);
+    res=dir_part_merge_err(res, ntfs_prev);
     if(res!=DIR_PART_OK)
-      res=dir_partition_exfat_init(disk, partition, dir_data, verbose);
+    {
+      tried_exfat=1;
+      exfat_prev=dir_partition_exfat_init(disk, partition, dir_data, verbose);
+      res=dir_part_merge_err(res, exfat_prev);
+    }
   }
   else if(is_part_linux(partition))
   {
-    res=dir_partition_ext2_init(disk, partition, dir_data, verbose);
+    tried_ext2=1;
+    ext2_prev=dir_partition_ext2_init(disk, partition, dir_data, verbose);
+    res=dir_part_merge_err(res, ext2_prev);
     if(res!=DIR_PART_OK)
-      res=dir_partition_reiser_init(disk, partition, dir_data, verbose);
+    {
+      tried_reiser=1;
+      reiser_prev=dir_partition_reiser_init(disk, partition, dir_data, verbose);
+      res=dir_part_merge_err(res, reiser_prev);
+    }
     if(res!=DIR_PART_OK)
     {
       tried_legacyfs=1;
       lfs_prev=dir_partition_legacyfs_init(disk, partition, dir_data, verbose);
-      res=lfs_prev;
+      res=dir_part_merge_err(res, lfs_prev);
     }
     if(res!=DIR_PART_OK)
     {
       tried_apple=1;
       aex_prev=dir_partition_apple_init(disk, partition, dir_data, verbose);
-      res=aex_prev;
+      res=dir_part_merge_err(res, aex_prev);
     }
   }
   if(res==DIR_PART_OK)
@@ -97,28 +134,38 @@ static dir_partition_t dir_partition_init(disk_t *disk, const partition_t *parti
     case UP_FAT12:
     case UP_FAT16:
     case UP_FAT32:
-      return dir_partition_fat_init(disk, partition, dir_data, verbose);
+      return tried_fat ? fat_prev : dir_partition_fat_init(disk, partition, dir_data, verbose);
     case UP_EXT4:
     case UP_EXT3:
     case UP_EXT2:
-      return dir_partition_ext2_init(disk, partition, dir_data, verbose);
+      return tried_ext2 ? ext2_prev : dir_partition_ext2_init(disk, partition, dir_data, verbose);
     case UP_RFS:
     case UP_RFS2:
     case UP_RFS3:
-      res=dir_partition_reiser_init(disk, partition, dir_data, verbose);
-      if(res!=DIR_PART_OK)
-        res=tried_legacyfs ? lfs_prev : dir_partition_legacyfs_init(disk, partition, dir_data, verbose);
-      return res;
+      {
+        const dir_partition_t rfs_res=tried_reiser ? reiser_prev : dir_partition_reiser_init(disk, partition, dir_data, verbose);
+        if(rfs_res==DIR_PART_OK)
+          return DIR_PART_OK;
+        {
+          const dir_partition_t lfs_res=tried_legacyfs ? lfs_prev : dir_partition_legacyfs_init(disk, partition, dir_data, verbose);
+          return dir_part_merge_err(rfs_res, lfs_res);
+        }
+      }
     case UP_BCACHEFS:
     case UP_BTRFS:
     case UP_CRAMFS:
+    case UP_EROFS:
     case UP_F2FS:
     case UP_FREEBSD:
     case UP_ISO:
     case UP_JFS:
+    case UP_MINIX:
     case UP_OPENBSD:
+    case UP_ROMFS:
+    case UP_SQUASHFS:
     case UP_SUN:
     case UP_SYSV4:
+    case UP_UDF:
     case UP_UFS:
     case UP_UFS2:
     case UP_UFS_LE:
@@ -131,9 +178,9 @@ static dir_partition_t dir_partition_init(disk_t *disk, const partition_t *parti
     case UP_ZFS:
       return tried_legacyfs ? lfs_prev : dir_partition_legacyfs_init(disk, partition, dir_data, verbose);
     case UP_NTFS:
-      return dir_partition_ntfs_init(disk, partition, dir_data, verbose, expert);
+      return tried_ntfs ? ntfs_prev : dir_partition_ntfs_init(disk, partition, dir_data, verbose, expert);
     case UP_EXFAT:
-      return dir_partition_exfat_init(disk, partition, dir_data, verbose);
+      return tried_exfat ? exfat_prev : dir_partition_exfat_init(disk, partition, dir_data, verbose);
     default:
       {
         if(!tried_apple)
@@ -141,12 +188,14 @@ static dir_partition_t dir_partition_init(disk_t *disk, const partition_t *parti
           const dir_partition_t aex_res=dir_partition_apple_init(disk, partition, dir_data, verbose);
           if(aex_res==DIR_PART_OK)
             return DIR_PART_OK;
+          res=dir_part_merge_err(res, aex_res);
         }
         if(!tried_legacyfs)
         {
           const dir_partition_t lfs_res=dir_partition_legacyfs_init(disk, partition, dir_data, verbose);
           if(lfs_res==DIR_PART_OK)
             return DIR_PART_OK;
+          res=dir_part_merge_err(res, lfs_res);
         }
         return res;
       }

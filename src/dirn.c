@@ -53,7 +53,7 @@ typedef enum { CD_FINISHED = 0, CD_STOPPED = 1, CD_NOSPACE = 2 } copy_dir_t;
 static copy_dir_t copy_dir(WINDOW *window, disk_t *disk, const partition_t *partition, dir_data_t *dir_data, const file_info_t *dir, unsigned int *copy_ok, unsigned int *copy_bad);
 static copy_dir_t copy_selection(file_info_t*dir_list, WINDOW *window, disk_t *disk, const partition_t *partition, dir_data_t *dir_data, unsigned int *copy_ok, unsigned int *copy_bad);
 
-#define INTER_DIR (LINES-25+15)
+#define INTER_DIR ((LINES > 11) ? (LINES - 10) : 1)
 #define MAX_DIR_NBR 256
 
 static int copy_progress(WINDOW *window, const unsigned int copy_ok, const unsigned int copy_bad)
@@ -112,7 +112,11 @@ static long int dir_aff_ncurses(disk_t *disk, const partition_t *partition, dir_
     int pos_num=0;
     struct td_list_head *pos=dir_list->list.next;
     const int old_LINES=LINES;
+    const int old_COLS=COLS;
     unsigned int status=FILE_STATUS_MARKED;
+#if defined(NCURSES_VERSION) || defined(HAVE_WRESIZE)
+    wresize(window, LINES, COLS);
+#endif
     aff_copy(window);
     wmove(window,3,0);
     aff_part(window, AFF_PART_ORDER|AFF_PART_STATUS, disk, partition);
@@ -244,22 +248,26 @@ static long int dir_aff_ncurses(disk_t *disk, const partition_t *partition, dir_
       }
 
       /* Bottom status & hint bars */
-      wmove(window, LINES-3, 0);
-      wclrtoeol(window);
-      if(g_copy_status_msg[0] != '\0')
+      if(LINES >= 4)
       {
-	if(has_colors())
-	  wattrset(window, A_BOLD | COLOR_PAIR(g_copy_status_err ? 1 : 2));
-	else
-	  wattrset(window, A_BOLD);
-	mvwprintw(window, LINES-3, 2, "%.*s", (COLS > 4 ? COLS - 4 : 1), g_copy_status_msg);
-	wattrset(window, COLOR_PAIR(0));
+	wmove(window, LINES-3, 0);
+	wclrtoeol(window);
+	if(g_copy_status_msg[0] != '\0')
+	{
+	  if(has_colors())
+	    wattrset(window, A_BOLD | COLOR_PAIR(g_copy_status_err ? 1 : 2));
+	  else
+	    wattrset(window, A_BOLD);
+	  mvwprintw(window, LINES-3, 2, "%.*s", (COLS > 4 ? COLS - 4 : 1), g_copy_status_msg);
+	  wattrset(window, COLOR_PAIR(0));
+	}
       }
 
-      wmove(window, LINES-2, 0);
-      wclrtoeol(window);
+      if(LINES >= 3)
       {
 	char hint_buf[160];
+	wmove(window, LINES-2, 0);
+	wclrtoeol(window);
 	snprintf(hint_buf, sizeof(hint_buf),
 	         "  %s | Mark: ':' item, 'a' all | Copy: 'c' item, 'C' marked",
 	         ((dir_data->capabilities & CAPA_LIST_DELETED) != 0) ?
@@ -281,6 +289,14 @@ static long int dir_aff_ncurses(disk_t *disk, const partition_t *partition, dir_
       g_copy_status_msg[0] = '\0';
       switch(car)
       {
+#ifdef KEY_RESIZE
+	case KEY_RESIZE:
+#if defined(NCURSES_VERSION) || defined(HAVE_WRESIZE)
+	  wresize(window, LINES, COLS);
+#endif
+	  wclear(window);
+	  break;
+#endif
 	case key_ESC:
 	case 'q':
 	case 'M':
@@ -613,7 +629,7 @@ static long int dir_aff_ncurses(disk_t *disk, const partition_t *partition, dir_
 	if(pos_num>=offset+INTER_DIR)
 	  offset=pos_num-INTER_DIR+1;
       }
-    } while(quit==0 && old_LINES==LINES);
+    } while(quit==0 && old_LINES==LINES && old_COLS==COLS);
   } while(quit==0);
   return -1;
 }
