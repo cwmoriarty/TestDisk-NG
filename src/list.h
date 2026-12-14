@@ -22,6 +22,8 @@
 #ifndef _LIST_H
 #define _LIST_H
 
+#include <stddef.h>
+
 /*
  * These are non-NULL pointers that will result in page faults
  * under normal circumstances, used to verify that nobody uses
@@ -372,10 +374,10 @@ static inline void td_list_splice_init(struct td_list_head *list,
  * @member:	the name of the td_list_struct within the struct.
  */
 #define td_list_entry(ptr, type, member) \
-	((type *)((char *)(ptr)-(size_t)(&((type *)0)->member)))
+	((type *)(void *)((char *)(ptr) - offsetof(type, member)))
 
 #define td_list_entry_const(ptr, type, member) \
-	((type *)((const char *)(ptr)-(size_t)(&((type *)0)->member)))
+	((type *)(const void *)((const char *)(ptr) - offsetof(type, member)))
 
 /**
  * __td_list_for_each	-	iterate over a list

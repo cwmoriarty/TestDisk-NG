@@ -599,8 +599,10 @@ static int header_check_gpg(const unsigned char *buffer, const unsigned int buff
     {
       if(tag==OPENPGP_TAG_PUBKEY_ENC_SESSION_KEY)
       {
-	const uint16_t *mpi_ptr=(const uint16_t *)&buffer[i+1+8+1];
-	const int len=is_valid_mpi(*mpi_ptr);
+	uint16_t mpi_val;
+	int len;
+	memcpy(&mpi_val, &buffer[i+1+8+1], sizeof(mpi_val));
+	len=is_valid_mpi(mpi_val);
 	/* uint8_t  version	must be 3
 	 * uint64_t pub_key_id
 	 * uint8_t  pub_key_algo
@@ -614,7 +616,7 @@ static int header_check_gpg(const unsigned char *buffer, const unsigned int buff
 	      buffer[i], buffer[i+1+8],
 	      buffer[i+1], buffer[i+2], buffer[i+3], buffer[i+4],
 	      buffer[i+5], buffer[i+6], buffer[i+7], buffer[i+8]);
-	  log_info(" data: [ %u bits]\n", be16(*mpi_ptr));
+	  log_info(" data: [ %u bits]\n", be16(mpi_val));
 #endif
 	  if(offset_mpi +2 > length)
 	    return 0;
@@ -623,10 +625,10 @@ static int header_check_gpg(const unsigned char *buffer, const unsigned int buff
 	  {
 	    int len2;
 	    /*@ assert 0 <= offset_mpi + 2 <= buffer_size; */
-	    mpi_ptr=(const uint16_t *)&buffer[offset_mpi];
-	    len2=is_valid_mpi(*mpi_ptr);
+	    memcpy(&mpi_val, &buffer[offset_mpi], sizeof(mpi_val));
+	    len2=is_valid_mpi(mpi_val);
 #ifdef DEBUG_GPG
-	    log_info(" data: [ %u bits]\n", be16(*mpi_ptr));
+	    log_info(" data: [ %u bits]\n", be16(mpi_val));
 #endif
 	    if(len2 <= 0)
 	      return 0;

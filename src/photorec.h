@@ -42,6 +42,7 @@ struct ph_options
   unsigned int expert;
   unsigned int lowmem;
   int verbose;
+  int json_output;
   file_enable_t *list_file_format;
 };
 

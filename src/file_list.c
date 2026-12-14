@@ -532,6 +532,9 @@ extern const file_hint_t file_hint_jpg;
 #if !defined(SINGLE_FORMAT) || defined(SINGLE_FORMAT_jsonlz4)
 extern const file_hint_t file_hint_jsonlz4;
 #endif
+#if !defined(SINGLE_FORMAT) || defined(SINGLE_FORMAT_jxl)
+extern const file_hint_t file_hint_jxl;
+#endif
 #if !defined(SINGLE_FORMAT) || defined(SINGLE_FORMAT_kdb)
 extern const file_hint_t file_hint_kdb;
 #endif
@@ -1593,6 +1596,9 @@ file_enable_t array_file_enable[]=
 #endif
 #if !defined(SINGLE_FORMAT) || defined(SINGLE_FORMAT_jsonlz4)
   { .enable=0, .file_hint=&file_hint_jsonlz4  },
+#endif
+#if !defined(SINGLE_FORMAT) || defined(SINGLE_FORMAT_jxl)
+  { .enable=0, .file_hint=&file_hint_jxl  },
 #endif
 #if !defined(SINGLE_FORMAT) || defined(SINGLE_FORMAT_kdb)
   { .enable=0, .file_hint=&file_hint_kdb  },

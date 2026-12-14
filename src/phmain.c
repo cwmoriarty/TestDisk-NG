@@ -90,6 +90,7 @@
 #include "pdiskseln.h"
 #include "nodisk.h"
 #include "dfxml.h"
+#include "json_out.h"
 
 volatile sig_atomic_t need_to_stop=0;
 extern file_enable_t array_file_enable[];
@@ -133,11 +134,13 @@ static void sighup_hdlr(int sig)
 
 static void display_help(void)
 {
-  printf("\nUsage: photorec-ng [/log] [/debug] [/d recup_dir] [file.dd|file.e01|device]\n"\
+  printf("\nUsage: photorec-ng [/log] [/debug] [/d recup_dir] [/list] [--json] [file.dd|file.e01|device]\n"\
       "       photorec-ng /version\n" \
       "\n" \
       "/log          : create a photorec.log file\n" \
       "/debug        : add debug information\n" \
+      "/list         : display current disks and partitions\n" \
+      "--json        : output machine-readable JSON (with /list or /cmd)\n" \
       "\n" \
       "PhotoRec-NG searches for various file formats (JPEG, Office...). It stores files\n" \
       "in the recup_dir directory.\n");
@@ -177,11 +180,17 @@ int main( int argc, char **argv )
 #endif
   int create_log=TD_LOG_NONE;
   int run_setlocale=1;
+  int do_list=0;
   int testdisk_mode=TESTDISK_O_RDONLY|TESTDISK_O_READAHEAD_32K;
   list_disk_t *element_disk;
   const char *logfile="photorec.log";
   int log_opened=0;
   int log_errno=0;
+#ifdef HAVE_NCURSES
+  SCREEN *json_screen=NULL;
+  FILE *json_devnull_out=NULL;
+  FILE *json_devnull_in=NULL;
+#endif
   struct ph_options options={
     .paranoid=1,
     .keep_corrupted_file=0,
@@ -189,6 +198,7 @@ int main( int argc, char **argv )
     .expert=0,
     .lowmem=0,
     .verbose=0,
+    .json_output=0,
     .list_file_format=array_file_enable
   };
   struct ph_param params;
@@ -229,7 +239,16 @@ int main( int argc, char **argv )
   }
 #endif
 #ifndef DISABLED_FOR_FRAMAC
-  printf("PhotoRec-NG %s, Data Recovery Utility, %s\nChristophe GRENIER <grenier@cgsecurity.org>\nhttps://www.cgsecurity.org\nChristopher W Moriarty <oss@cwmoriarty.com>\n",VERSION,TESTDISKDATE);
+  for(i=1;i<argc;i++)
+  {
+    if(strcmp(argv[i],"--json")==0 || strcmp(argv[i],"/json")==0 || strcmp(argv[i],"-json")==0)
+    {
+      options.json_output=1;
+      break;
+    }
+  }
+  if(!options.json_output)
+    printf("PhotoRec-NG %s, Data Recovery Utility, %s\nChristophe GRENIER <grenier@cgsecurity.org>\nhttps://www.cgsecurity.org\nChristopher W Moriarty <oss@cwmoriarty.com>\n",VERSION,TESTDISKDATE);
 #endif
 #if defined(DISABLED_FOR_FRAMAC)
   argc=4;
@@ -310,6 +329,10 @@ int main( int argc, char **argv )
     }
     else if((strcmp(argv[i],"/nosetlocale")==0) || (strcmp(argv[i],"-nosetlocale")==0))
       run_setlocale=0;
+    else if((strcmp(argv[i],"--json")==0) || (strcmp(argv[i],"/json")==0) || (strcmp(argv[i],"-json")==0))
+      options.json_output=1;
+    else if((strcmp(argv[i],"/list")==0) || (strcmp(argv[i],"-list")==0) || (strcmp(argv[i],"--list")==0))
+      do_list=1;
     else
 #endif
     if(strcmp(argv[i],"/cmd")==0)
@@ -339,7 +362,7 @@ int main( int argc, char **argv )
 	/*@ assert disk_car == \null || valid_disk(disk_car); */
         if(disk_car==NULL)
         {
-          printf("\nUnable to open file or device %s: %s\n", params.cmd_device, strerror(errno));
+          fprintf(options.json_output ? stderr : stdout, "\nUnable to open file or device %s: %s\n", params.cmd_device, strerror(errno));
 	  free(params.recup_dir);
 	  return 1;
         }
@@ -358,7 +381,7 @@ int main( int argc, char **argv )
       /*@ assert  valid_disk(disk_car); */
       if(disk_car==NULL)
       {
-        printf("\nUnable to open file or device %s: %s\n", argv[i], strerror(errno));
+        fprintf(options.json_output ? stderr : stdout, "\nUnable to open file or device %s: %s\n", argv[i], strerror(errno));
 	free(params.recup_dir);
 	return 1;
       }
@@ -390,9 +413,65 @@ int main( int argc, char **argv )
 #endif
   if(create_log!=TD_LOG_NONE && log_opened==0)
     log_opened=log_open_default(logfile, create_log, &log_errno);
+#ifndef DISABLED_FOR_FRAMAC
+  if(do_list!=0)
+  {
+    int res=0;
+    if(options.json_output)
+    {
+      res=json_print_disk_list(stdout, "photorec-ng", list_disk, testdisk_mode, 0, options.verbose);
+    }
+    else
+    {
+      if(list_disk==NULL)
+        list_disk=hd_parse(list_disk, options.verbose, testdisk_mode);
+      hd_update_all_geometry(list_disk, options.verbose);
+      for(element_disk=list_disk; element_disk!=NULL; element_disk=element_disk->next)
+      {
+        if(element_disk->disk->description!=NULL)
+          printf("%s\n", element_disk->disk->description(element_disk->disk));
+      }
+      delete_list_disk(list_disk);
+    }
+    free(params.recup_dir);
+    log_close();
+    return res;
+  }
+#endif
 #ifdef HAVE_NCURSES
   /* ncurses need locale for correct unicode support */
-  if(start_ncurses("PhotoRec-NG", argv[0]))
+  if(options.json_output && params.cmd_run!=NULL)
+  {
+#if !defined(DJGPP) && !defined(__MINGW32__)
+    json_devnull_out=fopen("/dev/null", "w");
+    json_devnull_in=fopen("/dev/null", "r");
+    if(json_devnull_out!=NULL && json_devnull_in!=NULL)
+      json_screen=newterm("dumb", json_devnull_out, json_devnull_in);
+    if(json_screen==NULL)
+    {
+      fprintf(stderr, "Unable to initialize headless terminal for --json mode.\n");
+      if(json_devnull_out!=NULL)
+        fclose(json_devnull_out);
+      if(json_devnull_in!=NULL)
+        fclose(json_devnull_in);
+      delete_list_disk(list_disk);
+      free(params.recup_dir);
+      log_close();
+      return 1;
+    }
+    noecho();
+    nonl();
+    cbreak();
+#else
+    if(start_ncurses("PhotoRec-NG", argv[0]))
+    {
+      free(params.recup_dir);
+      log_close();
+      return 1;
+    }
+#endif
+  }
+  else if(start_ncurses("PhotoRec-NG", argv[0]))
   {
     free(params.recup_dir);
     log_close();
@@ -486,6 +565,23 @@ int main( int argc, char **argv )
 #endif
 #ifdef HAVE_NCURSES
   end_ncurses();
+  if(json_screen!=NULL)
+  {
+#ifdef HAVE_DELSCREEN
+    delscreen(json_screen);
+#endif
+    json_screen=NULL;
+  }
+  if(json_devnull_out!=NULL)
+  {
+    fclose(json_devnull_out);
+    json_devnull_out=NULL;
+  }
+  if(json_devnull_in!=NULL)
+  {
+    fclose(json_devnull_in);
+    json_devnull_in=NULL;
+  }
 #endif
 #ifndef DISABLED_FOR_FRAMAC
   if(options.verbose > 0)
@@ -497,14 +593,14 @@ int main( int argc, char **argv )
   if(log_close()!=0)
   {
 #ifndef DISABLED_FOR_FRAMAC
-    printf("PhotoRec-NG: Log file corrupted!\n");
+    fprintf(options.json_output ? stderr : stdout, "PhotoRec-NG: Log file corrupted!\n");
 #endif
   }
   else if(params.cmd_run!=NULL && params.cmd_run[0]!='\0')
   {
     /*@ assert valid_read_string(params.cmd_run); */
 #ifndef DISABLED_FOR_FRAMAC
-    printf("PhotoRec-NG syntax error: %s\n", params.cmd_run);
+    fprintf(options.json_output ? stderr : stdout, "PhotoRec-NG syntax error: %s\n", params.cmd_run);
 #endif
   }
 #ifdef SUDO_BIN

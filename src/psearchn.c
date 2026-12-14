@@ -74,8 +74,204 @@
 #include "psearchn.h"
 #include "photorec_check_header.h"
 #include <signal.h>
-#define READ_SIZE 1024*512
+#if defined(HAVE_PTHREAD) && !defined(DISABLED_FOR_FRAMAC)
+#include <pthread.h>
+#endif
+#define READ_SIZE (1024*1024)
 extern volatile sig_atomic_t need_to_stop;
+
+#ifndef DISABLED_FOR_FRAMAC
+typedef struct {
+  disk_t *disk;
+  unsigned int blocksize;
+  unsigned int io_read_size;
+  unsigned int buffer_size;
+  unsigned char *buf[2];
+  int active;
+  int use_thread;
+#ifdef HAVE_PTHREAD
+  pthread_t thread;
+  pthread_mutex_t mu;
+  pthread_cond_t cv_worker;
+  pthread_cond_t cv_main;
+  int shutdown;
+  int busy;
+  int req_pending;
+  int req_slot;
+  uint64_t req_offset;
+  int ready;
+  int ready_slot;
+  uint64_t ready_offset;
+  int ready_ret;
+#endif
+} ph_reader_t;
+
+#ifdef HAVE_PTHREAD
+static void *ph_reader_worker(void *arg)
+{
+  ph_reader_t *r = (ph_reader_t *)arg;
+  pthread_mutex_lock(&r->mu);
+  for(;;)
+  {
+    int slot;
+    uint64_t off;
+    int ret;
+    while(!r->req_pending && !r->shutdown)
+      pthread_cond_wait(&r->cv_worker, &r->mu);
+    if(r->shutdown)
+      break;
+    slot = r->req_slot;
+    off = r->req_offset;
+    r->req_pending = 0;
+    r->busy = 1;
+    pthread_mutex_unlock(&r->mu);
+
+    ret = r->disk->pread(r->disk, r->buf[slot] + r->blocksize, r->io_read_size, off);
+
+    pthread_mutex_lock(&r->mu);
+    r->busy = 0;
+    r->ready = 1;
+    r->ready_slot = slot;
+    r->ready_offset = off;
+    r->ready_ret = ret;
+    pthread_cond_signal(&r->cv_main);
+  }
+  pthread_mutex_unlock(&r->mu);
+  return NULL;
+}
+#endif
+
+static void ph_reader_init(ph_reader_t *r, disk_t *disk,
+                           const unsigned int blocksize,
+                           const unsigned int io_read_size)
+{
+  memset(r, 0, sizeof(*r));
+  r->disk = disk;
+  r->blocksize = blocksize;
+  r->io_read_size = io_read_size;
+  r->buffer_size = blocksize + io_read_size;
+  r->buf[0] = (unsigned char *)MALLOC(r->buffer_size);
+  r->buf[1] = (unsigned char *)MALLOC(r->buffer_size);
+  r->active = 0;
+  r->use_thread = 0;
+#ifdef HAVE_PTHREAD
+  if(pthread_mutex_init(&r->mu, NULL) == 0)
+  {
+    if(pthread_cond_init(&r->cv_worker, NULL) == 0)
+    {
+      if(pthread_cond_init(&r->cv_main, NULL) == 0)
+      {
+        if(pthread_create(&r->thread, NULL, ph_reader_worker, r) == 0)
+        {
+          r->use_thread = 1;
+        }
+        else
+        {
+          pthread_cond_destroy(&r->cv_main);
+          pthread_cond_destroy(&r->cv_worker);
+          pthread_mutex_destroy(&r->mu);
+        }
+      }
+      else
+      {
+        pthread_cond_destroy(&r->cv_worker);
+        pthread_mutex_destroy(&r->mu);
+      }
+    }
+    else
+    {
+      pthread_mutex_destroy(&r->mu);
+    }
+  }
+#endif
+}
+
+static int ph_reader_fetch(ph_reader_t *r, const uint64_t off, unsigned char **out_buf)
+{
+  int target;
+  int ret;
+#ifdef HAVE_PTHREAD
+  if(r->use_thread)
+  {
+    pthread_mutex_lock(&r->mu);
+    while(r->busy || r->req_pending)
+      pthread_cond_wait(&r->cv_main, &r->mu);
+    if(r->ready && r->ready_offset == off)
+    {
+      target = r->ready_slot;
+      ret = r->ready_ret;
+      r->ready = 0;
+      r->active = target;
+      pthread_mutex_unlock(&r->mu);
+      *out_buf = r->buf[target];
+      return ret;
+    }
+    r->ready = 0;
+    target = 1 - r->active;
+    r->req_slot = target;
+    r->req_offset = off;
+    r->req_pending = 1;
+    pthread_cond_signal(&r->cv_worker);
+    while(!r->ready)
+      pthread_cond_wait(&r->cv_main, &r->mu);
+    ret = r->ready_ret;
+    r->ready = 0;
+    r->active = target;
+    pthread_mutex_unlock(&r->mu);
+    *out_buf = r->buf[target];
+    return ret;
+  }
+#endif
+  target = 1 - r->active;
+  ret = r->disk->pread(r->disk, r->buf[target] + r->blocksize, r->io_read_size, off);
+  r->active = target;
+  *out_buf = r->buf[target];
+  return ret;
+}
+
+static void ph_reader_prefetch(ph_reader_t *r, const uint64_t off)
+{
+#ifdef HAVE_PTHREAD
+  if(!r->use_thread)
+    return;
+  pthread_mutex_lock(&r->mu);
+  if(!r->busy && !r->req_pending)
+  {
+    r->ready = 0;
+    r->req_slot = 1 - r->active;
+    r->req_offset = off;
+    r->req_pending = 1;
+    pthread_cond_signal(&r->cv_worker);
+  }
+  pthread_mutex_unlock(&r->mu);
+#else
+  (void)r;
+  (void)off;
+#endif
+}
+
+static void ph_reader_destroy(ph_reader_t *r)
+{
+#ifdef HAVE_PTHREAD
+  if(r->use_thread)
+  {
+    pthread_mutex_lock(&r->mu);
+    r->shutdown = 1;
+    pthread_cond_signal(&r->cv_worker);
+    pthread_mutex_unlock(&r->mu);
+    pthread_join(r->thread, NULL);
+    pthread_cond_destroy(&r->cv_main);
+    pthread_cond_destroy(&r->cv_worker);
+    pthread_mutex_destroy(&r->mu);
+    r->use_thread = 0;
+  }
+#endif
+  free(r->buf[0]);
+  free(r->buf[1]);
+  r->buf[0] = NULL;
+  r->buf[1] = NULL;
+}
+#endif
 
 pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options, alloc_data_t *list_search_space)
 {
@@ -93,6 +289,9 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
   const unsigned int buffer_size=blocksize + io_read_size;
   /*@ assert buffer_size==blocksize + io_read_size; */
   const unsigned int read_size=(blocksize>65536?blocksize:65536);
+  const uint64_t next_stride=(uint64_t)(((io_read_size - read_size) / blocksize) + 1U) * (uint64_t)blocksize;
+  const uint64_t part_end=(params->partition!=NULL ? params->partition->part_offset + params->partition->part_size : 0);
+  ph_reader_t reader;
   uint64_t offset_before_back=0;
   unsigned int back=0;
   /*@ assert blocksize == 512; */
@@ -107,20 +306,10 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
   reset_file_recovery(&file_recovery);
   file_recovery.blocksize=blocksize;
   /*@ assert valid_file_recovery(&file_recovery); */
-#ifndef DISABLED_FOR_FRAMAC
-  buffer_start=(unsigned char *)MALLOC(buffer_size);
-#else
-  buffer_start=&buffer_start_tmp;
-#endif
-  /*@ assert \valid((char *)buffer_start + (0 .. buffer_size-1)); */
-  buffer_olddata=buffer_start;
-  buffer=buffer_olddata+blocksize;
-  /*@ assert \valid(buffer_start + (0 .. blocksize + READ_SIZE-1)); */
-  /*@ assert \valid(buffer + (0 .. READ_SIZE-1)); */
+  ph_reader_init(&reader, params->disk, blocksize, io_read_size);
   start_time=time(NULL);
   previous_time=start_time;
   next_checkpoint=start_time+5*60;
-  memset(buffer_olddata,0,blocksize);
   current_search_space=td_list_first_entry(&list_search_space->list, alloc_data_t, list);
   offset=set_search_start(params, &current_search_space, list_search_space);
   if(options->verbose > 0)
@@ -133,7 +322,12 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 	(unsigned long long)((params->partition->part_size-1)/params->disk->sector_size));
   }
 #endif
-  params->disk->pread(params->disk, buffer, io_read_size, offset);
+  (void)ph_reader_fetch(&reader, offset, &buffer_start);
+  buffer_olddata=buffer_start;
+  buffer=buffer_olddata+blocksize;
+  memset(buffer_olddata,0,blocksize);
+  if(offset <= UINT64_MAX - next_stride && offset + next_stride < part_end)
+    ph_reader_prefetch(&reader, offset + next_stride);
   header_ignored(NULL);
 #ifndef DISABLED_FOR_FRAMAC
   /*@ loop invariant valid_file_recovery(&file_recovery); */
@@ -256,9 +450,7 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
       /*@ assert valid_file_recovery(&file_recovery); */
       file_recovery_aborted(&file_recovery, params, list_search_space);
       /*@ assert valid_file_recovery(&file_recovery); */
-#ifndef DISABLED_FOR_FRAMAC
-      free(buffer_start);
-#endif
+      ph_reader_destroy(&reader);
       return ind_stop;
     }
     if(file_recovered==PFSTATUS_BAD)
@@ -317,15 +509,12 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
     }
     buffer_olddata+=blocksize;
     buffer+=blocksize;
-    if(old_offset+blocksize!=offset ||
-        buffer+read_size>buffer_start+buffer_size)
+    if(current_search_space!=list_search_space &&
+        (old_offset+blocksize!=offset ||
+         buffer+read_size>buffer_start+buffer_size))
     {
-      if(file_recovery.file_stat==NULL)
-        memset(buffer_start,0,blocksize);
-      else
-        memmove(buffer_start,buffer_olddata,blocksize);
-      buffer_olddata=buffer_start;
-      buffer=buffer_olddata + blocksize;
+      unsigned char *new_buffer_start = NULL;
+      int read_ret;
 #ifndef DISABLED_FOR_FRAMAC
       if(options->verbose > 1)
       {
@@ -334,7 +523,17 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 	    (unsigned long long)((params->partition->part_size-1)/params->disk->sector_size));
       }
 #endif
-      if(params->disk->pread(params->disk, buffer, io_read_size, offset) != (int)io_read_size)
+      read_ret = ph_reader_fetch(&reader, offset, &new_buffer_start);
+      if(file_recovery.file_stat==NULL)
+        memset(new_buffer_start,0,blocksize);
+      else
+        memmove(new_buffer_start,buffer_olddata,blocksize);
+      buffer_start=new_buffer_start;
+      buffer_olddata=buffer_start;
+      buffer=buffer_olddata + blocksize;
+      if(offset <= UINT64_MAX - next_stride && offset + next_stride < part_end)
+        ph_reader_prefetch(&reader, offset + next_stride);
+      if(read_ret != (int)io_read_size)
       {
 #ifdef HAVE_NCURSES
 	wmove(stdscr,11,0);
@@ -359,9 +558,7 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 	    log_info("PhotoRec has been stopped\n");
 #endif
 	    file_recovery_aborted(&file_recovery, params, list_search_space);
-#ifndef DISABLED_FOR_FRAMAC
-	    free(buffer_start);
-#endif
+	    ph_reader_destroy(&reader);
 	    return PSTATUS_STOP;
 	  }
 	  if(current_time >= next_checkpoint)
@@ -376,9 +573,7 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
     }
     file_recovered_old=file_recovered;
   } /* end while(current_search_space!=list_search_space) */
-#ifndef DISABLED_FOR_FRAMAC
-  free(buffer_start);
-#endif
+  ph_reader_destroy(&reader);
 #endif
 #ifdef HAVE_NCURSES
   photorec_info(stdscr, params->file_stats);

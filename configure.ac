@@ -841,15 +841,33 @@ if test "x$with_apple_explorer" != "xno"; then
   CPPFLAGS="$CPPFLAGS $APPLE_EXPLORER_CFLAGS"
   testdisk_LDADD="$APPLE_EXPLORER_LIBS $testdisk_LDADD"
   if test "$win_target" != "yes"; then
+    AC_CHECK_HEADERS([pthread.h])
     SAVE_LIBS="$LIBS"
-    AC_SEARCH_LIBS([pthread_mutex_init], [pthread], [
-      if test "x$ac_cv_search_pthread_mutex_init" != "xnone required"; then
-        testdisk_LDADD="$testdisk_LDADD $ac_cv_search_pthread_mutex_init"
+    AC_SEARCH_LIBS([pthread_create], [pthread], [
+      if test "x$ac_cv_header_pthread_h" = "xyes"; then
+        AC_DEFINE([HAVE_PTHREAD], 1, [Define to 1 if POSIX threads (pthread.h and pthread_create) are available.])
+      fi
+      if test "x$ac_cv_search_pthread_create" != "xnone required"; then
+        testdisk_LDADD="$testdisk_LDADD $ac_cv_search_pthread_create"
+        photorec_LDADD="$photorec_LDADD $ac_cv_search_pthread_create"
       fi
     ])
     LIBS="$SAVE_LIBS"
   fi
   have_apple_explorer=yes
+fi
+if test "x$with_apple_explorer" = "xno" && test "$win_target" != "yes"; then
+  AC_CHECK_HEADERS([pthread.h])
+  SAVE_LIBS="$LIBS"
+  AC_SEARCH_LIBS([pthread_create], [pthread], [
+    if test "x$ac_cv_header_pthread_h" = "xyes"; then
+      AC_DEFINE([HAVE_PTHREAD], 1, [Define to 1 if POSIX threads (pthread.h and pthread_create) are available.])
+    fi
+    if test "x$ac_cv_search_pthread_create" != "xnone required"; then
+      photorec_LDADD="$photorec_LDADD $ac_cv_search_pthread_create"
+    fi
+  ])
+  LIBS="$SAVE_LIBS"
 fi
 AC_SUBST(APPLE_EXPLORER_CFLAGS)
 AC_SUBST(APPLE_EXPLORER_LIBS)

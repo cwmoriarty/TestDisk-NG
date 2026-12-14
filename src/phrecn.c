@@ -69,6 +69,7 @@
 #include "photorec.h"
 #include "sessionp.h"
 #include "phrecn.h"
+#include "json_out.h"
 #include "log.h"
 #include "log_part.h"
 #include "file_tar.h"
@@ -489,6 +490,40 @@ int photorec(struct ph_param *params, const struct ph_options *options, alloc_da
   if(params->cmd_run==NULL)
     recovery_finished(params->disk, params->partition, params->file_nbr, params->recup_dir, ind_stop);
 #endif
+  if(options->json_output)
+  {
+    const time_t end_t = time(NULL);
+    const long long elapsed = (end_t >= params->real_start_time) ? (long long)(end_t - params->real_start_time) : 0LL;
+    unsigned int j;
+    int first_ext = 1;
+    fputs("{\n  \"tool\": \"photorec-ng\",\n  \"version\": ", stdout);
+    json_write_escaped_str(stdout, VERSION);
+    fputs(",\n  \"device\": ", stdout);
+    json_write_escaped_str(stdout, params->disk ? params->disk->device : NULL);
+    fputs(",\n  \"recup_dir\": ", stdout);
+    json_write_escaped_str(stdout, params->recup_dir);
+    fprintf(stdout, ",\n  \"blocksize\": %u,\n  \"files_recovered\": %u,\n  \"elapsed_sec\": %lld,\n  \"by_extension\": {",
+            params->blocksize, params->file_nbr, elapsed);
+    if(params->file_stats != NULL)
+    {
+      for(j = 0; params->file_stats[j].file_hint != NULL; j++)
+      {
+        if(params->file_stats[j].recovered > 0)
+        {
+          if(!first_ext)
+            fputc(',', stdout);
+          first_ext = 0;
+          fputs("\n    ", stdout);
+          json_write_escaped_str(stdout, params->file_stats[j].file_hint->extension);
+          fprintf(stdout, ": %u", params->file_stats[j].recovered);
+        }
+      }
+    }
+    if(!first_ext)
+      fputs("\n  ", stdout);
+    fputs("}\n}\n", stdout);
+    fflush(stdout);
+  }
   free(params->file_stats);
   params->file_stats=NULL;
   free_header_check();

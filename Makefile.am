@@ -40,11 +40,12 @@ EXTRA_DIST = AUTHORS COPYING ChangeLog INFO INSTALL NEWS README.md README_dev_ph
 	Android.mk jni/Android.mk \
 	tests/test_recovery_and_rollback.sh \
 	tests/test_corrupted_fuzz.sh \
+	tests/test_regressions.sh \
 	scripts/sync-legacyfs.sh \
 	scripts/sync-apple-explorer.sh \
 	.travis.yml
 
-TESTS = tests/test_recovery_and_rollback.sh tests/test_corrupted_fuzz.sh
+TESTS = tests/test_recovery_and_rollback.sh tests/test_corrupted_fuzz.sh tests/test_regressions.sh
 
 install-data-hook:
 	$(mkinstalldirs) $(DESTDIR)$(docdir)

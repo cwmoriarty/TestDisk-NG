@@ -71,9 +71,10 @@ jobs:
 
       - name: Run Integration Tests
         run: |
-          chmod +x tests/test_recovery_and_rollback.sh tests/test_corrupted_fuzz.sh
+          chmod +x tests/test_recovery_and_rollback.sh tests/test_corrupted_fuzz.sh tests/test_regressions.sh
           ./tests/test_recovery_and_rollback.sh
           ./tests/test_corrupted_fuzz.sh
+          ./tests/test_regressions.sh
 
       - name: Package Release Archive
         run: |
@@ -100,9 +101,41 @@ jobs:
             ${{ env.TAR_NAME }}
             ${{ env.TAR_NAME }}.sha256
 
+  sanitizers:
+    name: ASan & UBSan (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake libtool pkg-config \
+                                  libncurses-dev libncursesw5-dev uuid-dev zlib1g-dev libjpeg-dev
+
+      - name: Configure and Build with ASan & UBSan
+        run: |
+          ./autogen.sh
+          ./configure --without-ewf --without-ntfs3g \
+            CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" \
+            LDFLAGS="-fsanitize=address,undefined"
+          NCPU=$(nproc 2>/dev/null || echo 2)
+          make -j"$NCPU"
+
+      - name: Run Full Test Suite under ASan & UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          chmod +x tests/test_recovery_and_rollback.sh tests/test_corrupted_fuzz.sh tests/test_regressions.sh
+          ./tests/test_recovery_and_rollback.sh
+          ./tests/test_corrupted_fuzz.sh
+          ./tests/test_regressions.sh
+
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [ build, sanitizers ]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

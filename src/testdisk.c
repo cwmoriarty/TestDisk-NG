@@ -82,6 +82,7 @@
 #include "autoset.h"
 #include "hidden.h"
 #include "rollback.h"
+#include "json_out.h"
 
 #ifdef HAVE_SIGACTION
 volatile sig_atomic_t need_to_stop=0;
@@ -129,6 +130,7 @@ static int is_testdisk_slash_flag(const char *arg)
           strcmp(arg, "/nosetlocale") == 0 || strcmp(arg, "/help") == 0 ||
           strcmp(arg, "/h") == 0 || strcmp(arg, "/?") == 0 ||
           strcmp(arg, "/version") == 0 || strcmp(arg, "/v") == 0 ||
+          strcmp(arg, "/json") == 0 ||
           strcmp(arg, "/auto-snapshot") == 0 || strcmp(arg, "/handoff-report") == 0);
 }
 
@@ -136,7 +138,7 @@ static void display_help(void)
 {
   printf("\n" \
       "Usage: testdisk-ng [/log] [/debug] [file.dd|file.e01|device]\n"\
-      "       testdisk-ng /list  [/log]   [file.dd|file.e01|device]\n" \
+      "       testdisk-ng /list  [/log] [--json] [file.dd|file.e01|device]\n" \
       "       testdisk-ng --snapshot <device> [description]\n" \
       "       testdisk-ng --auto-snapshot [/log] [--handoff-report <path>] <device>\n" \
       "       testdisk-ng --undo <file.bin> [device] [--yes]\n" \
@@ -145,6 +147,7 @@ static void display_help(void)
       "/log                    : create a testdisk.log file\n" \
       "/debug                  : add debug information\n" \
       "/list                   : display current partitions\n" \
+      "--json                  : emit machine-readable JSON output with /list\n" \
       "--snapshot <device>     : capture safety rollback journal before disk modifications\n" \
       "--auto-snapshot         : capture pre-recovery rollback journal and continue session\n" \
       "--handoff-report <path> : record diagnostic report path in testdisk.log\n" \
@@ -265,6 +268,7 @@ int main( int argc, char **argv )
   int verbose=0, dump_ind=0;
   int create_log=TD_LOG_NONE;
   int do_list=0;
+  int json_output=0;
   int unit=UNIT_DEFAULT;
   int write_used;
   int saveheader=0;
@@ -302,7 +306,13 @@ int main( int argc, char **argv )
     return -1;
   }
 #endif
-  printf("TestDisk-NG %s, Data Recovery Utility, %s\nChristophe GRENIER <grenier@cgsecurity.org>\nhttps://www.cgsecurity.org\nChristopher W Moriarty <oss@cwmoriarty.com>\n",VERSION,TESTDISKDATE);
+  for(i=1;i<argc;i++)
+  {
+    if(strcmp(argv[i],"--json")==0 || strcmp(argv[i],"/json")==0)
+      json_output=1;
+  }
+  if(!json_output)
+    printf("TestDisk-NG %s, Data Recovery Utility, %s\nChristophe GRENIER <grenier@cgsecurity.org>\nhttps://www.cgsecurity.org\nChristopher W Moriarty <oss@cwmoriarty.com>\n",VERSION,TESTDISKDATE);
   for(i=1;i<argc;i++)
   {
     if((strcmp(argv[i],"/dump")==0) || (strcmp(argv[i],"-dump")==0))
@@ -438,6 +448,10 @@ int main( int argc, char **argv )
       log_close();
       return 0;
     }
+    else if(strcmp(argv[i],"--json")==0 || strcmp(argv[i],"/json")==0)
+    {
+      json_output=1;
+    }
     else if(strcmp(argv[i],"/list")==0 || strcmp(argv[i],"-list")==0 || strcmp(argv[i],"-l")==0)
     {
       do_list=1;
@@ -535,7 +549,9 @@ int main( int argc, char **argv )
   screen_buffer_reset();
   if(do_list!=0)
   {
-    const int res=display_disk_list(list_disk, testdisk_mode, create_backup, safe, saveheader, unit, verbose);
+    const int res = json_output
+        ? json_print_disk_list(stdout, "testdisk-ng", list_disk, testdisk_mode, safe, verbose)
+        : display_disk_list(list_disk, testdisk_mode, create_backup, safe, saveheader, unit, verbose);
     log_close();
     return res;
   }
