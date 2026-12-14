@@ -44,7 +44,7 @@ echo "========================================================================"
 echo -n "[Test 1/9] Checking binary versions and CLI options... "
 TD_VER="$("$TESTDISK" /version)"
 echo "$TD_VER" | grep -q "TestDisk-NG" || { echo "FAILED: testdisk-ng /version"; exit 1; }
-echo "$TD_VER" | grep -q "Version: 7.7.3" || { echo "FAILED: expected Version: 7.7.3 in /version"; exit 1; }
+echo "$TD_VER" | grep -q "Version: 7.8.0" || { echo "FAILED: expected Version: 7.8.0 in /version"; exit 1; }
 echo "$TD_VER" | grep -q "legacyfs lib: 0.6.2" || { echo "FAILED: legacyfs lib 0.6.2 missing in /version"; exit 1; }
 echo "$TD_VER" | grep -q "apple-explorer lib: 0.4.2" || { echo "FAILED: apple-explorer lib 0.4.2 missing in /version"; exit 1; }
 
