@@ -552,13 +552,13 @@ if "$CC_BIN" -fsanitize=address,undefined -x c - -o "$TMP_DIR/san_probe" <<< 'in
   rm -f "$TMP_DIR/san_probe"
 fi
 
-"$CC_BIN" -std=c11 -O1 -g $SAN_FLAGS \
+"$CC_BIN" -std=c11 -D_POSIX_C_SOURCE=200809L -O1 -g $SAN_FLAGS \
   -I"$ROOT_DIR" -I"$ROOT_DIR/third_party/legacyfs" \
   -I"$ROOT_DIR/third_party/apple_explorer/include" -I"$ROOT_DIR/third_party/apple_explorer/src" \
   "$CODEC_SRC" \
   "$ROOT_DIR/third_party/legacyfs/zstd_dec.c" \
   "$ROOT_DIR/third_party/apple_explorer/src/crypto_compress.c" \
-  -lz -o "$CODEC_BIN"
+  -lz -lpthread -o "$CODEC_BIN"
 "$CODEC_BIN"
 
 echo "========================================================================"
