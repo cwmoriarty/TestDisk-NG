@@ -164,12 +164,13 @@ static void legacyfs_free_slices(struct legacyfs_slice_io *slices, size_t count)
   free(slices);
 }
 
-static void legacyfs_try_add_zfs_member(
+static void legacyfs_try_add_pool_member(
     struct legacyfs_slice_io *slices,
     size_t *count,
     disk_t *disk,
     uint64_t part_offset,
     uint64_t slice_size,
+    legacyfs_kind_t target_kind,
     const char *pool_uuid)
 {
   struct legacyfs_slice_io cand;
@@ -184,7 +185,7 @@ static void legacyfs_try_add_zfs_member(
   cand.slice_size = slice_size;
   memset(&info, 0, sizeof(info));
   if (legacyfs_probe_io(&legacyfs_slice_read_cb, &cand, slice_size, &info) == 0 &&
-      info.kind == LEGACYFS_KIND_ZFS &&
+      info.kind == target_kind &&
       info.uuid[0] != '\0' &&
       strcmp(info.uuid, pool_uuid) == 0)
   {
@@ -197,7 +198,7 @@ static void legacyfs_try_add_zfs_member(
   }
 }
 
-static int legacyfs_open_zfs_multi(struct legacyfs_dir_state *ls)
+static int legacyfs_open_pool_multi(struct legacyfs_dir_state *ls, legacyfs_kind_t target_kind)
 {
   struct legacyfs_slice_io primary;
   legacyfs_probe_info_t pinfo;
@@ -217,7 +218,7 @@ static int legacyfs_open_zfs_multi(struct legacyfs_dir_state *ls)
   primary.slice_size = ls->slice_size;
   memset(&pinfo, 0, sizeof(pinfo));
   if (legacyfs_probe_io(&legacyfs_slice_read_cb, &primary, primary.slice_size, &pinfo) != 0 ||
-      pinfo.kind != LEGACYFS_KIND_ZFS ||
+      pinfo.kind != target_kind ||
       pinfo.uuid[0] == '\0')
   {
     free(primary.bounce_buf);
@@ -241,8 +242,8 @@ static int legacyfs_open_zfs_multi(struct legacyfs_dir_state *ls)
     int did_auto;
     if (d == NULL || d->disk_size < 0x40000ULL)
       continue;
-    /* Probe whole-disk vdev */
-    legacyfs_try_add_zfs_member(slices, &count, d, 0ULL, d->disk_size, pinfo.uuid);
+    /* Probe whole-disk pool member */
+    legacyfs_try_add_pool_member(slices, &count, d, 0ULL, d->disk_size, target_kind, pinfo.uuid);
     /* Probe sibling partitions on this disk (hdaccess initializes arch to &arch_none) */
     orig_arch = d->arch;
     orig_auto = d->arch_autodetected;
@@ -258,7 +259,7 @@ static int legacyfs_open_zfs_multi(struct legacyfs_dir_state *ls)
         const partition_t *p = pe->part;
         if (p == NULL || p->part_size < 0x40000ULL)
           continue;
-        legacyfs_try_add_zfs_member(slices, &count, d, p->part_offset, p->part_size, pinfo.uuid);
+        legacyfs_try_add_pool_member(slices, &count, d, p->part_offset, p->part_size, target_kind, pinfo.uuid);
       }
       part_free_list(parts);
     }
@@ -282,9 +283,10 @@ static int legacyfs_open_zfs_multi(struct legacyfs_dir_state *ls)
     devs[i].size = slices[i].slice_size;
   }
 
-  log_info("legacyfs: opening multi-vdev OpenZFS pool (%u members, pool_guid=%s)\n",
+  log_info("legacyfs: opening multi-device %s pool (%u members, uuid=%s)\n",
+           (target_kind == LEGACYFS_KIND_BTRFS) ? "Btrfs" : "OpenZFS",
            (unsigned int)count, pinfo.uuid);
-  rc = legacyfs_open_multi_io(devs, count, LEGACYFS_KIND_ZFS, &ls->fs);
+  rc = legacyfs_open_multi_io(devs, count, target_kind, &ls->fs);
   if (rc != 0 || ls->fs == NULL)
   {
     legacyfs_free_slices(slices, count);
@@ -758,7 +760,9 @@ dir_partition_t dir_partition_legacyfs_init(
 
   rc = -ENOENT;
   if (partition->upart_type == UP_ZFS)
-    rc = legacyfs_open_zfs_multi(ls);
+    rc = legacyfs_open_pool_multi(ls, LEGACYFS_KIND_ZFS);
+  else if (partition->upart_type == UP_BTRFS)
+    rc = legacyfs_open_pool_multi(ls, LEGACYFS_KIND_BTRFS);
   if (rc != 0 || ls->fs == NULL)
     rc = legacyfs_open_io(&legacyfs_slice_read_cb, &ls->primary_slice, ls->slice_size, LEGACYFS_KIND_UNKNOWN, &ls->fs);
   if (rc != 0 || ls->fs == NULL)

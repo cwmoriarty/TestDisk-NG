@@ -3,8 +3,8 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APPLE_EXPLORER_REF="${1:-v0.4.2}"
-APPLE_EXPLORER_V042_SHA256="50086fdb91afc2a87143080a90d083ed2145d6862949a0ad509279a545a07a68"
+APPLE_EXPLORER_REF="${1:-v0.4.3}"
+APPLE_EXPLORER_V043_SHA256="89e595fac439204e485c592efb914607a40bb06330953e6f84dfd6c6dc1476b0"
 EXPECTED_SHA256="${2:-${APPLE_EXPLORER_SHA256:-}}"
 
 TMP_WORK="$(mktemp -d /tmp/sync_apple_explorer_XXXXXX)"
@@ -14,9 +14,9 @@ ARCHIVE="$TMP_WORK/apple-explorer.tar.gz"
 SRC_DIR="$TMP_WORK/src_extract"
 mkdir -p "$SRC_DIR"
 
-if [ "$APPLE_EXPLORER_REF" = "v0.4.2" ]; then
-    APPLE_EXPLORER_URL="https://github.com/cwmoriarty/apple-explorer/archive/refs/tags/v0.4.2.tar.gz"
-    EXPECTED_SHA256="$APPLE_EXPLORER_V042_SHA256"
+if [ "$APPLE_EXPLORER_REF" = "v0.4.3" ]; then
+    APPLE_EXPLORER_URL="https://github.com/cwmoriarty/apple-explorer/archive/refs/tags/v0.4.3.tar.gz"
+    EXPECTED_SHA256="$APPLE_EXPLORER_V043_SHA256"
 else
     if [ -z "$EXPECTED_SHA256" ]; then
         echo "Error: SHA-256 is required for custom ref '${APPLE_EXPLORER_REF}'." >&2

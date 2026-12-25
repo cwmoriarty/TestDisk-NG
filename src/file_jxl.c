@@ -323,7 +323,32 @@ static int jxl_skip_colour_encoding(jxl_br_t *br, uint32_t *out_want_icc)
   return 1;
 }
 
-static int jxl_validate_frame_prefix(jxl_br_t *br, const uint32_t xyb_encoded, const uint32_t num_ec, const uint32_t have_anim)
+static int jxl_skip_blending_info(jxl_br_t *br, const uint32_t num_ec, uint32_t *out_mode)
+{
+  uint32_t bmode = 0;
+  if(!jxl_rd_u32(br, 0U, 0U, 1U, 0U, 2U, 0U, 3U, 2U, &bmode)) return 0;
+  if(bmode > 4U) return 0;
+  if(num_ec > 0U && (bmode == 2U || bmode == 3U))
+  {
+    uint32_t alpha_c = 0;
+    if(!jxl_rd_u32(br, 0U, 0U, 1U, 0U, 2U, 0U, 3U, 3U, &alpha_c)) return 0;
+    if(alpha_c >= num_ec) return 0;
+  }
+  if((num_ec > 0U && (bmode == 2U || bmode == 3U)) || bmode == 4U)
+  {
+    uint32_t clamp = 0;
+    if(!jxl_rd_bits(br, 1U, &clamp)) return 0;
+  }
+  if(bmode != 0U)
+  {
+    uint32_t source = 0;
+    if(!jxl_rd_bits(br, 2U, &source)) return 0;
+  }
+  if(out_mode != NULL) *out_mode = bmode;
+  return 1;
+}
+
+static int jxl_validate_frame_prefix(jxl_br_t *br, const uint32_t xyb_encoded, const uint32_t num_ec, const uint32_t have_anim, const uint32_t have_timecodes)
 {
   uint32_t fh_def = 0;
   if(!jxl_rd_bits(br, 1U, &fh_def))
@@ -433,37 +458,37 @@ static int jxl_validate_frame_prefix(jxl_br_t *br, const uint32_t xyb_encoded, c
         return 0; /* cropped first frame is extremely rare; avoid unparsed bits */
     }
     /* BlendingInfo (only if Regular or SkipProgressive, full_frame=1 -> !have_crop) */
-    if(ftype == 0U || ftype == 3U)
     {
-      uint32_t bmode = 0, ec_i;
-      if(!jxl_rd_u32(br, 0U, 0U, 1U, 0U, 2U, 0U, 3U, 2U, &bmode)) return 0;
-      if(bmode > 4U) return 0;
-      if(num_ec > 0U && (bmode == 1U || bmode == 2U || bmode == 3U))
+      uint32_t bmode = 0, dur = 0, save_ref = 0;
+      if(ftype == 0U || ftype == 3U)
       {
-        uint32_t alpha_c = 0;
-        if(!jxl_rd_u32(br, 0U, 0U, 1U, 0U, 2U, 0U, 3U, 3U, &alpha_c)) return 0;
+        uint32_t ec_i;
+        if(!jxl_skip_blending_info(br, num_ec, &bmode)) return 0;
+        for(ec_i = 0; ec_i < num_ec; ec_i++)
+        {
+          uint32_t ebm = 0;
+          if(!jxl_skip_blending_info(br, num_ec, &ebm)) return 0;
+        }
+        if(have_anim != 0U)
+        {
+          if(!jxl_rd_u32(br, 0U, 0U, 1U, 0U, 0U, 8U, 0U, 32U, &dur)) return 0;
+          if(have_timecodes != 0U)
+          {
+            uint32_t timecode = 0;
+            if(!jxl_rd_bits(br, 32U, &timecode)) return 0;
+          }
+        }
+        if(!jxl_rd_bits(br, 1U, &is_last)) return 0;
       }
-      if(num_ec > 0U && bmode != 0U)
+      if(ftype != 1U && is_last == 0U)
       {
-        uint32_t clamp = 0;
-        if(!jxl_rd_bits(br, 1U, &clamp)) return 0;
-      }
-      for(ec_i = 0; ec_i < num_ec; ec_i++)
-      {
-        uint32_t ebm = 0;
-        if(!jxl_rd_u32(br, 0U, 0U, 1U, 0U, 2U, 0U, 3U, 2U, &ebm)) return 0;
-        if(ebm > 4U) return 0;
-      }
-      if(have_anim != 0U)
-      {
-        uint32_t dur = 0;
-        if(!jxl_rd_u32(br, 0U, 0U, 1U, 0U, 0U, 8U, 0U, 32U, &dur)) return 0;
-      }
-      if(!jxl_rd_bits(br, 1U, &is_last)) return 0;
-      if(is_last == 0U)
-      {
-        uint32_t save_ref = 0;
         if(!jxl_rd_bits(br, 2U, &save_ref)) return 0;
+      }
+      if(ftype != 1U && is_last == 0U && (dur == 0U || save_ref != 0U) &&
+         bmode == 0U && (ftype == 0U || ftype == 3U))
+      {
+        uint32_t save_before_ct = 0;
+        if(!jxl_rd_bits(br, 1U, &save_before_ct)) return 0;
       }
     }
     /* frame name_len: U32(0, 0, 16+Bits(4), 48+Bits(10)) - almost always 0 */
@@ -534,6 +559,7 @@ static int jxl_validate_codestream(const unsigned char *buffer, const unsigned i
   uint32_t xyb_encoded = 1U;
   uint32_t num_ec = 0U;
   uint32_t have_anim = 0U;
+  uint32_t have_timecodes = 0U;
   uint32_t want_icc = 0U;
   uint32_t default_m = 0U;
 
@@ -600,11 +626,11 @@ static int jxl_validate_codestream(const unsigned char *buffer, const unsigned i
       }
       if(have_anim != 0U)
       {
-        uint32_t tps_n = 0, tps_d = 0, loops = 0, tc = 0;
+        uint32_t tps_n = 0, tps_d = 0, loops = 0;
         if(!jxl_rd_u32(&br, 100U, 0U, 1000U, 0U, 1U, 10U, 1U, 30U, &tps_n) ||
            !jxl_rd_u32(&br, 1U, 0U, 1001U, 0U, 1U, 8U, 1U, 10U, &tps_d) ||
            !jxl_rd_u32(&br, 0U, 0U, 0U, 3U, 0U, 16U, 0U, 32U, &loops) ||
-           !jxl_rd_bits(&br, 1U, &tc))
+           !jxl_rd_bits(&br, 1U, &have_timecodes))
           return 0;
         if(tps_n == 0U || tps_d == 0U)
           return 0;
@@ -684,7 +710,7 @@ static int jxl_validate_codestream(const unsigned char *buffer, const unsigned i
   /* When no embedded ICC profile precedes the first frame, validate FrameHeader + ZeroPadToByte */
   if(want_icc == 0U)
   {
-    if(!jxl_validate_frame_prefix(&br, xyb_encoded, num_ec, have_anim))
+    if(!jxl_validate_frame_prefix(&br, xyb_encoded, num_ec, have_anim, have_timecodes))
       return 0;
   }
   else
