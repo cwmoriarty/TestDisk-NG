@@ -147,7 +147,7 @@ static void display_help(void)
       "/log                    : create a testdisk.log file\n" \
       "/debug                  : add debug information\n" \
       "/list                   : display current partitions\n" \
-      "--json                  : emit machine-readable JSON output with /list\n" \
+      "--json                  : emit machine-readable JSON output with /list or /cmd\n" \
       "--snapshot <device>     : capture safety rollback journal before disk modifications\n" \
       "--auto-snapshot         : capture pre-recovery rollback journal and continue session\n" \
       "--handoff-report <path> : record diagnostic report path in testdisk.log\n" \
@@ -276,7 +276,7 @@ int main( int argc, char **argv )
   int run_setlocale=1;
   int done=0;
   int safe=0;
-  int testdisk_mode=TESTDISK_O_RDWR|TESTDISK_O_READAHEAD_8K;
+  int testdisk_mode=TESTDISK_O_RDWR|TESTDISK_O_READAHEAD_32K;
   list_disk_t *list_disk=NULL;
   list_disk_t *element_disk;
   const char *cmd_device=NULL;
@@ -286,6 +286,11 @@ int main( int argc, char **argv )
   int log_errno=0;
   int auto_snapshot=0;
   const char *handoff_report_path=NULL;
+#ifdef HAVE_NCURSES
+  SCREEN *json_screen=NULL;
+  FILE *json_devnull_out=NULL;
+  FILE *json_devnull_in=NULL;
+#endif
   if(argc <= 0)
     return 1;
   /* srand needed for GPT creation (weak is ok) */
@@ -482,7 +487,7 @@ int main( int argc, char **argv )
 	disk_car=file_test_availability(cmd_device, verbose, testdisk_mode);
 	if(disk_car==NULL)
 	{
-	  printf("\nUnable to open file or device %s: %s\n", cmd_device, strerror(errno));
+	  fprintf(json_output ? stderr : stdout, "\nUnable to open file or device %s: %s\n", cmd_device, strerror(errno));
 	  log_close();
 	  return 1;
 	}
@@ -494,7 +499,7 @@ int main( int argc, char **argv )
       disk_t *disk_car=file_test_availability(argv[i], verbose, testdisk_mode);
       if(disk_car==NULL)
       {
-	printf("\nUnable to open file or device %s: %s\n", argv[i], strerror(errno));
+	fprintf(json_output ? stderr : stdout, "\nUnable to open file or device %s: %s\n", argv[i], strerror(errno));
 	log_close();
 	return 1;
       }
@@ -547,6 +552,8 @@ int main( int argc, char **argv )
     log_flush();
   }
   screen_buffer_reset();
+  if(json_output && cmd_run == NULL && do_list == 0)
+    do_list = 1;
   if(do_list!=0)
   {
     const int res = json_output
@@ -555,6 +562,8 @@ int main( int argc, char **argv )
     log_close();
     return res;
   }
+  if(json_output && cmd_run != NULL)
+    json_testdisk_set_enabled(1);
 #ifdef HAVE_SETLOCALE
   if(run_setlocale>0)
   {
@@ -572,7 +581,36 @@ int main( int argc, char **argv )
     log_opened=log_open_default(logfile, create_log, &log_errno);
 #ifdef HAVE_NCURSES
   /* ncurses need locale for correct unicode support */
-  if(start_ncurses("TestDisk-NG",argv[0]))
+  if(json_output && cmd_run != NULL)
+  {
+#if !defined(DJGPP) && !defined(__MINGW32__)
+    json_devnull_out=fopen("/dev/null", "w");
+    json_devnull_in=fopen("/dev/null", "r");
+    if(json_devnull_out!=NULL && json_devnull_in!=NULL)
+      json_screen=newterm("dumb", json_devnull_out, json_devnull_in);
+    if(json_screen==NULL)
+    {
+      fprintf(stderr, "Unable to initialize headless terminal for --json mode.\n");
+      if(json_devnull_out!=NULL)
+        fclose(json_devnull_out);
+      if(json_devnull_in!=NULL)
+        fclose(json_devnull_in);
+      delete_list_disk(list_disk);
+      log_close();
+      return 1;
+    }
+    noecho();
+    nonl();
+    cbreak();
+#else
+    if(start_ncurses("TestDisk-NG",argv[0]))
+    {
+      log_close();
+      return 1;
+    }
+#endif
+  }
+  else if(start_ncurses("TestDisk-NG",argv[0]))
   {
     log_close();
     return 1;
@@ -676,6 +714,21 @@ int main( int argc, char **argv )
 #endif
 #ifdef HAVE_NCURSES
   end_ncurses();
+  if(json_screen != NULL)
+  {
+    delscreen(json_screen);
+    json_screen = NULL;
+  }
+  if(json_devnull_out != NULL)
+  {
+    fclose(json_devnull_out);
+    json_devnull_out = NULL;
+  }
+  if(json_devnull_in != NULL)
+  {
+    fclose(json_devnull_in);
+    json_devnull_in = NULL;
+  }
 #endif
   log_info("\n");
   while(done==0)
@@ -691,7 +744,7 @@ int main( int argc, char **argv )
       else if(cmd_run[0]!='\0')
       {
 	log_critical("Syntax error in command line: %s\n",cmd_run);
-	printf("Syntax error in command line: %s\n",cmd_run);
+	fprintf(json_output ? stderr : stdout, "Syntax error in command line: %s\n",cmd_run);
       }
     }
     switch(command)

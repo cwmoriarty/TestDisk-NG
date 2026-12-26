@@ -27,8 +27,9 @@ extern "C" {
 #if defined(DISABLED_FOR_FRAMAC)
 #undef HAVE_NCURSES
 #endif
-#if  defined(DISABLED_FOR_FRAMAC) && defined(HAVE_STRING_H)
 #include <string.h>
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
 #endif
 
 struct efi_guid_s
@@ -715,6 +716,112 @@ void skip_comma_in_command(char **current_cmd);
   @ ensures  valid_read_string(*current_cmd);
   @*/
 uint64_t get_int_from_command(char **current_cmd);
+
+#ifndef DISABLED_FOR_FRAMAC
+static inline uint16_t td_read_le16(const void *p)
+{
+  const unsigned char *b = (const unsigned char *)p;
+  return (uint16_t)((uint16_t)b[0] | ((uint16_t)b[1] << 8));
+}
+
+static inline void td_write_le16(void *p, const uint16_t v)
+{
+  unsigned char *b = (unsigned char *)p;
+  b[0] = (unsigned char)(v & 0xFFu);
+  b[1] = (unsigned char)((v >> 8) & 0xFFu);
+}
+
+static inline uint16_t td_read_be16(const void *p)
+{
+  const unsigned char *b = (const unsigned char *)p;
+  return (uint16_t)(((uint16_t)b[0] << 8) | (uint16_t)b[1]);
+}
+
+static inline uint32_t td_read_le32(const void *p)
+{
+  const unsigned char *b = (const unsigned char *)p;
+  return (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+}
+
+static inline uint32_t td_read_be32(const void *p)
+{
+  const unsigned char *b = (const unsigned char *)p;
+  return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | (uint32_t)b[3];
+}
+
+static inline uint64_t td_read_le64(const void *p)
+{
+  const unsigned char *b = (const unsigned char *)p;
+  return (uint64_t)td_read_le32(b) | ((uint64_t)td_read_le32(b + 4) << 32);
+}
+
+static inline uint64_t td_read_be64(const void *p)
+{
+  const unsigned char *b = (const unsigned char *)p;
+  return ((uint64_t)td_read_be32(b) << 32) | (uint64_t)td_read_be32(b + 4);
+}
+
+/* Fast SIMD/64-bit all-zero check (NEON on ARM64, unrolled 64-bit word OR elsewhere) */
+static inline int td_mem_is_zero(const void *ptr, size_t len)
+{
+  const unsigned char *p = (const unsigned char *)ptr;
+  size_t i = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+  while(i + 256u <= len)
+  {
+    uint8x16_t acc0 = vld1q_u8(p + i);
+    uint8x16_t acc1 = vld1q_u8(p + i + 16);
+    uint8x16_t acc2 = vld1q_u8(p + i + 32);
+    uint8x16_t acc3 = vld1q_u8(p + i + 48);
+    size_t k;
+    for(k = 64u; k < 256u; k += 64u)
+    {
+      acc0 = vorrq_u8(acc0, vld1q_u8(p + i + k));
+      acc1 = vorrq_u8(acc1, vld1q_u8(p + i + k + 16));
+      acc2 = vorrq_u8(acc2, vld1q_u8(p + i + k + 32));
+      acc3 = vorrq_u8(acc3, vld1q_u8(p + i + k + 48));
+    }
+    acc0 = vorrq_u8(vorrq_u8(acc0, acc1), vorrq_u8(acc2, acc3));
+    if(vmaxvq_u32(vreinterpretq_u32_u8(acc0)) != 0)
+      return 0;
+    i += 256u;
+  }
+#endif
+  while(i + 64u <= len)
+  {
+    uint64_t w0, w1, w2, w3, w4, w5, w6, w7;
+    memcpy(&w0, p + i, 8);
+    memcpy(&w1, p + i + 8, 8);
+    memcpy(&w2, p + i + 16, 8);
+    memcpy(&w3, p + i + 24, 8);
+    memcpy(&w4, p + i + 32, 8);
+    memcpy(&w5, p + i + 40, 8);
+    memcpy(&w6, p + i + 48, 8);
+    memcpy(&w7, p + i + 56, 8);
+    if(((w0 | w1) | (w2 | w3) | (w4 | w5) | (w6 | w7)) != 0)
+      return 0;
+    i += 64u;
+  }
+  {
+    uint64_t acc = 0;
+    while(i + 8u <= len)
+    {
+      uint64_t w;
+      memcpy(&w, p + i, 8);
+      acc |= w;
+      i += 8u;
+    }
+    if(acc != 0)
+      return 0;
+  }
+  while(i < len)
+  {
+    if(p[i++] != 0)
+      return 0;
+  }
+  return 1;
+}
+#endif
 #ifdef __cplusplus
 } /* closing brace for extern "C" */
 #endif

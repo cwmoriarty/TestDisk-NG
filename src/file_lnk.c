@@ -93,8 +93,7 @@ static unsigned int lnk_get_size(const unsigned char *buffer, const unsigned int
     return 0;
   if((flags&SLDF_HAS_ID_LIST)!=0)
   { /* The Shell Item Id List */
-    const uint16_t *ptr=(const uint16_t *)&buffer[i];
-    const unsigned int len=le16(*ptr);
+    const unsigned int len=td_read_le16(&buffer[i]);
 #ifdef DEBUG_LNK
     log_debug("LNK Shell Item Id List at 0x%04x=%04x\n",
 	i, len);
@@ -107,8 +106,7 @@ static unsigned int lnk_get_size(const unsigned char *buffer, const unsigned int
     return 0;
   if((flags&SLDF_HAS_LINK_INFO)!=0)
   { /* File location info */
-    const uint32_t *ptr=(const uint32_t *)&buffer[i];
-    const unsigned int len=le32(*ptr);
+    const unsigned int len=td_read_le32(&buffer[i]);
 #ifdef DEBUG_LNK
     log_debug("LNK File location info at 0x%04x %u bytes\n", i, len);
 #endif
@@ -122,8 +120,7 @@ static unsigned int lnk_get_size(const unsigned char *buffer, const unsigned int
     return 0;
   if((flags&SLDF_HAS_NAME)!=0)
   { /* Description string */
-    const uint16_t *ptr=(const uint16_t *)&buffer[i];
-    unsigned int len=le16(*ptr);
+    unsigned int len=td_read_le16(&buffer[i]);
     if((flags& SLDF_UNICODE)!=0)
       len*=2;
     i+=2;
@@ -137,8 +134,7 @@ static unsigned int lnk_get_size(const unsigned char *buffer, const unsigned int
     return 0;
   if((flags&SLDF_HAS_RELPATH)!=0)
   { /* Relative path */
-    const uint16_t *ptr=(const uint16_t *)&buffer[i];
-    unsigned int len=le16(*ptr);
+    unsigned int len=td_read_le16(&buffer[i]);
     if((flags& SLDF_UNICODE)!=0)
       len*=2;
     i+=2;
@@ -152,8 +148,7 @@ static unsigned int lnk_get_size(const unsigned char *buffer, const unsigned int
     return 0;
   if((flags&SLDF_HAS_WORKINGDIR)!=0)
   { /* Working directory */
-    const uint16_t *ptr=(const uint16_t *)&buffer[i];
-    unsigned int len=le16(*ptr);
+    unsigned int len=td_read_le16(&buffer[i]);
     if((flags& SLDF_UNICODE)!=0)
       len*=2;
     i+=2;
@@ -167,8 +162,7 @@ static unsigned int lnk_get_size(const unsigned char *buffer, const unsigned int
     return 0;
   if((flags&SLDF_HAS_ARGS)!=0)
   { /* Command line string */
-    const uint16_t *ptr=(const uint16_t *)&buffer[i];
-    unsigned int len=le16(*ptr);
+    unsigned int len=td_read_le16(&buffer[i]);
     if((flags& SLDF_UNICODE)!=0)
       len*=2;
     i+=2;
@@ -182,8 +176,7 @@ static unsigned int lnk_get_size(const unsigned char *buffer, const unsigned int
     return 0;
   if((flags&SLDF_HAS_ICONLOCATION)!=0)
   { /* Icon filename string */
-    const uint16_t *ptr=(const uint16_t *)&buffer[i];
-    unsigned int len=le16(*ptr);
+    unsigned int len=td_read_le16(&buffer[i]);
     if((flags& SLDF_UNICODE)!=0)
       len*=2;
     i+=2;
@@ -203,11 +196,7 @@ static unsigned int lnk_get_size(const unsigned char *buffer, const unsigned int
   while(1)
   {
     /* avoid out of bound read access */
-    const uint16_t *ptr;
-    unsigned int len;
-    ptr=(const uint16_t *)&buffer[i];
-    /*@ assert \valid_read(ptr); */
-    len=le16(*ptr);
+    const unsigned int len=td_read_le16(&buffer[i]);
 #ifdef DEBUG_LNK
     log_debug("LNK 0x%04x - %u bytes\n", i, len);
 #endif

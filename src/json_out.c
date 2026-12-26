@@ -64,6 +64,18 @@ void json_write_escaped_str(FILE *out, const char *s)
   fputc('"', out);
 }
 
+static int g_json_testdisk_enabled = 0;
+
+void json_testdisk_set_enabled(int enabled)
+{
+  g_json_testdisk_enabled = (enabled != 0) ? 1 : 0;
+}
+
+int json_testdisk_is_enabled(void)
+{
+  return g_json_testdisk_enabled;
+}
+
 static const char *json_part_status_str(const status_type_t st)
 {
   switch(st)
@@ -76,6 +88,70 @@ static const char *json_part_status_str(const status_type_t st)
     case STATUS_DELETED:   return "deleted";
     default:               return "unknown";
   }
+}
+
+static void json_write_partition_array(FILE *out, const disk_t *disk,
+                                       const list_part_t *list_part,
+                                       const char *indent)
+{
+  const list_part_t *element_part;
+  const unsigned int ss = (disk != NULL && disk->sector_size > 0) ? disk->sector_size : DEFAULT_SECTOR_SIZE;
+  int part_idx = 0;
+
+  fputc('[', out);
+  for(element_part = list_part; element_part != NULL; element_part = element_part->next)
+  {
+    const partition_t *part = element_part->part;
+    const uint64_t start_sec = part->part_offset / ss;
+    const uint64_t sectors = part->part_size / ss;
+    const uint64_t end_sec = (sectors > 0) ? (start_sec + sectors - 1ULL) : start_sec;
+    const char *tname = (part->arch != NULL && part->arch->get_partition_typename != NULL)
+                        ? part->arch->get_partition_typename(part) : NULL;
+
+    if(part_idx++ > 0)
+      fputc(',', out);
+    fprintf(out, "\n%s  {\n", indent);
+    fprintf(out, "%s    \"order\": %u,\n", indent, part->order);
+    fprintf(out, "%s    \"offset_bytes\": %llu,\n", indent, (unsigned long long)part->part_offset);
+    fprintf(out, "%s    \"size_bytes\": %llu,\n", indent, (unsigned long long)part->part_size);
+    fprintf(out, "%s    \"start_sector\": %llu,\n", indent, (unsigned long long)start_sec);
+    fprintf(out, "%s    \"end_sector\": %llu,\n", indent, (unsigned long long)end_sec);
+    fprintf(out, "%s    \"sectors\": %llu,\n", indent, (unsigned long long)sectors);
+    fprintf(out, "%s    \"status\": ", indent);
+    json_write_escaped_str(out, json_part_status_str(part->status));
+    fprintf(out, ",\n%s    \"type_name\": ", indent);
+    json_write_escaped_str(out, tname);
+    fprintf(out, ",\n%s    \"name\": ", indent);
+    json_write_escaped_str(out, part->partname[0] != '\0' ? part->partname : NULL);
+    fprintf(out, ",\n%s    \"fsname\": ", indent);
+    json_write_escaped_str(out, part->fsname[0] != '\0' ? part->fsname : NULL);
+    fprintf(out, ",\n%s    \"info\": ", indent);
+    json_write_escaped_str(out, part->info[0] != '\0' ? part->info : NULL);
+    fprintf(out, "\n%s  }", indent);
+  }
+  if(part_idx > 0)
+    fprintf(out, "\n%s", indent);
+  fputc(']', out);
+}
+
+void json_print_search_results(FILE *out, const disk_t *disk,
+                               const list_part_t *initial_parts,
+                               const list_part_t *recovered_parts)
+{
+  fputs("{\n  \"tool\": \"testdisk-ng\",\n  \"version\": ", out);
+  json_write_escaped_str(out, VERSION);
+  fputs(",\n  \"device\": ", out);
+  json_write_escaped_str(out, disk != NULL ? disk->device : NULL);
+  fprintf(out, ",\n  \"disk_size\": %llu,\n  \"sector_size\": %u,\n  \"partition_table\": ",
+          (unsigned long long)(disk != NULL ? disk->disk_size : 0ULL),
+          disk != NULL ? disk->sector_size : DEFAULT_SECTOR_SIZE);
+  json_write_escaped_str(out, (disk != NULL && disk->arch != NULL) ? disk->arch->part_name : NULL);
+  fputs(",\n  \"initial_partitions\": ", out);
+  json_write_partition_array(out, disk, initial_parts, "  ");
+  fputs(",\n  \"recovered_partitions\": ", out);
+  json_write_partition_array(out, disk, recovered_parts, "  ");
+  fputs("\n}\n", out);
+  fflush(out);
 }
 
 int json_print_disk_list(FILE *out, const char *tool_name, list_disk_t *list_disk,
@@ -105,9 +181,6 @@ int json_print_disk_list(FILE *out, const char *tool_name, list_disk_t *list_dis
   {
     disk_t *disk = element_disk->disk;
     list_part_t *list_part = NULL;
-    list_part_t *element_part;
-    int part_idx = 0;
-    const unsigned int ss = (disk->sector_size > 0) ? disk->sector_size : DEFAULT_SECTOR_SIZE;
 
     autodetect_arch(disk, NULL);
     if(disk->arch != NULL && disk->arch->read_part != NULL)
@@ -139,41 +212,9 @@ int json_print_disk_list(FILE *out, const char *tool_name, list_disk_t *list_dis
             (unsigned long)disk->geom.cylinders, disk->geom.heads_per_cylinder, disk->geom.sectors_per_head);
     fputs(",\n      \"partition_table\": ", out);
     json_write_escaped_str(out, (disk->arch != NULL) ? disk->arch->part_name : NULL);
-    fputs(",\n      \"partitions\": [", out);
-
-    for(element_part = list_part; element_part != NULL; element_part = element_part->next)
-    {
-      const partition_t *part = element_part->part;
-      const uint64_t start_sec = part->part_offset / ss;
-      const uint64_t sectors = part->part_size / ss;
-      const uint64_t end_sec = (sectors > 0) ? (start_sec + sectors - 1ULL) : start_sec;
-      const char *tname = (part->arch != NULL && part->arch->get_partition_typename != NULL)
-                          ? part->arch->get_partition_typename(part) : NULL;
-
-      if(part_idx++ > 0)
-        fputc(',', out);
-      fputs("\n        {\n", out);
-      fprintf(out, "          \"order\": %u,\n", part->order);
-      fprintf(out, "          \"offset_bytes\": %llu,\n", (unsigned long long)part->part_offset);
-      fprintf(out, "          \"size_bytes\": %llu,\n", (unsigned long long)part->part_size);
-      fprintf(out, "          \"start_sector\": %llu,\n", (unsigned long long)start_sec);
-      fprintf(out, "          \"end_sector\": %llu,\n", (unsigned long long)end_sec);
-      fprintf(out, "          \"sectors\": %llu,\n", (unsigned long long)sectors);
-      fputs("          \"status\": ", out);
-      json_write_escaped_str(out, json_part_status_str(part->status));
-      fputs(",\n          \"type_name\": ", out);
-      json_write_escaped_str(out, tname);
-      fputs(",\n          \"name\": ", out);
-      json_write_escaped_str(out, part->partname[0] != '\0' ? part->partname : NULL);
-      fputs(",\n          \"fsname\": ", out);
-      json_write_escaped_str(out, part->fsname[0] != '\0' ? part->fsname : NULL);
-      fputs(",\n          \"info\": ", out);
-      json_write_escaped_str(out, part->info[0] != '\0' ? part->info : NULL);
-      fputs("\n        }", out);
-    }
-    if(part_idx > 0)
-      fputs("\n      ", out);
-    fputs("]\n    }", out);
+    fputs(",\n      \"partitions\": ", out);
+    json_write_partition_array(out, disk, list_part, "      ");
+    fputs("\n    }", out);
     part_free_list(list_part);
   }
 

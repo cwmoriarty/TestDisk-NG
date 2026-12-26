@@ -3,12 +3,12 @@
 .SH NAME
 photorec-ng \- Recover lost files from harddisk, digital camera and cdrom
 .SH SYNOPSIS
-.BI "photorec-ng [/log] [/debug] [/d recup_dir] [device|image.dd|image.e01]
+.BI "photorec-ng [/log] [/debug] [/d recup_dir] [/list] [--json] [--dedup] [--organize] [device|image.dd|image.e01]
 .sp
 .BI "photorec-ng /version
 .SH DESCRIPTION
-   \fBPhotoRec-NG\fP is file data recovery software designed to recover lost files including video, documents and archives from Hard Disks and CDRom and lost pictures (Photo Recovery) from digital camera memory. PhotoRec-NG ignores the filesystem and goes after the underlying data, so it'll work even if your media's filesystem is severely damaged or formatted. PhotoRec-NG is safe to use, it will never attempt to write to the drive or memory support you are about to recover lost data from.
-   For more information on how to use, please visit the wiki pages on www.cgsecurity.org
+   \fBPhotoRec-NG\fP is file data recovery software designed to recover lost files including photos, camera RAW images (DNG, CR2, CR3, ARW, NEF, ORF, RW2), video, documents, and archives from hard disks, SSDs, memory cards, and disk images. PhotoRec-NG ignores the filesystem and scans the underlying blocks read-only, so it works even if the filesystem is damaged or formatted.
+   Each recovery session automatically writes a forensic recovery report (\fIrecovery_report.html\fP), a JSON inventory (\fIrecovery_manifest.json\fP), and a SHA-256 verification file (\fISHA256SUMS.txt\fP) into the recovery folder.
 .SH OPTIONS
 .TP
 .B /log
@@ -16,6 +16,21 @@ create a photorec.log file
 .TP
 .B /debug
 add debug information
+.TP
+.B /d recup_dir
+set destination directory prefix for recovered files
+.TP
+.B /list
+display current disks and partitions
+.TP
+.B --json
+output machine-readable JSON (defaults to /list when no /cmd is given)
+.TP
+.B --dedup
+remove exact SHA-256 duplicate files during recovery
+.TP
+.B --organize
+sort recovered files into category and YYYY-MM folders
 .SH SEE ALSO
 .BR testdisk-ng (8),
 .BR fdisk (8).

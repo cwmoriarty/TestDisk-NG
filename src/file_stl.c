@@ -57,8 +57,7 @@ static int header_check_stl(const unsigned char *buffer, const unsigned int buff
   /* STL Binary format
    * http://www.ennex.com/~fabbers/StL.asp	*/
   unsigned int i;
-  const uint32_t *fs_ptr=(const uint32_t *)&buffer[80];
-  const uint64_t filesize=80+4+(uint64_t)le32(*fs_ptr)*50;
+  const uint64_t filesize=80+4+(uint64_t)td_read_le32(&buffer[80])*50;
   /*@ assert filesize < PHOTOREC_MAX_FILE_SIZE; */
   /*@
     @ loop assigns i;

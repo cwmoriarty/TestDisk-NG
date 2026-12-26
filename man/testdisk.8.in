@@ -3,42 +3,23 @@
 .SH NAME
 testdisk-ng \- Scan and repair disk partitions
 .SH SYNOPSIS
-.BI "testdisk-ng [/log] [/debug] [/dump] [device|image.dd|image.e01]
+.BI "testdisk-ng [/log] [/debug] [/dump] [--json] [device|image.dd|image.e01]
+.sp
+.BI "testdisk-ng /list [/log] [--json] [device|image.dd|image.e01]
+.sp
+.BI "testdisk-ng --snapshot <device> [description]
+.sp
+.BI "testdisk-ng --auto-snapshot [/log] [--handoff-report <path>] <device>
+.sp
+.BI "testdisk-ng --undo <file.bin> [device] [--yes]
 .sp
 .BI "testdisk-ng /version
-.sp
-.BI "testdisk-ng /list [/log]
 .SH DESCRIPTION
-   \fBTestDisk-NG\fP checks and recovers lost partitions
-   It works with :
-   - BeFS (BeOS)
-   - BSD disklabel (FreeBSD/OpenBSD/NetBSD)
-   - CramFS, Compressed File System
-   - DOS/Windows FAT12, FAT16 and FAT32
-   - HFS and HFS+, Hierarchical File System
-   - JFS, IBM's Journaled File System
-   - Linux ext2/ext3/ext4
-   - Linux Raid
-     RAID 1: mirroring
-     RAID 4: striped array with parity device
-     RAID 5: striped array with distributed parity information
-     RAID 6: striped array with distributed dual redundancy information 
-   - Linux Swap (versions 1 and 2)
-   - LVM and LVM2, Linux Logical Volume Manager
-   - Mac partition map
-   - Novell Storage Services NSS
-   - NTFS (Windows NT/2K/XP/2003/Vista/...)
-   - ReiserFS 3.5, 3.6 and 4
-   - Sun Solaris i386 disklabel
-   - Unix File System UFS and UFS2 (Sun/BSD/...)
-   - XFS, SGI's Journaled File System 
-
-   It can undelete files from
-   - DOS/Windows FAT12, FAT16 and FAT32
-   - Linux ext2
-   - NTFS (Windows NT/2K/XP/2003/Vista/...)
-
-   For more information on how to use, please visit the wiki pages on www.cgsecurity.org
+   \fBTestDisk-NG\fP checks and recovers lost partitions and browses damaged filesystems read-only.
+   It supports MBR, EFI GPT, Apple Partition Map, Sun, Xbox, and BSD disklabels, plus
+   read-only file browsing and extraction across APFS, HFS, HFS+/HFSX (via apple-explorer),
+   Btrfs, OpenZFS, Bcachefs, F2FS, XFS, ReiserFS, UFS/UFS2, JFS, UDF, SquashFS, EROFS,
+   ISO9660, CramFS, ROMFS, Minix, SysV (via legacyfs), ext2/ext3/ext4, FAT12/16/32, exFAT, and NTFS.
 .SH OPTIONS
 .TP
 .B /log
@@ -51,7 +32,22 @@ add debug information
 dump raw sectors
 .TP
 .B /list
-display current partitions
+display current disks and partitions
+.TP
+.B --json
+output machine-readable JSON (defaults to /list when no /cmd is given; also supports /cmd analyze,search)
+.TP
+.B --snapshot <device> [description]
+capture a CRC32-verified safety rollback journal of critical MBR/GPT sectors
+.TP
+.B --auto-snapshot
+capture a pre-recovery rollback journal and continue the session
+.TP
+.B --undo <file.bin> [device] [--yes]
+restore partition table sectors from a saved rollback journal
+.TP
+.B --handoff-report <path>
+record a diagnostic report path in testdisk.log
 .SH SEE ALSO
 .BR fdisk (8),
 .BR photorec-ng (8).

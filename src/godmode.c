@@ -24,6 +24,7 @@
 #endif
  
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 #ifdef HAVE_STDLIB_H
 #include <stdlib.h>
@@ -45,6 +46,7 @@
 #include "tpartwr.h"
 #include "log.h"
 #include "log_part.h"
+#include "json_out.h"
 #include "fat32.h"
 #include "tntfs.h"
 #include "thfs.h"
@@ -115,6 +117,8 @@ static void align_structure_i386(list_part_t *list_part, const disk_t *disk, con
     uint64_t partition_end;
     unsigned int location_boundary;
     const partition_t *part=element->part;
+    if(part->part_size==0)
+      continue;
     if(align==0)
       location_boundary=disk->sector_size;
     else
@@ -147,6 +151,8 @@ static void align_structure(list_part_t *list_part, const disk_t *disk, const un
     const unsigned int location_boundary=get_location_boundary(disk);
     for(element=list_part; element!=NULL; element=element->next)
     {
+      if(element->part->part_size==0)
+        continue;
       const uint64_t partition_end=(element->part->part_offset+element->part->part_size-1+location_boundary-1)/location_boundary*location_boundary-1;
       element->part->part_size=partition_end-element->part->part_offset+1;
     }
@@ -178,6 +184,8 @@ static int interface_part_bad_ncurses(disk_t *disk_car, list_part_t *list_part)
     list_part_t *parts;
     for(parts=list_part;parts!=NULL;parts=parts->next)
     {
+      if(parts->part->part_size==0)
+        continue;
       if(disk_size<parts->part->part_offset+parts->part->part_size-1)
 	disk_size=parts->part->part_offset+parts->part->part_size-1;
     }
@@ -309,6 +317,8 @@ static int interface_part_bad_log(disk_t *disk_car, list_part_t *list_part)
     list_part_t *parts;
     for(parts=list_part;parts!=NULL;parts=parts->next)
     {
+      if(parts->part->part_size==0)
+        continue;
       if(disk_size<parts->part->part_offset+parts->part->part_size-1)
 	disk_size=parts->part->part_offset+parts->part->part_size-1;
     }
@@ -534,10 +544,19 @@ static void search_NTFS_from_backup(disk_t *disk_car, list_part_t *list_part, co
 
 typedef enum { INDSTOP_CONTINUE=0, INDSTOP_STOP=1, INDSTOP_SKIP=2, INDSTOP_QUIT=3, INDSTOP_PLUS=4 } indstop_t;
 
+#define GODMODE_SCAN_WIN_SIZE   (4u * 1024u * 1024u)
+#define GODMODE_SCAN_NEED       (1024u * 1024u + 4096u)
+
 static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_org, const int verbose, const int dump_ind, const int fast_mode, char **current_cmd)
 {
   unsigned char *buffer_disk;
   unsigned char *buffer_disk0;
+  unsigned char *scan_win = NULL;
+  uint64_t scan_win_off = 0;
+  unsigned int scan_win_len = 0;
+  int scan_win_valid = 0;
+  int scan_win_all_zero = 0;
+  unsigned int iter_counter = 0;
   /* TODO use circular buffer for try_offset and try_offset_raid */
   uint64_t try_offset[MAX_SEARCH_LOCATION];
   uint64_t try_offset_raid[MAX_SEARCH_LOCATION];
@@ -564,6 +583,7 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
   partition=partition_new(disk_car->arch);
   buffer_disk=(unsigned char*)MALLOC(16*DEFAULT_SECTOR_SIZE);
   buffer_disk0=(unsigned char*)MALLOC(16*DEFAULT_SECTOR_SIZE);
+  scan_win=(unsigned char*)malloc(GODMODE_SCAN_WIN_SIZE);
   {
     /* Will search for partition at current known partition location */
     const list_part_t *element;
@@ -596,10 +616,86 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
   {
     CHS_t start;
     int ask=0;
+    int win_hit=0;
+    const unsigned char *wptr=NULL;
+    if(scan_win!=NULL && search_location < disk_car->disk_real_size)
+    {
+      if(!scan_win_valid || search_location < scan_win_off ||
+         search_location + GODMODE_SCAN_NEED > scan_win_off + scan_win_len)
+      {
+        const uint64_t rem = disk_car->disk_real_size - search_location;
+        unsigned int want = (rem > GODMODE_SCAN_WIN_SIZE) ? GODMODE_SCAN_WIN_SIZE : (unsigned int)rem;
+        if(disk_car->sector_size > 0)
+          want = (want / disk_car->sector_size) * disk_car->sector_size;
+        if(want >= GODMODE_SCAN_NEED)
+        {
+          const int got = disk_car->pread(disk_car, scan_win, want, search_location);
+          if(got >= (int)GODMODE_SCAN_NEED)
+          {
+            scan_win_off = search_location;
+            scan_win_len = (unsigned int)got;
+            scan_win_valid = 1;
+            scan_win_all_zero = td_mem_is_zero(scan_win, scan_win_len);
+          }
+          else
+          {
+            scan_win_valid = 0;
+          }
+        }
+        else
+        {
+          scan_win_valid = 0;
+        }
+      }
+      if(scan_win_valid && search_location >= scan_win_off &&
+         search_location + GODMODE_SCAN_NEED <= scan_win_off + scan_win_len)
+      {
+        if(scan_win_all_zero)
+        {
+          /* Every byte in [search_location, scan_win_off + scan_win_len) is zero:
+           * no filesystem, backup boot sector, OpenZFS label, or RAID superblock can exist here. */
+          uint64_t skip_to = scan_win_off + scan_win_len - GODMODE_SCAN_NEED;
+          if(disk_car->sector_size > 0)
+            skip_to = (skip_to / disk_car->sector_size) * disk_car->sector_size;
+          if(skip_to > search_location)
+          {
+            search_location = skip_to;
+            while(try_offset_nbr>0 && try_offset[0]<=search_location)
+            {
+              unsigned int j;
+              for(j=0;j<try_offset_nbr-1;j++)
+                try_offset[j]=try_offset[j+1];
+              try_offset_nbr--;
+            }
+            while(try_offset_raid_nbr>0 && try_offset_raid[0]<=search_location)
+            {
+              unsigned int j;
+              for(j=0;j<try_offset_raid_nbr-1;j++)
+                try_offset_raid[j]=try_offset_raid[j+1];
+              try_offset_raid_nbr--;
+            }
+          }
+          {
+            uint64_t min = search_location_update(search_location);
+            if(try_offset_nbr>0 && min>try_offset[0])
+              min=try_offset[0];
+            if(try_offset_raid_nbr>0 && min>try_offset_raid[0])
+              min=try_offset_raid[0];
+            if(min==(uint64_t)-1 || min<=search_location)
+              search_location+=disk_car->sector_size;
+            else
+              search_location=min;
+          }
+          iter_counter = 0;
+          continue;
+        }
+        win_hit = 1;
+        wptr = scan_win + (size_t)(search_location - scan_win_off);
+      }
+    }
     offset2CHS_inline(disk_car,search_location,&start);
 #ifdef HAVE_NCURSES
     {
-      const time_t now=time(NULL);
       if(disk_car->geom.heads_per_cylinder>1)
       {
         if(old_cylinder!=start.cylinder)
@@ -608,12 +704,17 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
 	  ask=1;
         }
       }
-      else if((start.cylinder & 0x7FFF)==0 || now > search_last_update)
+      else if((++iter_counter & 0x1FFFU)==0)
       {
         ask=1;
       }
       if(ask!=0)
       {
+        const time_t now=time(NULL);
+        if(disk_car->geom.heads_per_cylinder<=1 && now <= search_last_update)
+          ask=0;
+        else
+        {
         const double pct = (disk_car->disk_size > 0) ?
             ((double)search_location * 100.0 / (double)disk_car->disk_size) : 0.0;
         const int bar_total = 36;
@@ -632,15 +733,25 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
         wclrtoeol(stdscr);
         if(disk_car->geom.heads_per_cylinder > 1)
         {
-          wprintw(stdscr, "Analyse cylinder %5lu/%lu  -  Speed: %5.1f MB/s",
-              start.cylinder, disk_car->geom.cylinders-1, speed_mb_s);
+          if(speed_mb_s >= 1024.0)
+            wprintw(stdscr, "Analyse cylinder %5lu/%lu  -  Speed: %5.2f GB/s",
+                start.cylinder, disk_car->geom.cylinders-1, speed_mb_s / 1024.0);
+          else
+            wprintw(stdscr, "Analyse cylinder %5lu/%lu  -  Speed: %5.1f MB/s",
+                start.cylinder, disk_car->geom.cylinders-1, speed_mb_s);
         }
         else
         {
-          wprintw(stdscr, "Analyse sector %11llu/%llu  -  Speed: %5.1f MB/s",
-              (long long unsigned)(search_location / disk_car->sector_size),
-              (long long unsigned)((disk_car->disk_size-1)/disk_car->sector_size),
-              speed_mb_s);
+          if(speed_mb_s >= 1024.0)
+            wprintw(stdscr, "Analyse sector %11llu/%llu  -  Speed: %5.2f GB/s",
+                (long long unsigned)(search_location / disk_car->sector_size),
+                (long long unsigned)((disk_car->disk_size-1)/disk_car->sector_size),
+                speed_mb_s / 1024.0);
+          else
+            wprintw(stdscr, "Analyse sector %11llu/%llu  -  Speed: %5.1f MB/s",
+                (long long unsigned)(search_location / disk_car->sector_size),
+                (long long unsigned)((disk_car->disk_size-1)/disk_car->sector_size),
+                speed_mb_s);
         }
 
         /* Graphical Progress Bar */
@@ -727,6 +838,7 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
             break;
           }
         }
+        }
       }
     }
 #endif
@@ -770,11 +882,15 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
         {
           if(search_now_raid>0 || fast_mode>1)
           { /* Search Linux software RAID */
-	    if(disk_car->pread(disk_car, buffer_disk, 8 * DEFAULT_SECTOR_SIZE, search_location) == 8 *DEFAULT_SECTOR_SIZE)
+            const int have_md = win_hit
+              ? (td_read_le32(wptr) == (uint32_t)MD_SB_MAGIC || td_read_be32(wptr) == (uint32_t)MD_SB_MAGIC)
+              : (disk_car->pread(disk_car, buffer_disk, 8 * DEFAULT_SECTOR_SIZE, search_location) == 8 * DEFAULT_SECTOR_SIZE);
+	    if(have_md)
             {
-              if(recover_MD(disk_car, (const struct mdp_superblock_s*)buffer_disk, partition, verbose, dump_ind)==0)
+              const unsigned char *md_buf = win_hit ? wptr : buffer_disk;
+              if(recover_MD(disk_car, (const struct mdp_superblock_s*)md_buf, partition, verbose, dump_ind)==0)
               {
-                const struct mdp_superblock_1 *sb1=(const struct mdp_superblock_1 *)buffer_disk;
+                const struct mdp_superblock_1 *sb1=(const struct mdp_superblock_1 *)md_buf;
 		if(le32(sb1->md_magic)==(unsigned int)MD_SB_MAGIC)
 		{
 		  if(le32(sb1->major_version)==0)
@@ -805,7 +921,10 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
 	      (disk_car->arch!=&arch_i386 && (search_location%location_boundary==(7-1)*512)) ||
 	      (disk_car->arch==&arch_gpt&& (search_location%(2048*512)==(7-1)*512)) ||
 	      (disk_car->arch==&arch_none && search_location==(7-1)*512))
-	    res=search_FAT_backup(buffer_disk,disk_car,partition,verbose,dump_ind);
+          {
+            if(!win_hit || (wptr[510]==0x55 && wptr[511]==0xAA))
+              res=search_FAT_backup(buffer_disk,disk_car,partition,verbose,dump_ind);
+          }
 	  test_nbr++;
         }
         if(res<=0 && test_nbr==2)
@@ -815,7 +934,10 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
 		 search_location%(2048*512)==(13-1)*disk_car->sector_size)) ||
 	      (disk_car->arch==&arch_gpt&& (search_location%(2048*512)==(13-1)*512)) ||
 	      (disk_car->arch!=&arch_i386 && (search_location%location_boundary==(13-1)*disk_car->sector_size)))
-	    res=search_exFAT_backup(buffer_disk, disk_car, partition);
+          {
+            if(!win_hit || (wptr[510]==0x55 && wptr[511]==0xAA))
+              res=search_exFAT_backup(buffer_disk, disk_car, partition);
+          }
 	  test_nbr++;
 	}
         if(res<=0 && test_nbr==3)
@@ -827,7 +949,10 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
 	      (disk_car->arch==&arch_gpt&& (search_location%(2048*512)==(2048-1)*512)) ||
               (disk_car->arch!=&arch_i386 && search_location%location_boundary==(location_boundary-512) &&
                search_location>0))
-            res=search_NTFS_backup(buffer_disk,disk_car,partition,verbose,dump_ind);
+          {
+            if(!win_hit || (wptr[510]==0x55 && wptr[511]==0xAA))
+              res=search_NTFS_backup(buffer_disk,disk_car,partition,verbose,dump_ind);
+          }
           test_nbr++;
         }
         if(res<=0 && test_nbr==4)
@@ -838,17 +963,17 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
 		 search_location%(2048*512)==(2048-1)*512)) ||
               (disk_car->arch!=&arch_i386 && search_location%location_boundary==(location_boundary-512) &&
                search_location>0))
-            res=search_HFS_backup(buffer_disk,disk_car,partition,verbose,dump_ind);
+          {
+            if(!win_hit || (wptr[0]=='B' && wptr[1]=='D') || (wptr[2]==0 && (wptr[3]==4 || wptr[3]==5)))
+              res=search_HFS_backup(buffer_disk,disk_car,partition,verbose,dump_ind);
+          }
           test_nbr++;
         }
         if(res<=0 && test_nbr==5)
         {
           int s_log_block_size;
           /* try backup superblock */
-          /* It must be in fast_mode>0 because it can hide otherwise other partition type */
-          /* Block size: 1024, 2048 or 4096 bytes (8192 bytes on Alpha systems) */
-          /* From e2fsprogs-1.34/lib/ext2fs/initialize.c: set_field(s_first_data_block, super->s_log_block_size ? 0 : 1); */
-          /* Assumes that TestDisk is not running under Alpha and s_blocks_per_group=8 * block size */
+          if(!win_hit || (wptr[56]==0x53 && wptr[57]==0xEF))
           for(s_log_block_size=0;(s_log_block_size<=2)&&(res<=0);s_log_block_size++)
           {
             /* sparse superblock feature: The groups chosen are 0, 1 and powers of 3, 5 and 7. */
@@ -862,9 +987,14 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
 		  (disk_car->arch==&arch_i386 && (search_location-hd_offset)%(2048*512)==0) ||
 		  (disk_car->arch!=&arch_i386 && (search_location-hd_offset)%location_boundary==0))
 	      {
-		if(disk_car->pread(disk_car, buffer_disk, 1024, search_location)==1024)
+                const unsigned char *ebuf = NULL;
+                if(win_hit)
+                  ebuf = wptr;
+                else if(disk_car->pread(disk_car, buffer_disk, 1024, search_location)==1024)
+                  ebuf = buffer_disk;
+		if(ebuf != NULL)
 		{
-		  const struct ext2_super_block *sb=(const struct ext2_super_block*)buffer_disk;
+		  const struct ext2_super_block *sb=(const struct ext2_super_block*)ebuf;
 		  if(le16(sb->s_magic)==EXT2_SUPER_MAGIC && le16(sb->s_block_group_nr)>0 &&
 		      recover_EXT2(disk_car, sb, partition, verbose, dump_ind)==0)
 		    res=1;
@@ -880,7 +1010,14 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
             test_nbr=14;
 	  else
 	  {
-	    if(disk_car->pread(disk_car, buffer_disk0, 16 * DEFAULT_SECTOR_SIZE, partition->part_offset) == 16 * DEFAULT_SECTOR_SIZE)
+            if(win_hit)
+            {
+              if(!td_mem_is_zero(wptr, 16 * DEFAULT_SECTOR_SIZE))
+                res=search_type_2(wptr,disk_car,partition,verbose,dump_ind);
+              else
+                test_nbr=8; /* skip type_2, type_1, type_0 on all-zero 8 KiB head */
+            }
+            else if(disk_car->pread(disk_car, buffer_disk0, 16 * DEFAULT_SECTOR_SIZE, partition->part_offset) == 16 * DEFAULT_SECTOR_SIZE)
 	      res=search_type_2(buffer_disk0,disk_car,partition,verbose,dump_ind);
 	    else
 	      res=-1;
@@ -890,40 +1027,55 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
         if(res<=0 && test_nbr==7)
         {
 	  if(res==0)
-	    res=search_type_1(buffer_disk0, disk_car,partition,verbose,dump_ind);
+	    res=search_type_1(win_hit ? wptr : buffer_disk0, disk_car,partition,verbose,dump_ind);
 	  test_nbr++;
         }
         if(res<=0 && test_nbr==8)
         {
 	  if(res==0)
-	    res=search_type_0(buffer_disk0,disk_car,partition,verbose,dump_ind);
+	    res=search_type_0(win_hit ? wptr : buffer_disk0,disk_car,partition,verbose,dump_ind);
           test_nbr++;
         }
         if(res<=0 && test_nbr==9)
         {
-          res=search_type_8(buffer_disk,disk_car,partition,verbose,dump_ind);
+          if(win_hit)
+            res=search_type_8_buf(wptr + 4096, disk_car, partition, verbose, dump_ind);
+          else
+            res=search_type_8(buffer_disk,disk_car,partition,verbose,dump_ind);
           test_nbr++;
         }
         if(res<=0 && test_nbr==10)
         {
           /* Try to catch disklabel before BSD FFS partition */
-          res=search_type_16(buffer_disk,disk_car,partition,verbose,dump_ind);
+          if(win_hit)
+            res=search_type_16_buf(wptr + 16 * 512, wptr + 0x4000, disk_car, partition, verbose, dump_ind);
+          else
+            res=search_type_16(buffer_disk,disk_car,partition,verbose,dump_ind);
           test_nbr++;
         }
         if(res<=0 && test_nbr==11)
         {
-          res=search_type_64(buffer_disk,disk_car,partition,verbose,dump_ind);
+          if(win_hit)
+            res=search_type_64_buf(wptr + 63 * 512, disk_car, partition, verbose, dump_ind);
+          else
+            res=search_type_64(buffer_disk,disk_car,partition,verbose,dump_ind);
           test_nbr++;
         }
         if(res<=0 && test_nbr==12)
         {
           /* Try to catch disklabel before BSD FFS partition */
-          res=search_type_128(buffer_disk,disk_car,partition,verbose,dump_ind);
+          if(win_hit)
+            res=search_type_128_buf(wptr + 126 * 512, disk_car, partition, verbose, dump_ind);
+          else
+            res=search_type_128(buffer_disk,disk_car,partition,verbose,dump_ind);
           test_nbr++;
         }
 	if(res<=0 && test_nbr==13)
 	{
-          res=search_type_2048(buffer_disk,disk_car,partition,verbose,dump_ind);
+          if(win_hit)
+            res=search_type_2048_buf(wptr + 2048 * 512, disk_car, partition, verbose, dump_ind);
+          else
+            res=search_type_2048(buffer_disk,disk_car,partition,verbose,dump_ind);
           test_nbr++;
 	}
         if(test_nbr>=14)
@@ -1079,6 +1231,7 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
 #endif
   }
   part_free_list(list_part_bad);
+  free(scan_win);
   free(buffer_disk0);
   free(buffer_disk);
   return list_part;
@@ -1643,6 +1796,10 @@ int interface_recovery(disk_t *disk_car, const list_part_t *list_part_org, const
 	res_interface_write=0;
       }
     } while(res_interface_write == 'R');
+    if(res_interface_write != 'S' && json_testdisk_is_enabled())
+    {
+      json_print_search_results(stdout, disk_car, list_part_org, list_part);
+    }
     part_free_list(list_part);
   } while(res_interface_write=='S');
   return 0;

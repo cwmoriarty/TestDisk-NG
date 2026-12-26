@@ -53,7 +53,7 @@
 #include "phbs.h"
 #include "file_found.h"
 
-#define READ_SIZE 1024*512
+#define READ_SIZE (1024*1024)
 
 #if !defined(SINGLE_FORMAT) || defined(SINGLE_FORMAT_tar)
 extern const file_hint_t file_hint_tar;
@@ -86,6 +86,10 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
   const unsigned int blocksize=params->blocksize;
   const unsigned int io_read_size=(blocksize>READ_SIZE?blocksize:READ_SIZE);
   const unsigned int read_size=(blocksize>65536?blocksize:65536);
+  const unsigned int chunk_nblocks=((io_read_size - read_size) / blocksize) + 1U;
+  uint8_t *cand_flags=(uint8_t *)MALLOC(chunk_nblocks);
+  int chunk_all_zero=0;
+  unsigned int blk_idx=0;
   /*@ assert read_size >= 65536; */
   alloc_data_t *current_search_space;
   file_recovery_t file_recovery;
@@ -106,9 +110,43 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
   if(options->verbose>0)
     info_list_search_space(list_search_space, current_search_space, params->disk->sector_size, 0, options->verbose);
   params->disk->pread(params->disk, buffer, io_read_size, offset);
+  chunk_all_zero=fast_sig_scan_blocks_mt(buffer, io_read_size, blocksize, read_size, chunk_nblocks, cand_flags);
+  blk_idx=0;
   while(current_search_space!=list_search_space)
   {
-    const uint64_t old_offset=offset;
+    uint64_t old_offset=offset;
+    /* Fast O(1) skip across contiguous non-candidate blocks when no active file is tracked */
+    if(file_recovery.file_stat == NULL &&
+       (chunk_all_zero || (blk_idx < chunk_nblocks && cand_flags[blk_idx] == 0)) &&
+       offset <= current_search_space->end)
+    {
+      const uint64_t span_rem_bytes = (current_search_space->end - offset) + 1ULL;
+      unsigned int max_skip = chunk_nblocks - blk_idx;
+      const uint64_t span_blocks = span_rem_bytes / blocksize;
+      unsigned int run = 0;
+      if(span_blocks < (uint64_t)max_skip)
+        max_skip = (unsigned int)span_blocks;
+      if(chunk_all_zero)
+      {
+        run = max_skip;
+      }
+      else
+      {
+        while(run < max_skip && cand_flags[blk_idx + run] == 0)
+          run++;
+      }
+      if(run > 1U)
+      {
+        const unsigned int jump = run - 1U;
+        const uint64_t delta = (uint64_t)jump * (uint64_t)blocksize;
+        offset += delta;
+        old_offset = offset;
+        buffer_olddata += delta;
+        buffer += delta;
+        blk_idx += jump;
+      }
+    }
+    if(!chunk_all_zero && (blk_idx >= chunk_nblocks || cand_flags[blk_idx] != 0))
     {
       file_recovery_t file_recovery_new;
       file_recovery_new.blocksize=blocksize;
@@ -122,26 +160,7 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
       else
 #endif
       {
-	const struct td_list_head *tmpl;
-        file_recovery_new.file_stat=NULL;
-	td_list_for_each(tmpl, &file_check_list.list)
-	{
-	  const struct td_list_head *tmp;
-	  const file_check_list_t *pos=td_list_entry_const(tmpl, const file_check_list_t, list);
-	  td_list_for_each(tmp, &pos->file_checks[buffer[pos->offset]].list)
-	  {
-	    const file_check_t *file_check=td_list_entry_const(tmp, const file_check_t, list);
-	    /*@ assert valid_file_check_node(file_check); */
-	    if((file_check->length==0 || memcmp(buffer + file_check->offset, file_check->value, file_check->length)==0) &&
-		file_check->header_check(buffer, read_size, 1, &file_recovery, &file_recovery_new)!=0)
-	    {
-	      file_recovery_new.file_stat=file_check->file_stat;
-	      break;
-	    }
-	  }
-	  if(file_recovery_new.file_stat!=NULL)
-	    break;
-	}
+        file_recovery_new.file_stat = fast_sig_check_header(buffer, read_size, 1, &file_recovery, &file_recovery_new);
         if(file_recovery_new.file_stat!=NULL && file_recovery_new.file_stat->file_hint!=NULL)
 	{
 	  /* A new file begins, backup file offset */
@@ -183,8 +202,10 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
     }
     buffer_olddata+=blocksize;
     buffer+=blocksize;
-    if( old_offset+blocksize!=offset ||
-        buffer+read_size>buffer_start+buffer_size)
+    blk_idx++;
+    if(current_search_space!=list_search_space &&
+        (old_offset+blocksize!=offset ||
+         buffer+read_size>buffer_start+buffer_size))
     {
       memcpy(buffer_start, buffer_olddata, blocksize);
       buffer_olddata=buffer_start;
@@ -204,6 +225,8 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
 	    (unsigned long)((offset - params->partition->part_offset) / params->disk->sector_size));
 #endif
       }
+      chunk_all_zero=fast_sig_scan_blocks_mt(buffer, io_read_size, blocksize, read_size, chunk_nblocks, cand_flags);
+      blk_idx=0;
 #ifdef HAVE_NCURSES
       {
         time_t current_time;
@@ -226,6 +249,7 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
       }
     }
   } /* end while(current_search_space!=list_search_space) */
+  free(cand_flags);
   free(buffer_start);
 #endif
   return PSTATUS_OK;

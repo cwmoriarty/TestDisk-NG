@@ -38,6 +38,12 @@
 #include <stdio.h>
 #include <ctype.h>
 #include <assert.h>
+#ifdef HAVE_UNISTD_H
+#include <unistd.h>
+#endif
+#if defined(HAVE_PTHREAD) && !defined(DISABLED_FOR_FRAMAC)
+#include <pthread.h>
+#endif
 #ifdef HAVE_TIME_H
 #include <time.h>
 #endif
@@ -107,6 +113,685 @@ static  file_check_t file_check_plist={
 file_check_list_t file_check_list={
     .list = TD_LIST_HEAD_INIT(file_check_list.list)
 };
+
+#ifndef DISABLED_FOR_FRAMAC
+typedef struct {
+  uint64_t val8;
+  uint64_t mask8;
+  const unsigned char *value;
+  uint32_t offset;
+  uint32_t length;
+  uint8_t special; /* 0=normal, 1=txt_1b, 2=ecryptfs_2b, 3=le16_txt_1b */
+  int (*header_check)(const unsigned char *buffer, const unsigned int buffer_size,
+      const unsigned int safe_header_only, const file_recovery_t *file_recovery,
+      file_recovery_t *file_recovery_new);
+  file_stat_t *file_stat;
+} fast_sig_entry_t;
+
+typedef struct {
+  uint32_t offset;
+  uint16_t is_single;
+  uint16_t pad;
+  uint64_t b1_mask[4];
+  fast_sig_entry_t single_entry;
+} fast_sig_group_t;
+
+typedef struct {
+  uint32_t start[256];
+  uint16_t count[256];
+} fast_sig_bucket_t;
+
+typedef struct {
+  uint64_t off0_b2_mask[1024]; /* 8 KiB L1-resident 2-byte prefix bitmap for offset 0 (excluding 1B txt & 00 00 ecryptfs) */
+  uint64_t txt_b0_mask[4];     /* exact registered byte-0 bitmap for 1-byte txt signatures */
+  uint64_t txt_ok_mask[4];     /* bytes allowed in buffer[1..8] for header_check_txt */
+  fast_sig_group_t *groups;
+  fast_sig_bucket_t *buckets;
+  fast_sig_entry_t *entries;
+  unsigned int group_count;
+  unsigned int entry_count;
+  int has_off0_group;
+  int has_txt_sig;
+  int has_ecryptfs_sig;
+  int has_le16_txt_sig;
+  int has_wildcard;
+  int zero_can_match;
+} fast_sig_index_t;
+
+static fast_sig_index_t g_fast_sig = { {0}, {0}, {0}, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+#ifdef HAVE_PTHREAD
+#define FAST_SCAN_MAX_WORKERS 8
+typedef struct fast_scan_pool fast_scan_pool_t;
+typedef struct {
+  fast_scan_pool_t *pool;
+  unsigned int id;
+} fast_scan_worker_arg_t;
+
+struct fast_scan_pool {
+  pthread_t threads[FAST_SCAN_MAX_WORKERS];
+  fast_scan_worker_arg_t args[FAST_SCAN_MAX_WORKERS];
+  pthread_mutex_t mu;
+  pthread_cond_t cv_work;
+  pthread_cond_t cv_done;
+  unsigned int nworkers;
+  unsigned int gen;
+  unsigned int pending;
+  int shutdown;
+  const unsigned char *data;
+  uint8_t *cand_flags;
+  unsigned int nblocks;
+  unsigned int blocksize;
+  unsigned int read_size;
+};
+
+static fast_scan_pool_t g_scan_pool;
+static int g_scan_pool_inited = 0;
+
+static void *fast_scan_worker(void *varg)
+{
+  fast_scan_worker_arg_t *wa = (fast_scan_worker_arg_t *)varg;
+  fast_scan_pool_t *s = wa->pool;
+  const unsigned int id = wa->id;
+  unsigned int local_gen = 0;
+
+  pthread_mutex_lock(&s->mu);
+  for(;;)
+  {
+    const unsigned char *data;
+    uint8_t *flags;
+    unsigned int nblocks, blocksize, read_size, nworkers;
+    unsigned int chunk_blk, start_blk, end_blk, i;
+
+    while(s->gen == local_gen && !s->shutdown)
+      pthread_cond_wait(&s->cv_work, &s->mu);
+    if(s->shutdown)
+      break;
+    local_gen = s->gen;
+    data = s->data;
+    flags = s->cand_flags;
+    nblocks = s->nblocks;
+    blocksize = s->blocksize;
+    read_size = s->read_size;
+    nworkers = s->nworkers;
+    pthread_mutex_unlock(&s->mu);
+
+    chunk_blk = ((nblocks + nworkers - 1U) / nworkers + 63U) & ~63U;
+    start_blk = id * chunk_blk;
+    end_blk = start_blk + chunk_blk;
+    if(end_blk > nblocks)
+      end_blk = nblocks;
+    for(i = start_blk; i < end_blk; i++)
+      flags[i] = (uint8_t)fast_sig_precheck(data + (size_t)i * (size_t)blocksize, read_size);
+
+    pthread_mutex_lock(&s->mu);
+    if(--s->pending == 0)
+      pthread_cond_signal(&s->cv_done);
+  }
+  pthread_mutex_unlock(&s->mu);
+  return NULL;
+}
+
+static void fast_scan_pool_init(void)
+{
+  long ncpu = 1;
+  unsigned int want, i;
+  if(g_scan_pool_inited)
+    return;
+#ifdef _SC_NPROCESSORS_ONLN
+  ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+  if(ncpu < 2)
+    return;
+  if(ncpu > FAST_SCAN_MAX_WORKERS)
+    ncpu = FAST_SCAN_MAX_WORKERS;
+  want = (unsigned int)ncpu;
+  memset(&g_scan_pool, 0, sizeof(g_scan_pool));
+  if(pthread_mutex_init(&g_scan_pool.mu, NULL) != 0)
+    return;
+  if(pthread_cond_init(&g_scan_pool.cv_work, NULL) != 0)
+  {
+    pthread_mutex_destroy(&g_scan_pool.mu);
+    return;
+  }
+  if(pthread_cond_init(&g_scan_pool.cv_done, NULL) != 0)
+  {
+    pthread_cond_destroy(&g_scan_pool.cv_work);
+    pthread_mutex_destroy(&g_scan_pool.mu);
+    return;
+  }
+  for(i = 0; i < want; i++)
+  {
+    g_scan_pool.args[i].pool = &g_scan_pool;
+    g_scan_pool.args[i].id = i;
+    if(pthread_create(&g_scan_pool.threads[i], NULL, fast_scan_worker, &g_scan_pool.args[i]) != 0)
+      break;
+    g_scan_pool.nworkers++;
+  }
+  if(g_scan_pool.nworkers < 2)
+  {
+    if(g_scan_pool.nworkers > 0)
+    {
+      pthread_mutex_lock(&g_scan_pool.mu);
+      g_scan_pool.shutdown = 1;
+      pthread_cond_broadcast(&g_scan_pool.cv_work);
+      pthread_mutex_unlock(&g_scan_pool.mu);
+      for(i = 0; i < g_scan_pool.nworkers; i++)
+        pthread_join(g_scan_pool.threads[i], NULL);
+      g_scan_pool.nworkers = 0;
+    }
+    pthread_cond_destroy(&g_scan_pool.cv_done);
+    pthread_cond_destroy(&g_scan_pool.cv_work);
+    pthread_mutex_destroy(&g_scan_pool.mu);
+    return;
+  }
+  g_scan_pool_inited = 1;
+}
+
+static void fast_scan_pool_destroy(void)
+{
+  unsigned int i;
+  if(!g_scan_pool_inited)
+    return;
+  pthread_mutex_lock(&g_scan_pool.mu);
+  g_scan_pool.shutdown = 1;
+  pthread_cond_broadcast(&g_scan_pool.cv_work);
+  pthread_mutex_unlock(&g_scan_pool.mu);
+  for(i = 0; i < g_scan_pool.nworkers; i++)
+    pthread_join(g_scan_pool.threads[i], NULL);
+  g_scan_pool.nworkers = 0;
+  pthread_cond_destroy(&g_scan_pool.cv_done);
+  pthread_cond_destroy(&g_scan_pool.cv_work);
+  pthread_mutex_destroy(&g_scan_pool.mu);
+  g_scan_pool_inited = 0;
+}
+#endif
+
+static void fast_sig_free(void)
+{
+#ifdef HAVE_PTHREAD
+  fast_scan_pool_destroy();
+#endif
+  free(g_fast_sig.groups);
+  free(g_fast_sig.buckets);
+  free(g_fast_sig.entries);
+  memset(&g_fast_sig, 0, sizeof(g_fast_sig));
+}
+
+static inline int fast_sig_entry_match(const fast_sig_entry_t *e,
+                                       const unsigned char *buffer,
+                                       const unsigned int buffer_size)
+{
+  const unsigned int len = e->length;
+  const unsigned int off = e->offset;
+  if(len == 0)
+    return 1;
+  if(off > buffer_size || len > buffer_size - off)
+    return 0;
+  if(len <= 8U && off + 8U <= buffer_size)
+  {
+    uint64_t w;
+    memcpy(&w, buffer + off, sizeof(w));
+    return ((w & e->mask8) == e->val8);
+  }
+  if(off + 8U <= buffer_size)
+  {
+    uint64_t w;
+    memcpy(&w, buffer + off, sizeof(w));
+    if((w & e->mask8) != e->val8)
+      return 0;
+    return (memcmp(buffer + off + 8U, e->value + 8U, len - 8U) == 0);
+  }
+  return (memcmp(buffer + off, e->value, len) == 0);
+}
+
+static inline int fast_txt_plausible(const unsigned char *buffer, const unsigned int buffer_size)
+{
+  unsigned int b0;
+  unsigned int i;
+  if(buffer_size < 512U)
+    return 0;
+  b0 = buffer[0];
+  if((g_fast_sig.txt_b0_mask[b0 >> 6] & (1ULL << (b0 & 63U))) == 0)
+    return 0;
+  if(b0 == '#' && buffer[1] == '!')
+    return 1;
+  for(i = 1U; i < 9U; i++)
+  {
+    const unsigned int c = buffer[i];
+    if((g_fast_sig.txt_ok_mask[c >> 6] & (1ULL << (c & 63U))) == 0)
+      return 0;
+  }
+  return 1;
+}
+
+static inline int fast_ecryptfs_plausible(const unsigned char *buffer, const unsigned int buffer_size)
+{
+  if(buffer_size < 24U)
+    return 0;
+  if(buffer[0] != 0 || buffer[1] != 0)
+    return 0;
+  return ((td_read_be32(buffer + 8) ^ td_read_be32(buffer + 12)) == 0x3c81b7f5U);
+}
+
+static inline int fast_le16_txt_plausible(const unsigned char *buffer, const unsigned int buffer_size)
+{
+  unsigned int i;
+  if(buffer_size < 40U)
+    return 0;
+  for(i = 0; i < 16U; i += 2U)
+  {
+    const unsigned char c = buffer[i];
+    if(buffer[i + 1U] != 0)
+      return 0;
+    if(!((c >= 0x20U && c <= 0x7EU) || c == '\n' || c == '\r' || c == 0xBBU))
+      return 0;
+  }
+  return 1;
+}
+
+static int fast_is_txt_1b(const file_check_t *fc)
+{
+  return (fc->offset == 0 && fc->length == 1U &&
+          fc->file_stat != NULL && fc->file_stat->file_hint != NULL &&
+          fc->file_stat->file_hint->extension != NULL &&
+          strcmp(fc->file_stat->file_hint->extension, "txt") == 0);
+}
+
+static int fast_is_ecryptfs_2b(const file_check_t *fc)
+{
+  return (fc->offset == 0 && fc->length == 2U &&
+          ((const unsigned char *)fc->value)[0] == 0 &&
+          ((const unsigned char *)fc->value)[1] == 0 &&
+          fc->file_stat != NULL && fc->file_stat->file_hint != NULL &&
+          fc->file_stat->file_hint->extension != NULL &&
+          strcmp(fc->file_stat->file_hint->extension, "eCryptfs") == 0);
+}
+
+static int fast_is_le16_txt_1b(const file_check_t *fc)
+{
+  return (fc->offset == 1U && fc->length == 1U &&
+          ((const unsigned char *)fc->value)[0] == 0 &&
+          fc->file_stat != NULL && fc->file_stat->file_hint != NULL &&
+          fc->file_stat->file_hint->extension != NULL &&
+          strcmp(fc->file_stat->file_hint->extension, "txt") == 0);
+}
+
+static void fast_sig_build(void)
+{
+  const struct td_list_head *tmpl;
+  unsigned int gcount = 0;
+  unsigned int ecount = 0;
+  unsigned int gidx = 0;
+  unsigned int eidx = 0;
+  unsigned int c;
+
+  fast_sig_free();
+
+  /* Build txt_ok_mask: every byte accepted by filtre() or valid UTF-8 sequences in UTF2Lat() */
+  for(c = 0; c < 256U; c++)
+  {
+    if(c == '\b' || c == '\t' || c == '\n' || c == '\r' ||
+       (c >= 0x20U && c <= 0x7EU) ||
+       (c >= 0x80U && c <= 0xBFU) ||
+       (c >= 0xC2U && c <= 0xF4U) ||
+       c == 0xC0U || c == 0xF6U || c == 0xF8U || c == 0xF9U || c == 0xFAU || c == 0xFBU || c == 0xFCU)
+    {
+      g_fast_sig.txt_ok_mask[c >> 6] |= (1ULL << (c & 63U));
+    }
+  }
+
+  td_list_for_each(tmpl, &file_check_list.list)
+  {
+    const file_check_list_t *pos = td_list_entry_const(tmpl, const file_check_list_t, list);
+    unsigned int b;
+    gcount++;
+    for(b = 0; b < 256U; b++)
+    {
+      const struct td_list_head *tmp;
+      td_list_for_each(tmp, &pos->file_checks[b].list)
+        ecount++;
+    }
+  }
+  if(gcount == 0 || ecount == 0)
+    return;
+
+  g_fast_sig.groups = (fast_sig_group_t *)calloc(gcount, sizeof(fast_sig_group_t));
+  g_fast_sig.buckets = (fast_sig_bucket_t *)calloc(gcount, sizeof(fast_sig_bucket_t));
+  g_fast_sig.entries = (fast_sig_entry_t *)calloc(ecount, sizeof(fast_sig_entry_t));
+  if(g_fast_sig.groups == NULL || g_fast_sig.buckets == NULL || g_fast_sig.entries == NULL)
+  {
+    fast_sig_free();
+    return;
+  }
+  g_fast_sig.group_count = gcount;
+  g_fast_sig.entry_count = ecount;
+
+  td_list_for_each(tmpl, &file_check_list.list)
+  {
+    const file_check_list_t *pos = td_list_entry_const(tmpl, const file_check_list_t, list);
+    fast_sig_group_t *grp = &g_fast_sig.groups[gidx];
+    fast_sig_bucket_t *bkt = &g_fast_sig.buckets[gidx];
+    unsigned int b;
+    unsigned int grp_total = 0;
+    unsigned int last_eidx = 0;
+
+    grp->offset = pos->offset;
+    if(gidx == 0 && pos->offset == 0)
+      g_fast_sig.has_off0_group = 1;
+
+    for(b = 0; b < 256U; b++)
+    {
+      const struct td_list_head *tmp;
+      unsigned int cnt = 0;
+      bkt->start[b] = eidx;
+      td_list_for_each(tmp, &pos->file_checks[b].list)
+      {
+        const file_check_t *fc = td_list_entry_const(tmp, const file_check_t, list);
+        fast_sig_entry_t *e = &g_fast_sig.entries[eidx];
+        unsigned char vbuf[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        unsigned char mbuf[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        unsigned int n8 = (fc->length < 8U ? fc->length : 8U);
+        unsigned int k;
+        int all_zero = 1;
+        const int is_txt = fast_is_txt_1b(fc);
+        const int is_ecr = fast_is_ecryptfs_2b(fc);
+        const int is_le16 = fast_is_le16_txt_1b(fc);
+
+        last_eidx = eidx;
+        eidx++;
+
+        e->value = (const unsigned char *)fc->value;
+        e->offset = fc->offset;
+        e->length = fc->length;
+        e->special = (uint8_t)(is_txt ? 1 : (is_ecr ? 2 : (is_le16 ? 3 : 0)));
+        e->header_check = fc->header_check;
+        e->file_stat = fc->file_stat;
+
+        if(fc->length == 0)
+        {
+          g_fast_sig.has_wildcard = 1;
+          g_fast_sig.zero_can_match = 1;
+        }
+        else
+        {
+          for(k = 0; k < n8; k++)
+          {
+            vbuf[k] = e->value[k];
+            mbuf[k] = 0xFFU;
+          }
+          memcpy(&e->val8, vbuf, sizeof(e->val8));
+          memcpy(&e->mask8, mbuf, sizeof(e->mask8));
+          for(k = 0; k < fc->length; k++)
+          {
+            if(e->value[k] != 0)
+            {
+              all_zero = 0;
+              break;
+            }
+          }
+          if(all_zero && !is_ecr && !is_le16)
+            g_fast_sig.zero_can_match = 1;
+        }
+
+        if(is_le16)
+          g_fast_sig.has_le16_txt_sig = 1;
+
+        if(gidx == 0 && pos->offset == 0)
+        {
+          if(fc->length == 0)
+          {
+            memset(g_fast_sig.off0_b2_mask, 0xFF, sizeof(g_fast_sig.off0_b2_mask));
+          }
+          else if(is_txt)
+          {
+            const unsigned int b0 = e->value[0];
+            g_fast_sig.has_txt_sig = 1;
+            g_fast_sig.txt_b0_mask[b0 >> 6] |= (1ULL << (b0 & 63U));
+          }
+          else if(is_ecr)
+          {
+            g_fast_sig.has_ecryptfs_sig = 1;
+          }
+          else if(fc->offset == 0 && fc->length == 1)
+          {
+            unsigned int b1;
+            const unsigned int b0 = e->value[0];
+            for(b1 = 0; b1 < 256U; b1++)
+            {
+              const unsigned int key = b0 | (b1 << 8);
+              g_fast_sig.off0_b2_mask[key >> 6] |= (1ULL << (key & 63U));
+            }
+          }
+          else if(fc->offset == 0 && fc->length >= 2)
+          {
+            const unsigned int key = (unsigned int)e->value[0] | ((unsigned int)e->value[1] << 8);
+            g_fast_sig.off0_b2_mask[key >> 6] |= (1ULL << (key & 63U));
+          }
+        }
+        cnt++;
+        grp_total++;
+      }
+      bkt->count[b] = (uint16_t)cnt;
+      if(cnt > 0)
+        grp->b1_mask[b >> 6] |= (1ULL << (b & 63U));
+    }
+    if(gidx > 0 && grp_total == 1U)
+    {
+      grp->is_single = 1;
+      grp->single_entry = g_fast_sig.entries[last_eidx];
+    }
+    gidx++;
+  }
+}
+
+int fast_sig_zero_can_match(void)
+{
+  if(g_fast_sig.groups == NULL)
+    return 1;
+  return g_fast_sig.zero_can_match;
+}
+
+static inline int fast_sig_entry_match_pre(const fast_sig_entry_t *e,
+                                           const unsigned char *buffer,
+                                           const unsigned int buffer_size)
+{
+  if(e->special == 1)
+    return 0; /* Handled by fast_txt_plausible */
+  if(e->special == 2)
+    return 0; /* Handled by fast_ecryptfs_plausible */
+  if(e->special == 3)
+    return fast_le16_txt_plausible(buffer, buffer_size);
+  return fast_sig_entry_match(e, buffer, buffer_size);
+}
+
+int fast_sig_precheck(const unsigned char *buffer, const unsigned int buffer_size)
+{
+  unsigned int g = 0;
+  const unsigned int gcount = g_fast_sig.group_count;
+  const fast_sig_group_t *groups = g_fast_sig.groups;
+  const fast_sig_bucket_t *buckets = g_fast_sig.buckets;
+  const fast_sig_entry_t *entries = g_fast_sig.entries;
+
+  if(groups == NULL || g_fast_sig.has_wildcard)
+    return 1;
+
+  if(g_fast_sig.has_off0_group)
+  {
+    if(buffer_size >= 2U)
+    {
+      const unsigned int key = (unsigned int)buffer[0] | ((unsigned int)buffer[1] << 8);
+      if((g_fast_sig.off0_b2_mask[key >> 6] & (1ULL << (key & 63U))) != 0)
+      {
+        const unsigned int b0 = buffer[0];
+        const unsigned int start = buckets[0].start[b0];
+        const unsigned int end = start + buckets[0].count[b0];
+        unsigned int i;
+        for(i = start; i < end; i++)
+        {
+          if(fast_sig_entry_match_pre(&entries[i], buffer, buffer_size))
+            return 1;
+        }
+      }
+      if(g_fast_sig.has_txt_sig && fast_txt_plausible(buffer, buffer_size))
+        return 1;
+      if(g_fast_sig.has_ecryptfs_sig && fast_ecryptfs_plausible(buffer, buffer_size))
+        return 1;
+    }
+    g = 1;
+  }
+
+  for(; g < gcount; g++)
+  {
+    const fast_sig_group_t *grp = &groups[g];
+    if(grp->is_single)
+    {
+      if(fast_sig_entry_match_pre(&grp->single_entry, buffer, buffer_size))
+        return 1;
+      continue;
+    }
+    if(grp->offset >= buffer_size)
+      continue;
+    {
+      const unsigned int b = buffer[grp->offset];
+      if((grp->b1_mask[b >> 6] & (1ULL << (b & 63U))) != 0)
+      {
+        const unsigned int start = buckets[g].start[b];
+        const unsigned int end = start + buckets[g].count[b];
+        unsigned int i;
+        for(i = start; i < end; i++)
+        {
+          if(fast_sig_entry_match_pre(&entries[i], buffer, buffer_size))
+            return 1;
+        }
+      }
+    }
+  }
+  return 0;
+}
+
+int fast_sig_scan_blocks_mt(const unsigned char *data, const unsigned int io_read_size,
+    const unsigned int blocksize, const unsigned int read_size,
+    const unsigned int nblocks, uint8_t *cand_flags)
+{
+  unsigned int i;
+  if(!fast_sig_zero_can_match() && td_mem_is_zero(data, io_read_size))
+    return 1;
+#ifdef HAVE_PTHREAD
+  if(nblocks >= 1024U)
+  {
+    if(!g_scan_pool_inited)
+      fast_scan_pool_init();
+    if(g_scan_pool_inited && g_scan_pool.nworkers >= 2)
+    {
+      pthread_mutex_lock(&g_scan_pool.mu);
+      g_scan_pool.data = data;
+      g_scan_pool.cand_flags = cand_flags;
+      g_scan_pool.nblocks = nblocks;
+      g_scan_pool.blocksize = blocksize;
+      g_scan_pool.read_size = read_size;
+      g_scan_pool.pending = g_scan_pool.nworkers;
+      g_scan_pool.gen++;
+      pthread_cond_broadcast(&g_scan_pool.cv_work);
+      while(g_scan_pool.pending > 0)
+        pthread_cond_wait(&g_scan_pool.cv_done, &g_scan_pool.mu);
+      pthread_mutex_unlock(&g_scan_pool.mu);
+      return 0;
+    }
+  }
+#endif
+  for(i = 0; i < nblocks; i++)
+    cand_flags[i] = (uint8_t)fast_sig_precheck(data + (size_t)i * (size_t)blocksize, read_size);
+  return 0;
+}
+
+file_stat_t *fast_sig_check_header(const unsigned char *buffer, const unsigned int buffer_size,
+    const unsigned int safe_header_only, const file_recovery_t *file_recovery,
+    file_recovery_t *file_recovery_new)
+{
+  unsigned int g = 0;
+  const unsigned int gcount = g_fast_sig.group_count;
+  const fast_sig_group_t *groups = g_fast_sig.groups;
+  const fast_sig_bucket_t *buckets = g_fast_sig.buckets;
+  const fast_sig_entry_t *entries = g_fast_sig.entries;
+
+  if(groups == NULL)
+  {
+    const struct td_list_head *tmpl;
+    td_list_for_each(tmpl, &file_check_list.list)
+    {
+      const struct td_list_head *tmp;
+      const file_check_list_t *pos = td_list_entry_const(tmpl, const file_check_list_t, list);
+      if(pos->offset >= buffer_size)
+        continue;
+      td_list_for_each(tmp, &pos->file_checks[buffer[pos->offset]].list)
+      {
+        const file_check_t *fc = td_list_entry_const(tmp, const file_check_t, list);
+        if((fc->length == 0 || (fc->offset <= buffer_size && fc->length <= buffer_size - fc->offset &&
+            memcmp(buffer + fc->offset, fc->value, fc->length) == 0)) &&
+           fc->header_check(buffer, buffer_size, safe_header_only, file_recovery, file_recovery_new) != 0)
+          return fc->file_stat;
+      }
+    }
+    return NULL;
+  }
+
+  if(g_fast_sig.has_off0_group && !g_fast_sig.has_wildcard && buffer_size >= 2U)
+  {
+    const unsigned int key = (unsigned int)buffer[0] | ((unsigned int)buffer[1] << 8);
+    const int off0_hit = ((g_fast_sig.off0_b2_mask[key >> 6] & (1ULL << (key & 63U))) != 0) ||
+                         (g_fast_sig.has_txt_sig && fast_txt_plausible(buffer, buffer_size)) ||
+                         (g_fast_sig.has_ecryptfs_sig && fast_ecryptfs_plausible(buffer, buffer_size));
+    if(off0_hit)
+    {
+      const unsigned int b0 = buffer[0];
+      const unsigned int start = buckets[0].start[b0];
+      const unsigned int end = start + buckets[0].count[b0];
+      unsigned int i;
+      for(i = start; i < end; i++)
+      {
+        const fast_sig_entry_t *e = &entries[i];
+        if(fast_sig_entry_match(e, buffer, buffer_size) &&
+           e->header_check(buffer, buffer_size, safe_header_only, file_recovery, file_recovery_new) != 0)
+          return e->file_stat;
+      }
+    }
+    g = 1;
+  }
+
+  for(; g < gcount; g++)
+  {
+    const fast_sig_group_t *grp = &groups[g];
+    if(grp->is_single)
+    {
+      const fast_sig_entry_t *e = &grp->single_entry;
+      if(fast_sig_entry_match(e, buffer, buffer_size) &&
+         e->header_check(buffer, buffer_size, safe_header_only, file_recovery, file_recovery_new) != 0)
+        return e->file_stat;
+      continue;
+    }
+    if(grp->offset >= buffer_size)
+      continue;
+    {
+      const unsigned int b = buffer[grp->offset];
+      if((grp->b1_mask[b >> 6] & (1ULL << (b & 63U))) != 0)
+      {
+        const unsigned int start = buckets[g].start[b];
+        const unsigned int end = start + buckets[g].count[b];
+        unsigned int i;
+        for(i = start; i < end; i++)
+        {
+          const fast_sig_entry_t *e = &entries[i];
+          if(fast_sig_entry_match(e, buffer, buffer_size) &&
+             e->header_check(buffer, buffer_size, safe_header_only, file_recovery, file_recovery_new) != 0)
+            return e->file_stat;
+        }
+      }
+    }
+  }
+  return NULL;
+}
+#endif
 
 /*@
   @ requires \valid_read(a);
@@ -284,12 +969,16 @@ static unsigned int index_header_check(void)
     index_header_check_aux(current_check);
     nbr++;
   }
+#ifndef DISABLED_FOR_FRAMAC
+  fast_sig_build();
+#endif
   return nbr;
 }
 
 void free_header_check(void)
 {
 #ifndef DISABLED_FOR_FRAMAC
+  fast_sig_free();
   struct td_list_head *tmpl;
   struct td_list_head *nextl;
   td_list_for_each_safe(tmpl, nextl, &file_check_list.list)

@@ -98,7 +98,6 @@ static void file_rename_par2(file_recovery_t *file_recovery)
     uint64_t length;
     size_t buffer_size;
     unsigned char buffer[4096];
-    const uint64_t *lengthp=(const uint64_t *)&buffer[8];
     if(my_fseek(file, offset, SEEK_SET)<0)
     {
       fclose(file);
@@ -110,7 +109,7 @@ static void file_rename_par2(file_recovery_t *file_recovery)
       fclose(file);
       return;
     }
-    length=le64(*lengthp);
+    length=td_read_le64(&buffer[8]);
     if(length % 4 !=0 || length < 16 || length >= PHOTOREC_MAX_FILE_SIZE ||
 	memcmp(&buffer, &par2_header, sizeof(par2_header))!=0)
     {

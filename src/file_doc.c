@@ -657,7 +657,6 @@ static const char *ole_get_file_extension(const struct OLE_HDR *header, const un
       const uint32_t *fati=(const uint32_t *)(header+1);
       const uint64_t fat_offset=((uint64_t)1+le32(fati[0])) << uSectorShift;
       unsigned int fat_test_size;
-      const uint32_t *val32_ptr;
       if(fat_offset >= buffer_size)
 	return NULL;
       /*@ assert 0 < fat_offset < buffer_size; */
@@ -665,8 +664,7 @@ static const char *ole_get_file_extension(const struct OLE_HDR *header, const un
       if(fat_test_size + 4 > buffer_size)
 	return NULL;
       /*@ assert fat_test_size + 4 <= buffer_size; */
-      val32_ptr=(const uint32_t *)&buffer[fat_test_size];
-      block=le32(*val32_ptr);
+      block=td_read_le32(&buffer[fat_test_size]);
     }
   }
 #ifdef DEBUG_OLE
@@ -796,9 +794,7 @@ static uint32_t get32u(const void *buffer, const unsigned int offset)
   const char *ptr=(const char *)buffer+offset;
   /*@ assert \valid_read(ptr + (0 .. 4-1)); */
   /*@ assert \initialized(ptr + (0 .. 4-1)); */
-  const uint32_t *val=(const uint32_t *)ptr;
-  /*@ assert \valid_read(val); */
-  return le32(*val);
+  return td_read_le32(ptr);
 }
 
 /*@
@@ -812,9 +808,7 @@ static uint64_t get64u(const void *buffer, const unsigned int offset)
   /*@ assert \valid_read((char *)(buffer + offset) + (0 .. 7)); */
   const char *ptr=(const char *)buffer + offset;
   /*@ assert \valid_read(ptr + (0 .. 7)); */
-  const uint64_t *val=(const uint64_t *)ptr;
-  /*@ assert \valid_read(val); */
-  return le64(*val);
+  return td_read_le64(ptr);
 }
 
 /*@

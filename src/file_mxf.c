@@ -88,10 +88,7 @@ static uint64_t get_mxf_size(const unsigned char *buffer, const unsigned int buf
     case 0x83:
       return (uint64_t)0x14+(buffer[i+0x11]<<16)+(buffer[i+0x12]<<8)+buffer[i+0x13];
     case 0x84:
-      {
-	const uint32_t *p32=(const uint32_t*)&buffer[i+0x11];
-	return (uint64_t)0x14 + le32(*p32);
-      }
+      return (uint64_t)0x14 + td_read_le32(&buffer[i+0x11]);
     default:
       return (uint64_t)0x14+buffer[i+0x10];
   }

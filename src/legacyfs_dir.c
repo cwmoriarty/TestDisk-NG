@@ -18,6 +18,7 @@
 #include "common.h"
 #include "intrf.h"
 #include "dir.h"
+#include "list_sort.h"
 #include "legacyfs_dir.h"
 #include "fnctdsk.h"
 #include "partauto.h"
@@ -558,6 +559,7 @@ static int legacyfs_get_dir(
   rc = legacyfs_readdir(ls->fs, dir_ino, &lfs_dir_visitor, &pack);
   if (pack.err != 0 || rc != 0)
     return -1;
+  td_list_sort(&dir_list->list, filesort);
   return 0;
 }
 
@@ -592,13 +594,40 @@ static copy_file_t legacyfs_copy_file(
     mode = translate_lfs_mode(&attr);
   }
 
-  /* Guard against damaged inodes reporting an astronomical sparse size on a small partition */
-  if (partition != NULL && partition->part_size > 0 &&
-      max_size > partition->part_size * 16ULL && max_size > (256ULL << 20))
+  /* Guard against damaged inodes reporting an astronomical sparse size on a small partition/pool */
   {
-    log_error("legacyfs_copy_file: clamping implausible size %llu on %s\n",
-        (unsigned long long)max_size, dir_data->current_directory);
-    max_size = partition->part_size * 16ULL;
+    uint64_t pool_bytes = 0ULL;
+    if (ls->slices != NULL && ls->slice_count > 0)
+    {
+      size_t si;
+      for (si = 0; si < ls->slice_count; si++)
+      {
+        if (UINT64_MAX - pool_bytes < ls->slices[si].slice_size)
+        {
+          pool_bytes = UINT64_MAX;
+          break;
+        }
+        pool_bytes += ls->slices[si].slice_size;
+      }
+    }
+    else if (partition != NULL && partition->part_size > 0)
+    {
+      pool_bytes = partition->part_size;
+    }
+    else
+    {
+      pool_bytes = ls->slice_size;
+    }
+    if (pool_bytes > 0ULL && pool_bytes <= UINT64_MAX / 64ULL)
+    {
+      const uint64_t clamp_limit = pool_bytes * 64ULL;
+      if (max_size > clamp_limit && max_size > (256ULL << 20))
+      {
+        log_error("legacyfs_copy_file: clamping implausible size %llu on %s\n",
+            (unsigned long long)max_size, dir_data->current_directory);
+        max_size = clamp_limit;
+      }
+    }
   }
 
   f_out = fopen_local(&new_file, dir_data->local_dir, dir_data->current_directory);

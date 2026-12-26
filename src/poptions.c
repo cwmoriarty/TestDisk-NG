@@ -87,6 +87,24 @@ void interface_options_photorec_cli(struct ph_options *options, char **current_c
     {
       options->lowmem=1;
     }
+    /* dedup (longer option first) */
+    else if(check_command(current_cmd,"dedup_no",8)==0)
+    {
+      options->dedup=0;
+    }
+    else if(check_command(current_cmd,"dedup",5)==0)
+    {
+      options->dedup=1;
+    }
+    /* organize (longer option first) */
+    else if(check_command(current_cmd,"organize_no",11)==0)
+    {
+      options->organize=0;
+    }
+    else if(check_command(current_cmd,"organize",8)==0)
+    {
+      options->organize=1;
+    }
     else
     {
 #ifndef DISABLED_FOR_FRAMAC
@@ -103,9 +121,11 @@ void interface_options_photorec_log(const struct ph_options *options)
   /* write new options to log file */
   log_info("New options :\n Paranoid : %s\n", options->paranoid?"Yes":"No");
   log_info(" Brute force : %s\n", ((options->paranoid)>1?"Yes":"No"));
-  log_info(" Keep corrupted files : %s\n ext2/ext3 mode : %s\n Expert mode : %s\n Low memory : %s\n",
+  log_info(" Keep corrupted files : %s\n ext2/ext3 mode : %s\n Expert mode : %s\n Low memory : %s\n Deduplicate : %s\n Organize : %s\n",
       options->keep_corrupted_file?"Yes":"No",
       options->mode_ext2?"Yes":"No",
       options->expert?"Yes":"No",
-      options->lowmem?"Yes":"No");
+      options->lowmem?"Yes":"No",
+      options->dedup?"Yes":"No",
+      options->organize?"Yes":"No");
 }

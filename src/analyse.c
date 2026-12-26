@@ -182,21 +182,25 @@ int search_type_0(const unsigned char *buffer, disk_t *disk, partition_t *partit
   if(memcmp((const char *)pv->id,LVM_ID,sizeof(pv->id)) == 0 &&
       recover_LVM(disk, pv, partition, verbose, dump_ind)==0)
     return 1;
-  if(le16(fat_header->marker)==0xAA55 &&
-      recover_FAT(disk, fat_header, partition, verbose, dump_ind, 0)==0)
-    return 1;
-  if(le16(exfat_header->signature)==0xAA55 &&
-      recover_exFAT(disk, exfat_header, partition)==0)
-    return 1;
-  if(le16(fat_header->marker)==0xAA55 &&
-      recover_HPFS(disk, fat_header, partition, verbose)==0)
-    return 1;
-  if(le16(fat_header->marker)==0xAA55 &&
-      recover_OS2MB(disk, fat_header, partition, verbose, dump_ind)==0)
-    return 1;
-  if(le16(ntfs_header->marker)==0xAA55 &&
-      recover_NTFS(disk, ntfs_header, partition, verbose, dump_ind, 0)==0)
-    return 1;
+  if(buffer[0x1fe]==0x55 && buffer[0x1ff]==0xAA)
+  {
+    if(recover_FAT(disk, fat_header, partition, verbose, dump_ind, 0)==0)
+      return 1;
+    if(recover_exFAT(disk, exfat_header, partition)==0)
+      return 1;
+    if(recover_HPFS(disk, fat_header, partition, verbose)==0)
+      return 1;
+    if(recover_OS2MB(disk, fat_header, partition, verbose, dump_ind)==0)
+      return 1;
+    if(recover_NTFS(disk, ntfs_header, partition, verbose, dump_ind, 0)==0)
+      return 1;
+#if !defined(SINGLE_PARTITION_TYPE) || defined(SINGLE_PARTITION_I386)
+    /* Try to locate logical partition that may host truecrypt encrypted filesystem */
+    if(recover_i386_logical(disk, buffer, partition)==0 &&
+       partition->upart_type==UP_UNK)
+      return 1;
+#endif
+  }
   if(memcmp(netware_block->magic, "Nw_PaRtItIoN", 12)==0 &&
       recover_netware(disk, netware_block, partition)==0)
     return 1;
@@ -213,7 +217,8 @@ int search_type_0(const unsigned char *buffer, disk_t *disk, partition_t *partit
       recover_ReFS(disk, refs_header, partition)==0)
     return 1;
   /* MD 1.1 */
-  if(le32(sb1->major_version)==1 &&
+  if((td_read_le32(buffer)==(uint32_t)MD_SB_MAGIC || td_read_be32(buffer)==(uint32_t)MD_SB_MAGIC) &&
+      le32(sb1->major_version)==1 &&
       recover_MD(disk, (const struct mdp_superblock_s*)buffer, partition, verbose, dump_ind)==0)
   {
     partition->part_offset-=le64(sb1->super_offset)*512;
@@ -225,13 +230,6 @@ int search_type_0(const unsigned char *buffer, disk_t *disk, partition_t *partit
   if(cramfs->magic==le32(CRAMFS_MAGIC) &&
       recover_cramfs(disk, cramfs, partition, verbose, dump_ind)==0)
     return 1;
-#endif
-#if !defined(SINGLE_PARTITION_TYPE) || defined(SINGLE_PARTITION_I386)
-  /* Try to locate logical partition that may host truecrypt encrypted filesystem */
-  if(buffer[0x1fe]==0x55 && buffer[0x1ff]==0xAA &&
-    recover_i386_logical(disk, buffer, partition)==0 &&
-    partition->upart_type==UP_UNK)
-      return 1;
 #endif
   return 0;
 }
@@ -309,6 +307,27 @@ int search_type_2(const unsigned char *buffer, disk_t *disk, partition_t *partit
   return 0;
 }
 
+int search_type_8_buf(const unsigned char *buffer, disk_t *disk,partition_t *partition,const int verbose, const int dump_ind)
+{
+#if !defined(DISABLED_FOR_FRAMAC)
+  { /* MD 1.2 */
+    const struct mdp_superblock_1 *sb1=(const struct mdp_superblock_1 *)buffer;
+    if((td_read_le32(buffer)==(uint32_t)MD_SB_MAGIC || td_read_be32(buffer)==(uint32_t)MD_SB_MAGIC) &&
+        le32(sb1->major_version)==1 &&
+        recover_MD(disk, (const struct mdp_superblock_s*)buffer, partition, verbose, dump_ind)==0)
+    {
+      partition->part_offset-=(uint64_t)le64(sb1->super_offset)*512-4096;
+      return 1;
+    }
+  }
+  /* Bcachefs magic at +24 (first 8 bytes: c6 85 73 f6 66 ce 90 a9) */
+  if(td_read_le64(buffer + 24)==0xa990ce66f67385c6ULL &&
+     recover_bcachefs(disk, buffer, partition)==0)
+    return 1;
+#endif
+  return 0;
+}
+
 int search_type_8(unsigned char *buffer, disk_t *disk,partition_t *partition,const int verbose, const int dump_ind)
 {
   if(verbose>2)
@@ -318,18 +337,44 @@ int search_type_8(unsigned char *buffer, disk_t *disk,partition_t *partition,con
   }
   if(disk->pread(disk, buffer, 4096, partition->part_offset + 4096) != 4096)
     return -1;
+  return search_type_8_buf(buffer, disk, partition, verbose, dump_ind);
+}
+
+int search_type_16_buf(const unsigned char *buffer, const unsigned char *nvlist_hdr, disk_t *disk,partition_t *partition,const int verbose, const int dump_ind)
+{
 #if !defined(DISABLED_FOR_FRAMAC)
-  { /* MD 1.2 */
-    const struct mdp_superblock_1 *sb1=(const struct mdp_superblock_1 *)buffer;
-    if(le32(sb1->major_version)==1 &&
-        recover_MD(disk, (const struct mdp_superblock_s*)buffer, partition, verbose, dump_ind)==0)
-    {
-      partition->part_offset-=(uint64_t)le64(sb1->super_offset)*512-4096;
+  {
+    const struct ufs_super_block *ufs=(const struct ufs_super_block *)buffer;
+    const struct vdev_boot_header *zfs=(const struct vdev_boot_header*)buffer;
+    /* Test UFS */
+    if((le32(ufs->fs_magic)==UFS_MAGIC || be32(ufs->fs_magic)==UFS_MAGIC ||
+	  le32(ufs->fs_magic)==UFS2_MAGIC || be32(ufs->fs_magic)==UFS2_MAGIC) &&
+	recover_ufs(disk, ufs, partition, verbose, dump_ind)==0)
       return 1;
+    if(le64(zfs->vb_magic)==VDEV_BOOT_MAGIC &&
+	recover_ZFS(disk, zfs, partition, verbose, dump_ind)==0)
+      return 1;
+    /* OpenZFS vdev_label_t vl_pad2 at +0x2000 is zero-filled when no legacy boot header is present;
+     * when the caller already has +0x4000 in RAM (nvlist_hdr), check the XDR nvlist header magic
+     * before issuing extra +0x4000/+0x20000 preads on empty/zero space. */
+    if(partition->part_offset <= disk->disk_size &&
+       disk->disk_size - partition->part_offset >= 0x40000ULL)
+    {
+      if(nvlist_hdr != NULL)
+      {
+        if(nvlist_hdr[0] == 0x01 && (nvlist_hdr[1] == 0x00 || nvlist_hdr[1] == 0x01) &&
+           nvlist_hdr[2] == 0x00 && nvlist_hdr[3] == 0x00 &&
+           nvlist_hdr[4] == 0x00 && nvlist_hdr[5] == 0x00 && nvlist_hdr[6] == 0x00 && nvlist_hdr[7] == 0x00 &&
+           nvlist_hdr[8] == 0x00 && nvlist_hdr[9] == 0x00 && nvlist_hdr[10] == 0x00 &&
+           (nvlist_hdr[11] >= 0x01 && nvlist_hdr[11] <= 0x03) &&
+           td_mem_is_zero(buffer, DEFAULT_SECTOR_SIZE) &&
+           recover_openzfs(disk, partition)==0)
+          return 1;
+      }
+      else if(td_mem_is_zero(buffer, DEFAULT_SECTOR_SIZE) && recover_openzfs(disk, partition)==0)
+        return 1;
     }
   }
-  if(recover_bcachefs(disk, buffer, partition)==0)
-    return 1;
 #endif
   return 0;
 }
@@ -344,32 +389,18 @@ int search_type_16(unsigned char *buffer, disk_t *disk,partition_t *partition,co
   /* 8k offset */
   if(disk->pread(disk, buffer, 3 * DEFAULT_SECTOR_SIZE, partition->part_offset + 16 * 512) != 3 * DEFAULT_SECTOR_SIZE)
     return -1;
+  return search_type_16_buf(buffer, NULL, disk, partition, verbose, dump_ind);
+}
+
+int search_type_64_buf(const unsigned char *buffer, disk_t *disk,partition_t *partition,const int verbose, const int dump_ind)
+{
 #if !defined(DISABLED_FOR_FRAMAC)
   {
-    const struct ufs_super_block *ufs=(const struct ufs_super_block *)buffer;
-    const struct vdev_boot_header *zfs=(const struct vdev_boot_header*)buffer;
-    /* Test UFS */
-    if((le32(ufs->fs_magic)==UFS_MAGIC || be32(ufs->fs_magic)==UFS_MAGIC ||
-	  le32(ufs->fs_magic)==UFS2_MAGIC || be32(ufs->fs_magic)==UFS2_MAGIC) &&
-	recover_ufs(disk, ufs, partition, verbose, dump_ind)==0)
+    const struct jfs_superblock* jfs=(const struct jfs_superblock*)(buffer+0x200);
+    /* Test JFS */
+    if(memcmp(jfs->s_magic,"JFS1",4)==0 &&
+	recover_JFS(disk, jfs, partition, verbose, dump_ind)==0)
       return 1;
-    if(le64(zfs->vb_magic)==VDEV_BOOT_MAGIC &&
-	recover_ZFS(disk, zfs, partition, verbose, dump_ind)==0)
-      return 1;
-    /* OpenZFS vdev_label_t vl_pad2 at +0x2000 is zero-filled when no legacy boot header is present;
-     * check the already-read buffer before issuing an extra +0x4000 pread on every scanned offset. */
-    if(partition->part_offset <= disk->disk_size &&
-       disk->disk_size - partition->part_offset >= 0x40000ULL)
-    {
-      unsigned int z;
-      for(z = 0; z < DEFAULT_SECTOR_SIZE; z++)
-      {
-        if(buffer[z] != 0)
-          break;
-      }
-      if(z == DEFAULT_SECTOR_SIZE && recover_openzfs(disk, partition)==0)
-        return 1;
-    }
   }
 #endif
   return 0;
@@ -385,27 +416,11 @@ int search_type_64(unsigned char *buffer, disk_t *disk,partition_t *partition,co
   /* 32k offset */
   if(disk->pread(disk, buffer, 3 * DEFAULT_SECTOR_SIZE, partition->part_offset + 63 * 512) != 3 * DEFAULT_SECTOR_SIZE)
     return -1;
-#if !defined(DISABLED_FOR_FRAMAC)
-  {
-    const struct jfs_superblock* jfs=(const struct jfs_superblock*)(buffer+0x200);
-    /* Test JFS */
-    if(memcmp(jfs->s_magic,"JFS1",4)==0 &&
-	recover_JFS(disk, jfs, partition, verbose, dump_ind)==0)
-      return 1;
-  }
-#endif
-  return 0;
+  return search_type_64_buf(buffer, disk, partition, verbose, dump_ind);
 }
 
-int search_type_128(unsigned char *buffer, disk_t *disk, partition_t *partition, const int verbose, const int dump_ind)
+int search_type_128_buf(const unsigned char *buffer, disk_t *disk, partition_t *partition, const int verbose, const int dump_ind)
 {
-  if(verbose>2)
-  {
-    log_trace("search_type_128 lba=%lu\n",
-	(long unsigned)(partition->part_offset/disk->sector_size));
-  }
-  if(disk->pread(disk, buffer, 11 * DEFAULT_SECTOR_SIZE, partition->part_offset + 126 * 512) != 11 * DEFAULT_SECTOR_SIZE)
-    return -1;
 #if !defined(DISABLED_FOR_FRAMAC)
   {
     const unsigned char *buffer_1024=buffer+0x400;
@@ -436,15 +451,20 @@ int search_type_128(unsigned char *buffer, disk_t *disk, partition_t *partition,
   return 0;
 }
 
-int search_type_2048(unsigned char *buffer, disk_t *disk, partition_t *partition, const int verbose, const int dump_ind)
+int search_type_128(unsigned char *buffer, disk_t *disk, partition_t *partition, const int verbose, const int dump_ind)
 {
   if(verbose>2)
   {
-    log_trace("search_type_2048 lba=%lu\n",
+    log_trace("search_type_128 lba=%lu\n",
 	(long unsigned)(partition->part_offset/disk->sector_size));
   }
-  if(disk->pread(disk, buffer, 2*DEFAULT_SECTOR_SIZE, partition->part_offset + 2048 * 512) != 2*DEFAULT_SECTOR_SIZE)
+  if(disk->pread(disk, buffer, 11 * DEFAULT_SECTOR_SIZE, partition->part_offset + 126 * 512) != 11 * DEFAULT_SECTOR_SIZE)
     return -1;
+  return search_type_128_buf(buffer, disk, partition, verbose, dump_ind);
+}
+
+int search_type_2048_buf(const unsigned char *buffer, disk_t *disk, partition_t *partition, const int verbose, const int dump_ind)
+{
 #if !defined(DISABLED_FOR_FRAMAC)
   {
     const struct vmfs_volume *sb_vmfs=(const struct vmfs_volume *)buffer;
@@ -454,6 +474,18 @@ int search_type_2048(unsigned char *buffer, disk_t *disk, partition_t *partition
   }
 #endif
   return 0;
+}
+
+int search_type_2048(unsigned char *buffer, disk_t *disk, partition_t *partition, const int verbose, const int dump_ind)
+{
+  if(verbose>2)
+  {
+    log_trace("search_type_2048 lba=%lu\n",
+	(long unsigned)(partition->part_offset/disk->sector_size));
+  }
+  if(disk->pread(disk, buffer, 2*DEFAULT_SECTOR_SIZE, partition->part_offset + 2048 * 512) != 2*DEFAULT_SECTOR_SIZE)
+    return -1;
+  return search_type_2048_buf(buffer, disk, partition, verbose, dump_ind);
 }
 
 int check_linux(disk_t *disk, partition_t *partition, const int verbose)

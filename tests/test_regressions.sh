@@ -452,6 +452,134 @@ j_big = json.loads(subprocess.check_output(
 ))
 assert j_big["files_recovered"] == 2, f"Expected 2 files on 4 MiB image, got {j_big}"
 print("  PASS (async read-ahead verified)")
+
+# ========================================================================
+# 7. Forensic Dossier (HTML/JSON/SHA256SUMS), --dedup, --organize,
+#    fidentify --json, testdisk-ng --json /cmd analyze,search & FAT12 UBSan
+# ========================================================================
+print("[Reg 7/7] Forensic dossier, --dedup/--organize, full --json CLI & FAT12...", flush=True)
+
+def make_png(seed):
+    def pchunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    raw = b"".join(b"\x00" + bytes([(i + seed) % 251] * (16 * 3)) for i in range(16))
+    ihdr = struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + pchunk(b"IHDR", ihdr) + pchunk(b"IDAT", zlib.compress(raw, 1)) + pchunk(b"IEND", b"")
+
+p_a = make_png(11)
+p_b = make_png(29)
+dossier_img = os.path.join(TMP, "dossier.img")
+with open(dossier_img, "wb") as f:
+    f.truncate(2 * 1024 * 1024)
+    f.seek(0);          f.write(p_a)
+    f.seek(65536);      f.write(p_a)  # duplicate
+    f.seek(2 * 65536);  f.write(p_b)
+
+rec_d1 = os.path.join(TMP, "rec_d1")
+jd1 = json.loads(subprocess.check_output(
+    [PR, "--json", "/d", rec_d1, "/cmd", dossier_img, "partition_none,search"], text=True
+))
+assert jd1["files_recovered"] == 3 and jd1["unique_files"] == 2 and jd1["duplicates_found"] == 1, jd1
+assert os.path.isfile(jd1["report_html"]) and os.path.isfile(jd1["manifest_json"]) and os.path.isfile(jd1["sha256sums"])
+# Verify SHA256SUMS.txt matches actual file bytes on disk
+with open(jd1["sha256sums"], "r") as sf:
+    sum_lines = [ln.strip() for ln in sf if ln.strip()]
+assert len(sum_lines) == 3, sum_lines
+for ln in sum_lines:
+    digest, rel = ln.split("  ", 1)
+    fpath = os.path.join(rec_d1 + ".1", rel)
+    actual = hashlib.sha256(open(fpath, "rb").read()).hexdigest()
+    assert actual == digest, f"SHA-256 mismatch on {rel}: {actual} != {digest}"
+
+rec_d2 = os.path.join(TMP, "rec_d2")
+jd2 = json.loads(subprocess.check_output(
+    [PR, "--json", "--dedup", "--organize", "/d", rec_d2, "/cmd", dossier_img, "partition_none,search"], text=True
+))
+assert jd2["files_recovered"] == 2 and jd2["duplicates_removed"] == 1 and jd2["bytes_saved"] == len(p_a), jd2
+assert os.path.isdir(os.path.join(rec_d2 + ".1", "Photos")), os.listdir(rec_d2 + ".1")
+with open(jd2["sha256sums"], "r") as sf:
+    for ln in sf:
+        if ln.strip():
+            digest, rel = ln.strip().split("  ", 1)
+            assert rel.startswith("Photos/"), rel
+            assert hashlib.sha256(open(os.path.join(rec_d2 + ".1", rel), "rb").read()).hexdigest() == digest
+
+# fidentify --json --check
+sample_png = os.path.join(TMP, "fi_sample.bin")
+open(sample_png, "wb").write(p_a)
+fi_j = json.loads(subprocess.check_output([FI, "--json", "--check", sample_png], text=True))
+assert fi_j["tool"] == "fidentify" and len(fi_j["files"]) == 1 and fi_j["files"][0]["format"] == "png", fi_j
+
+# testdisk-ng --json /cmd analyze,search on zfs_img (recovers ZFS + FAT16!)
+td_srch = json.loads(subprocess.check_output(
+    [TD, "--json", "/cmd", zfs_img, "partition_gpt,analyze,search"], text=True
+))
+assert td_srch["tool"] == "testdisk-ng" and len(td_srch["recovered_partitions"]) >= 2, td_srch
+
+# bare --json defaults to /list on both binaries
+td_bare = json.loads(subprocess.check_output([TD, "--json", gpt_img], text=True))
+pr_bare = json.loads(subprocess.check_output([PR, "--json", gpt_img], text=True))
+assert td_bare["tool"] == "testdisk-ng" and len(td_bare["disks"]) == 1
+assert pr_bare["tool"] == "photorec-ng" and len(pr_bare["disks"]) == 1
+
+# FAT12 multi-cluster file traversal (exercises odd-offset 12-bit FAT reads under UBSan)
+fat12_img = os.path.join(TMP, "fat12.img")
+with open(fat12_img, "wb") as f:
+    # 1.44 MiB floppy-sized FAT12 volume (2880 sectors)
+    vol = bytearray(2880 * 512)
+    vol[0:3] = b"\xeb\x3c\x90"
+    vol[3:11] = b"MSDOS5.0"
+    struct.pack_into("<H", vol, 11, 512)   # bytes/sec
+    vol[13] = 1                            # sec/cluster
+    struct.pack_into("<H", vol, 14, 1)     # reserved
+    vol[16] = 2                            # FATs
+    struct.pack_into("<H", vol, 17, 224)   # root entries (14 sectors)
+    struct.pack_into("<H", vol, 19, 2880)  # total sectors
+    vol[21] = 0xF0                         # media
+    struct.pack_into("<H", vol, 22, 9)     # sec/FAT
+    struct.pack_into("<H", vol, 24, 18)    # sec/track
+    struct.pack_into("<H", vol, 26, 2)     # heads
+    vol[38] = 0x29
+    vol[43:54] = b"FAT12TEST  "
+    vol[54:62] = b"FAT12   "
+    vol[510:512] = b"\x55\xaa"
+    # FAT1 at sector 1 (offset 512), FAT2 at sector 10 (offset 5120)
+    # Chain: cluster 2 -> 3 -> 4 -> 5 -> 0xFFF (exercises both even & odd 12-bit entries!)
+    def set_fat12(buf, base, cl, val):
+        off = base + (cl * 3) // 2
+        cur = struct.unpack_from("<H", buf, off)[0]
+        if cl & 1:
+            cur = (cur & 0x000F) | ((val & 0x0FFF) << 4)
+        else:
+            cur = (cur & 0xF000) | (val & 0x0FFF)
+        struct.pack_into("<H", buf, off, cur)
+    for fat_base in (512, 512 * 10):
+        vol[fat_base:fat_base + 3] = b"\xF0\xFF\xFF"
+        set_fat12(vol, fat_base, 2, 3)
+        set_fat12(vol, fat_base, 3, 4)
+        set_fat12(vol, fat_base, 4, 5)
+        set_fat12(vol, fat_base, 5, 0xFFF)
+    # Root dir at sector 19 (offset 19 * 512): add CHAIN.TXT starting at cluster 2, 2048 bytes
+    root_off = 19 * 512
+    vol[root_off:root_off + 11] = b"CHAIN   TXT"
+    vol[root_off + 11] = 0x20
+    struct.pack_into("<H", vol, root_off + 26, 2)
+    struct.pack_into("<I", vol, root_off + 28, 2048)
+    # Data starts at sector 33 (cluster 2)
+    data_off = 33 * 512
+    payload = b"A" * 512 + b"B" * 512 + b"C" * 512 + b"D" * 512
+    vol[data_off:data_off + 2048] = payload
+    f.write(vol)
+
+fat12_out = os.path.join(TMP, "fat12_copy")
+os.makedirs(fat12_out, exist_ok=True)
+subprocess.check_call(
+    [TD, "/cmd", fat12_img, "partition_none,advanced,list,filecopy,quit,quit"],
+    cwd=fat12_out, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+copied_chain = os.path.join(fat12_out, "CHAIN.TXT")
+assert os.path.isfile(copied_chain) and open(copied_chain, "rb").read() == payload, "FAT12 multi-cluster copy failed"
+print("  PASS (dossier, dedup/organize, full --json CLI, FAT12 multi-cluster)")
 PY
 
 # ========================================================================

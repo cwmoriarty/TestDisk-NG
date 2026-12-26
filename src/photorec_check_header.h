@@ -170,7 +170,6 @@ static pstatus_t photorec_header_found(const file_recovery_t *file_recovery_new,
 // ensures  valid_list_search_space(list_search_space);
 inline static pstatus_t photorec_check_header(file_recovery_t *file_recovery, struct ph_param *params, const struct ph_options *options, alloc_data_t *list_search_space, const unsigned char *buffer, pfstatus_t *file_recovered, const uint64_t offset)
 {
-  const struct td_list_head *tmpl;
   const unsigned int blocksize=params->blocksize;
   const unsigned int read_size=(blocksize>65536?blocksize:65536);
   file_recovery_t file_recovery_new;
@@ -195,6 +194,18 @@ inline static pstatus_t photorec_check_header(file_recovery_t *file_recovery, st
 #endif
   file_recovery_new.file_stat=NULL;
   file_recovery_new.location.start=offset;
+#ifndef DISABLED_FOR_FRAMAC
+  {
+    file_stat_t *matched = fast_sig_check_header(buffer, read_size, 0, file_recovery, &file_recovery_new);
+    if(matched != NULL)
+    {
+      file_recovery_new.file_stat = matched;
+      return photorec_header_found(&file_recovery_new, file_recovery, params, options, list_search_space, buffer, file_recovered, offset);
+    }
+  }
+#else
+  {
+  const struct td_list_head *tmpl;
   /*@ loop invariant valid_file_recovery(file_recovery); */
   td_list_for_each(tmpl, &file_check_list.list)
   {
@@ -214,6 +225,8 @@ inline static pstatus_t photorec_check_header(file_recovery_t *file_recovery, st
       }
     }
   }
+  }
+#endif
   /*@ assert valid_file_recovery(file_recovery); */
   return PSTATUS_OK;
 }

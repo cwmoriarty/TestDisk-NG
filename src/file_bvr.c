@@ -63,11 +63,12 @@ static data_check_t data_check_bvr(const unsigned char *buffer, const unsigned i
   {
     const unsigned int i=file_recovery->calculated_file_size + buffer_size/2 - file_recovery->file_size;
     /*@ assert 0 <= i < buffer_size - 16; */
-    const uint32_t *valp=(const uint32_t *)&buffer[i+12];
+    uint32_t val;
     if(memcmp(&buffer[i], "BLUE", 4) != 0)
       return DC_STOP;
-    file_recovery->calculated_file_size+=(uint64_t)0x20 + *valp;
-    if(*valp == 0)
+    memcpy(&val, &buffer[i+12], sizeof(val));
+    file_recovery->calculated_file_size+=(uint64_t)0x20 + val;
+    if(val == 0)
       return DC_STOP;
   }
   return DC_CONTINUE;

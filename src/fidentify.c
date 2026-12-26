@@ -65,6 +65,42 @@ extern file_check_list_t file_check_list;
 #define READ_SIZE 1024*512
 #define OPT_CHECK 1
 #define OPT_TIME  2
+#define OPT_JSON  4
+
+#ifndef DISABLED_FOR_FRAMAC
+static int g_fi_json_first = 1;
+
+static void fi_json_write_str(FILE *out, const char *s)
+{
+  const unsigned char *p;
+  if(s == NULL)
+  {
+    fputs("null", out);
+    return;
+  }
+  fputc('"', out);
+  for(p = (const unsigned char *)s; *p != '\0'; p++)
+  {
+    switch(*p)
+    {
+      case '"':  fputs("\\\"", out); break;
+      case '\\': fputs("\\\\", out); break;
+      case '\b': fputs("\\b", out); break;
+      case '\f': fputs("\\f", out); break;
+      case '\n': fputs("\\n", out); break;
+      case '\r': fputs("\\r", out); break;
+      case '\t': fputs("\\t", out); break;
+      default:
+        if(*p < 0x20u)
+          fprintf(out, "\\u%04x", (unsigned int)*p);
+        else
+          fputc((int)*p, out);
+        break;
+    }
+  }
+  fputc('"', out);
+}
+#endif
 
 /*@
   @ requires \valid_function(file_recovery->data_check);
@@ -328,8 +364,8 @@ static int file_identify(const char *filename, const unsigned int options)
 	  if(data_check_status==DC_ERROR)
 	    file_recovery_new.file_size=0;
 	  /* Adjust file_size so it's possible to fseek to the end of the file correctly */
-	  if(file_recovery_new.file_size > file_size)
-	    file_recovery_new.file_size=file_size;
+	  if(file_recovery_new.file_size > (uint64_t)file_size)
+	    file_recovery_new.file_size=(uint64_t)file_size;
 	}
 	if(file_recovery_new.data_check==NULL)
 	{
@@ -350,6 +386,48 @@ static int file_identify(const char *filename, const unsigned int options)
 	if(file_recovery_new.file_size==0)
 	  file_recovery_new.file_stat=NULL;
       }
+#ifndef DISABLED_FOR_FRAMAC
+      if((options & OPT_JSON) != 0)
+      {
+        const char *fmt = NULL;
+        if(file_recovery_new.file_stat != NULL && file_recovery_new.file_stat->file_hint != NULL)
+        {
+          fmt = (file_recovery_new.extension != NULL && file_recovery_new.extension[0] != '\0')
+                ? file_recovery_new.extension
+                : file_recovery_new.file_stat->file_hint->description;
+        }
+        if(!g_fi_json_first)
+          fputc(',', stdout);
+        g_fi_json_first = 0;
+        fputs("\n    {\"path\": ", stdout);
+        fi_json_write_str(stdout, filename);
+        fputs(", \"format\": ", stdout);
+        fi_json_write_str(stdout, fmt);
+        if(fmt != NULL && (options & OPT_CHECK) != 0 &&
+           (file_recovery_new.file_check != NULL || file_recovery_new.data_check != NULL))
+        {
+          fprintf(stdout, ", \"file_size\": %llu", (unsigned long long)file_recovery_new.file_size);
+        }
+        if(fmt != NULL && (options & OPT_TIME) != 0 &&
+           file_recovery_new.time != 0 && file_recovery_new.time != (time_t)-1)
+        {
+          char outstr[200];
+#if defined(__MINGW32__)
+          const struct tm *tmp = localtime(&file_recovery_new.time);
+#else
+          struct tm tm_tmp;
+          const struct tm *tmp = localtime_r(&file_recovery_new.time, &tm_tmp);
+#endif
+          if(tmp != NULL && strftime(outstr, sizeof(outstr), "%Y-%m-%dT%H:%M:%S%z", tmp) != 0)
+          {
+            fputs(", \"timestamp\": ", stdout);
+            fi_json_write_str(stdout, outstr);
+          }
+        }
+        fputc('}', stdout);
+      }
+      else
+#endif
       if(file_recovery_new.file_stat!=NULL && file_recovery_new.file_stat->file_hint!=NULL)
       {
 	printf("%s: %s", filename,
@@ -432,11 +510,11 @@ static void file_identify_dir(const char *current_dir, const unsigned int option
 
 static void display_help(void)
 {
-  printf("\nUsage: fidentify [--check] [+file_format] [directory|file]\n"\
+  printf("\nUsage: fidentify [--check] [--time] [--json] [+file_format] [directory|file]\n"\
       "       fidentify --version\n" \
       "\n" \
       "fidentify determines the file type, the 'extension', by using the same database as PhotoRec.\n"
-      "By default, all known file formats are searched unless one is specifically enabled.");
+      "By default, all known file formats are searched unless one is specifically enabled.\n");
 }
 
 static void display_version(void)
@@ -484,6 +562,10 @@ int main(int argc, char **argv)
     if( strcmp(argv[i], "/time")==0 || strcmp(argv[i], "-time")==0 || strcmp(argv[i], "--time")==0)
     {
       options|=OPT_TIME;
+    }
+    else if( strcmp(argv[i], "/json")==0 || strcmp(argv[i], "-json")==0 || strcmp(argv[i], "--json")==0)
+    {
+      options|=OPT_JSON;
     }
     else if(strcmp(argv[i],"/help")==0 || strcmp(argv[i],"-help")==0 || strcmp(argv[i],"--help")==0 ||
       strcmp(argv[i],"/h")==0 || strcmp(argv[i],"-h")==0 ||
@@ -539,10 +621,18 @@ int main(int argc, char **argv)
   }
   file_stats=init_file_stats(array_file_enable);
 #ifndef DISABLED_FOR_FRAMAC
+  if((options & OPT_JSON) != 0)
+  {
+    g_fi_json_first = 1;
+    fputs("{\n  \"tool\": \"fidentify\",\n  \"version\": ", stdout);
+    fi_json_write_str(stdout, VERSION);
+    fputs(",\n  \"files\": [", stdout);
+  }
   for(i=1; i<argc; i++)
   {
     if(strcmp(argv[i], "/check")==0 || strcmp(argv[i], "-check")==0 || strcmp(argv[i], "--check")==0 ||
 	strcmp(argv[i], "/time")==0 || strcmp(argv[i], "-time")==0 || strcmp(argv[i], "--time")==0 ||
+	strcmp(argv[i], "/json")==0 || strcmp(argv[i], "-json")==0 || strcmp(argv[i], "--json")==0 ||
 	argv[i][0]=='+')
     {
     }
@@ -569,6 +659,13 @@ int main(int argc, char **argv)
   if(scan_dir)
     file_identify_dir(".", options);
 #endif
+  if((options & OPT_JSON) != 0)
+  {
+    if(!g_fi_json_first)
+      fputs("\n  ", stdout);
+    fputs("]\n}\n", stdout);
+    fflush(stdout);
+  }
 #else
   file_identify("demo", options);
 #endif

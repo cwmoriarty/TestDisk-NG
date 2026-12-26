@@ -85,8 +85,12 @@ typedef struct {
   disk_t *disk;
   unsigned int blocksize;
   unsigned int io_read_size;
+  unsigned int read_size;
   unsigned int buffer_size;
+  unsigned int nblocks;
   unsigned char *buf[2];
+  uint8_t *cand_flags[2];
+  int all_zero[2];
   int active;
   int use_thread;
 #ifdef HAVE_PTHREAD
@@ -116,6 +120,7 @@ static void *ph_reader_worker(void *arg)
     int slot;
     uint64_t off;
     int ret;
+    int all_zero;
     while(!r->req_pending && !r->shutdown)
       pthread_cond_wait(&r->cv_worker, &r->mu);
     if(r->shutdown)
@@ -127,8 +132,12 @@ static void *ph_reader_worker(void *arg)
     pthread_mutex_unlock(&r->mu);
 
     ret = r->disk->pread(r->disk, r->buf[slot] + r->blocksize, r->io_read_size, off);
+    all_zero = fast_sig_scan_blocks_mt(r->buf[slot] + r->blocksize,
+                                       r->io_read_size, r->blocksize, r->read_size,
+                                       r->nblocks, r->cand_flags[slot]);
 
     pthread_mutex_lock(&r->mu);
+    r->all_zero[slot] = all_zero;
     r->busy = 0;
     r->ready = 1;
     r->ready_slot = slot;
@@ -143,15 +152,20 @@ static void *ph_reader_worker(void *arg)
 
 static void ph_reader_init(ph_reader_t *r, disk_t *disk,
                            const unsigned int blocksize,
-                           const unsigned int io_read_size)
+                           const unsigned int io_read_size,
+                           const unsigned int read_size)
 {
   memset(r, 0, sizeof(*r));
   r->disk = disk;
   r->blocksize = blocksize;
   r->io_read_size = io_read_size;
+  r->read_size = read_size;
   r->buffer_size = blocksize + io_read_size;
+  r->nblocks = ((io_read_size - read_size) / blocksize) + 1U;
   r->buf[0] = (unsigned char *)MALLOC(r->buffer_size);
   r->buf[1] = (unsigned char *)MALLOC(r->buffer_size);
+  r->cand_flags[0] = (uint8_t *)MALLOC(r->nblocks);
+  r->cand_flags[1] = (uint8_t *)MALLOC(r->nblocks);
   r->active = 0;
   r->use_thread = 0;
 #ifdef HAVE_PTHREAD
@@ -186,7 +200,8 @@ static void ph_reader_init(ph_reader_t *r, disk_t *disk,
 #endif
 }
 
-static int ph_reader_fetch(ph_reader_t *r, const uint64_t off, unsigned char **out_buf)
+static int ph_reader_fetch(ph_reader_t *r, const uint64_t off, unsigned char **out_buf,
+                           const uint8_t **out_flags, int *out_all_zero)
 {
   int target;
   int ret;
@@ -204,6 +219,8 @@ static int ph_reader_fetch(ph_reader_t *r, const uint64_t off, unsigned char **o
       r->active = target;
       pthread_mutex_unlock(&r->mu);
       *out_buf = r->buf[target];
+      *out_flags = r->cand_flags[target];
+      *out_all_zero = r->all_zero[target];
       return ret;
     }
     r->ready = 0;
@@ -219,13 +236,20 @@ static int ph_reader_fetch(ph_reader_t *r, const uint64_t off, unsigned char **o
     r->active = target;
     pthread_mutex_unlock(&r->mu);
     *out_buf = r->buf[target];
+    *out_flags = r->cand_flags[target];
+    *out_all_zero = r->all_zero[target];
     return ret;
   }
 #endif
   target = 1 - r->active;
   ret = r->disk->pread(r->disk, r->buf[target] + r->blocksize, r->io_read_size, off);
+  r->all_zero[target] = fast_sig_scan_blocks_mt(
+      r->buf[target] + r->blocksize, r->io_read_size, r->blocksize, r->read_size,
+      r->nblocks, r->cand_flags[target]);
   r->active = target;
   *out_buf = r->buf[target];
+  *out_flags = r->cand_flags[target];
+  *out_all_zero = r->all_zero[target];
   return ret;
 }
 
@@ -268,8 +292,12 @@ static void ph_reader_destroy(ph_reader_t *r)
 #endif
   free(r->buf[0]);
   free(r->buf[1]);
+  free(r->cand_flags[0]);
+  free(r->cand_flags[1]);
   r->buf[0] = NULL;
   r->buf[1] = NULL;
+  r->cand_flags[0] = NULL;
+  r->cand_flags[1] = NULL;
 }
 #endif
 
@@ -281,6 +309,13 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
   unsigned char *buffer_start;
   unsigned char *buffer_olddata;
   unsigned char *buffer;
+  const uint8_t *cand_flags = NULL;
+  int chunk_all_zero = 0;
+  unsigned int blk_idx = 0;
+  uint64_t chunk_offset = 0;
+  uint64_t chunk_valid_start = 0;
+  char *write_buf = (char *)MALLOC(262144);
+  FILE *last_buf_handle = NULL;
   time_t start_time;
   time_t previous_time;
   time_t next_checkpoint;
@@ -289,7 +324,8 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
   const unsigned int buffer_size=blocksize + io_read_size;
   /*@ assert buffer_size==blocksize + io_read_size; */
   const unsigned int read_size=(blocksize>65536?blocksize:65536);
-  const uint64_t next_stride=(uint64_t)(((io_read_size - read_size) / blocksize) + 1U) * (uint64_t)blocksize;
+  const unsigned int chunk_nblocks=((io_read_size - read_size) / blocksize) + 1U;
+  const uint64_t next_stride=(uint64_t)chunk_nblocks * (uint64_t)blocksize;
   const uint64_t part_end=(params->partition!=NULL ? params->partition->part_offset + params->partition->part_size : 0);
   ph_reader_t reader;
   uint64_t offset_before_back=0;
@@ -306,7 +342,7 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
   reset_file_recovery(&file_recovery);
   file_recovery.blocksize=blocksize;
   /*@ assert valid_file_recovery(&file_recovery); */
-  ph_reader_init(&reader, params->disk, blocksize, io_read_size);
+  ph_reader_init(&reader, params->disk, blocksize, io_read_size, read_size);
   start_time=time(NULL);
   previous_time=start_time;
   next_checkpoint=start_time+5*60;
@@ -322,7 +358,10 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 	(unsigned long long)((params->partition->part_size-1)/params->disk->sector_size));
   }
 #endif
-  (void)ph_reader_fetch(&reader, offset, &buffer_start);
+  (void)ph_reader_fetch(&reader, offset, &buffer_start, &cand_flags, &chunk_all_zero);
+  chunk_offset = offset;
+  chunk_valid_start = offset;
+  blk_idx = 0;
   buffer_olddata=buffer_start;
   buffer=buffer_olddata+blocksize;
   memset(buffer_olddata,0,blocksize);
@@ -352,8 +391,49 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
       exit(1);
     }
 #endif
+    /* Fast O(1) skip across contiguous non-candidate blocks when no file is being carved */
+    if(file_recovery.file_stat == NULL && file_recovered_old != PFSTATUS_OK &&
+       (chunk_all_zero || (blk_idx < chunk_nblocks && cand_flags[blk_idx] == 0)) &&
+       offset <= current_search_space->end)
+    {
+      const uint64_t span_rem_bytes = (current_search_space->end - offset) + 1ULL;
+      unsigned int max_skip = chunk_nblocks - blk_idx;
+      const uint64_t span_blocks = span_rem_bytes / blocksize;
+      unsigned int run = 0;
+      if(span_blocks < (uint64_t)max_skip)
+        max_skip = (unsigned int)span_blocks;
+      if(chunk_all_zero)
+      {
+        run = max_skip;
+      }
+      else
+      {
+        while(run < max_skip && cand_flags[blk_idx + run] == 0)
+          run++;
+      }
+      if(run > 1U)
+      {
+        const unsigned int jump = run - 1U;
+        const uint64_t delta = (uint64_t)jump * (uint64_t)blocksize;
+        offset += delta;
+        old_offset = offset;
+        buffer_olddata += delta;
+        buffer += delta;
+        blk_idx += jump;
+      }
+    }
+    if(file_recovery.handle == NULL)
+      last_buf_handle = NULL;
     /*@ assert valid_file_recovery(&file_recovery); */
-    ind_stop=photorec_check_header(&file_recovery, params, options, list_search_space, buffer, &file_recovered, offset);
+    if(!chunk_all_zero && (blk_idx >= chunk_nblocks || cand_flags[blk_idx] != 0))
+    {
+      ind_stop=photorec_check_header(&file_recovery, params, options, list_search_space, buffer, &file_recovered, offset);
+      if(file_recovery.handle != NULL && file_recovery.handle != last_buf_handle)
+      {
+        setvbuf(file_recovery.handle, write_buf, _IOFBF, 262144);
+        last_buf_handle = file_recovery.handle;
+      }
+    }
     /*@ assert valid_file_recovery(&file_recovery); */
     if(file_recovery.file_stat!=NULL)
     {
@@ -451,6 +531,7 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
       file_recovery_aborted(&file_recovery, params, list_search_space);
       /*@ assert valid_file_recovery(&file_recovery); */
       ph_reader_destroy(&reader);
+      free(write_buf);
       return ind_stop;
     }
     if(file_recovered==PFSTATUS_BAD)
@@ -509,10 +590,27 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
     }
     buffer_olddata+=blocksize;
     buffer+=blocksize;
+    blk_idx++;
     if(current_search_space!=list_search_space &&
         (old_offset+blocksize!=offset ||
          buffer+read_size>buffer_start+buffer_size))
     {
+      /* Fast path: if offset still lies inside the already-loaded & pre-scanned 4 MiB chunk, reuse it in RAM! */
+      if(file_recovery.file_stat == NULL &&
+         offset >= chunk_valid_start &&
+         offset >= chunk_offset &&
+         offset - chunk_offset <= (uint64_t)(io_read_size - read_size) &&
+         ((offset - chunk_offset) % (uint64_t)blocksize) == 0)
+      {
+        const uint64_t rel = offset - chunk_offset;
+        blk_idx = (unsigned int)(rel / (uint64_t)blocksize);
+        buffer = buffer_start + blocksize + rel;
+        buffer_olddata = buffer - blocksize;
+        if(blk_idx == 0)
+          memset(buffer_start, 0, blocksize);
+      }
+      else
+      {
       unsigned char *new_buffer_start = NULL;
       int read_ret;
 #ifndef DISABLED_FOR_FRAMAC
@@ -523,7 +621,10 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 	    (unsigned long long)((params->partition->part_size-1)/params->disk->sector_size));
       }
 #endif
-      read_ret = ph_reader_fetch(&reader, offset, &new_buffer_start);
+      read_ret = ph_reader_fetch(&reader, offset, &new_buffer_start, &cand_flags, &chunk_all_zero);
+      chunk_offset = offset;
+      chunk_valid_start = offset;
+      blk_idx = 0;
       if(file_recovery.file_stat==NULL)
         memset(new_buffer_start,0,blocksize);
       else
@@ -559,21 +660,30 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 #endif
 	    file_recovery_aborted(&file_recovery, params, list_search_space);
 	    ph_reader_destroy(&reader);
+	    free(write_buf);
 	    return PSTATUS_STOP;
 	  }
 	  if(current_time >= next_checkpoint)
 	    next_checkpoint=regular_session_save(list_search_space, params, options, current_time);
         }
       }
+      }
     }
     else if(file_recovery.file_stat==NULL && file_recovered!=PFSTATUS_BAD)
     {
       /* No active file: clear previous file's trailing block in place without discarding buffered read-ahead */
-      memset(buffer_olddata,0,blocksize);
+      if(blk_idx == 0)
+        memset(buffer_olddata,0,blocksize);
+      else
+      {
+        memset(buffer_olddata,0,blocksize);
+        chunk_valid_start = offset;
+      }
     }
     file_recovered_old=file_recovered;
   } /* end while(current_search_space!=list_search_space) */
   ph_reader_destroy(&reader);
+  free(write_buf);
 #endif
 #ifdef HAVE_NCURSES
   photorec_info(stdscr, params->file_stats);

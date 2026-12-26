@@ -76,6 +76,49 @@ static int cache_pread_aux(disk_t *disk_car, void *buffer, const unsigned int co
   log_info("cache_pread(buffer, count=%u, offset=%llu, read_ahead=%u)\n", count,(long long unsigned)offset, read_ahead);
   data->nbr_fnct_call++;
 #endif
+  /* Large streaming reads (> cache_size_min and > CACHE_DEFAULT_SIZE): bypass the 64-slot ring
+   * so sequential PhotoRec/TestDisk/filesystem reads avoid 64x ring allocation, double memcpy,
+   * and evicting hot metadata sectors. Write-through cache_pwrite keeps disk_car coherent. */
+  if(count > data->cache_size_min && count > CACHE_DEFAULT_SIZE)
+  {
+    int direct_res;
+    unsigned int expected = count;
+    if(data->disk_car->disk_real_size > 0)
+    {
+      if(offset >= data->disk_car->disk_real_size)
+        expected = 0;
+      else if(data->disk_car->disk_real_size - offset < (uint64_t)count)
+        expected = (unsigned int)(data->disk_car->disk_real_size - offset);
+    }
+    if(disk_car->sector_size > 0 && data->disk_car->sector_size != disk_car->sector_size)
+      data->disk_car->sector_size = disk_car->sector_size;
+    direct_res = data->disk_car->pread(data->disk_car, buffer, count, offset);
+    disk_car->consecutive_read_errors = data->disk_car->consecutive_read_errors;
+    disk_car->total_bad_sectors = data->disk_car->total_bad_sectors;
+    if(direct_res >= (int)expected)
+    {
+      data->last_io_error_nbr = 0;
+      return direct_res;
+    }
+    data->last_io_error_nbr++;
+    if(count <= disk_car->sector_size || disk_car->sector_size <= 0 || data->last_io_error_nbr > 64)
+      return direct_res;
+    {
+      unsigned int off;
+      memset(buffer, 0, count);
+      for(off = 0; off < count; off += disk_car->sector_size)
+      {
+        if(cache_pread_aux(disk_car,
+            (unsigned char *)buffer + off,
+            (disk_car->sector_size < count - off ? disk_car->sector_size : count - off),
+            offset + off, 0) <= 0)
+        {
+          return off;
+        }
+      }
+      return count;
+    }
+  }
   {
     unsigned int i;
     unsigned int cache_buffer_nbr;

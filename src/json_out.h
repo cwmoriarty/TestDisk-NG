@@ -30,6 +30,11 @@ extern "C" {
 #endif
 
 void json_write_escaped_str(FILE *out, const char *s);
+void json_testdisk_set_enabled(int enabled);
+int json_testdisk_is_enabled(void);
+void json_print_search_results(FILE *out, const disk_t *disk,
+                               const list_part_t *initial_parts,
+                               const list_part_t *recovered_parts);
 int json_print_disk_list(FILE *out, const char *tool_name, list_disk_t *list_disk,
                          const int testdisk_mode, const int safe, const int verbose);
 

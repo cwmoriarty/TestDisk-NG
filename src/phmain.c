@@ -134,16 +134,18 @@ static void sighup_hdlr(int sig)
 
 static void display_help(void)
 {
-  printf("\nUsage: photorec-ng [/log] [/debug] [/d recup_dir] [/list] [--json] [file.dd|file.e01|device]\n"\
+  printf("\nUsage: photorec-ng [/log] [/debug] [/d recup_dir] [/list] [--json] [--dedup] [--organize] [file.dd|file.e01|device]\n"\
       "       photorec-ng /version\n" \
       "\n" \
       "/log          : create a photorec.log file\n" \
       "/debug        : add debug information\n" \
       "/list         : display current disks and partitions\n" \
-      "--json        : output machine-readable JSON (with /list or /cmd)\n" \
+      "--json        : output machine-readable JSON (defaults to /list if no /cmd)\n" \
+      "--dedup       : remove exact SHA-256 duplicate files during recovery\n" \
+      "--organize    : sort recovered files into category and YYYY-MM folders\n" \
       "\n" \
-      "PhotoRec-NG searches for various file formats (JPEG, Office...). It stores files\n" \
-      "in the recup_dir directory.\n");
+      "PhotoRec-NG searches for various file formats (JPEG, RAW, Office...) and writes\n" \
+      "recovered files plus recovery_report.html, recovery_manifest.json, and SHA256SUMS.txt.\n");
 }
 
 #ifndef DISABLED_FOR_FRAMAC
@@ -197,6 +199,8 @@ int main( int argc, char **argv )
     .mode_ext2=0,
     .expert=0,
     .lowmem=0,
+    .dedup=0,
+    .organize=0,
     .verbose=0,
     .json_output=0,
     .list_file_format=array_file_enable
@@ -210,6 +214,7 @@ int main( int argc, char **argv )
   params.cmd_run=NULL;
   params.carve_free_space_only=0;
   params.disk=NULL;
+  params.report=NULL;
   /*@ assert valid_ph_param(&params); */
   /* random (weak is ok) is needed for GPT */
   srand(time(NULL)& (long)0xffffffff);
@@ -331,6 +336,10 @@ int main( int argc, char **argv )
       run_setlocale=0;
     else if((strcmp(argv[i],"--json")==0) || (strcmp(argv[i],"/json")==0) || (strcmp(argv[i],"-json")==0))
       options.json_output=1;
+    else if((strcmp(argv[i],"--dedup")==0) || (strcmp(argv[i],"/dedup")==0) || (strcmp(argv[i],"-dedup")==0))
+      options.dedup=1;
+    else if((strcmp(argv[i],"--organize")==0) || (strcmp(argv[i],"/organize")==0) || (strcmp(argv[i],"-organize")==0))
+      options.organize=1;
     else if((strcmp(argv[i],"/list")==0) || (strcmp(argv[i],"-list")==0) || (strcmp(argv[i],"--list")==0))
       do_list=1;
     else
@@ -414,6 +423,8 @@ int main( int argc, char **argv )
   if(create_log!=TD_LOG_NONE && log_opened==0)
     log_opened=log_open_default(logfile, create_log, &log_errno);
 #ifndef DISABLED_FOR_FRAMAC
+  if(options.json_output && params.cmd_run == NULL && do_list == 0)
+    do_list = 1;
   if(do_list!=0)
   {
     int res=0;

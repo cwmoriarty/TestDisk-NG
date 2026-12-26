@@ -81,8 +81,7 @@ struct innodb_fil_header
 static int header_check_ibd(const unsigned char *buffer, const unsigned int buffer_size, const unsigned int safe_header_only, const file_recovery_t *file_recovery, file_recovery_t *file_recovery_new)
 {
   const struct innodb_fil_header *hdr=(const struct innodb_fil_header *)buffer;
-  const uint32_t *flags_ptr=(const uint32_t *)&buffer[FSP_HEADER_OFFSET + FSP_SPACE_FLAGS];
-  const uint32_t flags=be32(*flags_ptr);
+  const uint32_t flags=td_read_be32(&buffer[FSP_HEADER_OFFSET + FSP_SPACE_FLAGS]);
   if(be16(hdr->type)==0)
   {
     /* Antelope (pre-5.1.7) */

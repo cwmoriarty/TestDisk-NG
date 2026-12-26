@@ -337,9 +337,9 @@ static unsigned int get_next_cluster_fat12(disk_t *disk, const partition_t *part
     return 0;
   }
   if((cluster&1)!=0)
-    next_cluster=le16((*((uint16_t*)&buffer[offset_o])))>>4;
+    next_cluster=td_read_le16(&buffer[offset_o])>>4;
   else
-    next_cluster=le16(*((uint16_t*)&buffer[offset_o]))&0x0FFF;
+    next_cluster=td_read_le16(&buffer[offset_o])&0x0FFF;
   free(buffer);
   return next_cluster;
 }
@@ -472,9 +472,9 @@ int set_next_cluster(disk_t *disk_car,const partition_t *partition, const upart_
   {
     case UP_FAT12:
       if((cluster&1)!=0)
-        (*((uint16_t*)&buffer[offset_o]))=le16((next_cluster<<4) | (le16(*((uint16_t*)&buffer[offset_o]))&0xF));
+        td_write_le16(&buffer[offset_o], (uint16_t)((next_cluster<<4) | (td_read_le16(&buffer[offset_o])&0xF)));
       else
-        (*((uint16_t*)&buffer[offset_o]))=le16((next_cluster) |  (le16(*((uint16_t*)&buffer[offset_o]))&0xF000));
+        td_write_le16(&buffer[offset_o], (uint16_t)((next_cluster) | (td_read_le16(&buffer[offset_o])&0xF000)));
       break;
     case UP_FAT16:
       {

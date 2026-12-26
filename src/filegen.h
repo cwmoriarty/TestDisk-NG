@@ -234,6 +234,16 @@ typedef struct
   @*/
 void free_header_check(void);
 
+/* Fast compiled flat signature dispatch engine (read-only and thread-safe once built by init_file_stats). */
+int fast_sig_zero_can_match(void);
+int fast_sig_precheck(const unsigned char *buffer, const unsigned int buffer_size);
+int fast_sig_scan_blocks_mt(const unsigned char *data, const unsigned int io_read_size,
+    const unsigned int blocksize, const unsigned int read_size,
+    const unsigned int nblocks, uint8_t *cand_flags);
+file_stat_t *fast_sig_check_header(const unsigned char *buffer, const unsigned int buffer_size,
+    const unsigned int safe_header_only, const file_recovery_t *file_recovery,
+    file_recovery_t *file_recovery_new);
+
 /*@
   @ requires \valid(file_recovery);
   @ requires \valid(file_recovery->handle);

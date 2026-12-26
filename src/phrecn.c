@@ -67,6 +67,7 @@
 #include "lang.h"
 #include "filegen.h"
 #include "photorec.h"
+#include "phreport.h"
 #include "sessionp.h"
 #include "phrecn.h"
 #include "json_out.h"
@@ -96,7 +97,7 @@ extern volatile sig_atomic_t need_to_stop;
 static int interface_cannot_create_file(void);
 
 #ifdef HAVE_NCURSES
-static void recovery_finished(disk_t *disk, const partition_t *partition, const unsigned int file_nbr, const char *recup_dir, const pstatus_t ind_stop)
+static void recovery_finished(disk_t *disk, const partition_t *partition, const unsigned int file_nbr, const char *recup_dir, const char *report_html, const pstatus_t ind_stop)
 {
   aff_copy(stdscr);
   wmove(stdscr,4,0);
@@ -113,11 +114,17 @@ static void recovery_finished(disk_t *disk, const partition_t *partition, const 
   {
     case PSTATUS_OK:
       wprintw(stdscr,"Recovery completed.");
-      if(file_nbr > 0)
+      if(report_html != NULL && report_html[0] != '\0')
       {
 	wmove(stdscr, 12, 0);
+	wclrtoeol(stdscr);
+	wprintw(stdscr, "Report: %s", report_html);
+      }
+      if(file_nbr > 0)
+      {
+	wmove(stdscr, 14, 0);
 	wprintw(stdscr, "You are welcome to donate to support and encourage further development");
-	wmove(stdscr, 13, 0);
+	wmove(stdscr, 15, 0);
 	wprintw(stdscr, "https://www.cgsecurity.org/wiki/Donation");
       }
       break;
@@ -291,6 +298,9 @@ int photorec(struct ph_param *params, const struct ph_options *options, alloc_da
   /*@ assert valid_read_string(params->recup_dir); */
   /* make the first recup_dir */
   params->dir_num=photorec_mkdir(params->recup_dir, params->dir_num);
+#ifndef DISABLED_FOR_FRAMAC
+  params->report=ph_report_create(params->recup_dir, params->dir_num, options->dedup, options->organize);
+#endif
 
 #ifdef ENABLE_DFXML
   /* Open the XML output file */
@@ -486,9 +496,16 @@ int photorec(struct ph_param *params, const struct ph_options *options, alloc_da
   info_list_search_space(list_search_space, NULL, params->disk->sector_size, options->keep_corrupted_file, options->verbose);
   /* Free memory */
   free_search_space(list_search_space);
+#ifndef DISABLED_FOR_FRAMAC
+  if(params->report != NULL)
+  {
+    const time_t end_t = time(NULL);
+    ph_report_finalize(params->report, params, options, end_t);
+  }
+#endif
 #ifdef HAVE_NCURSES
   if(params->cmd_run==NULL)
-    recovery_finished(params->disk, params->partition, params->file_nbr, params->recup_dir, ind_stop);
+    recovery_finished(params->disk, params->partition, params->file_nbr, params->recup_dir, ph_report_html_path(params->report), ind_stop);
 #endif
   if(options->json_output)
   {
@@ -502,6 +519,21 @@ int photorec(struct ph_param *params, const struct ph_options *options, alloc_da
     json_write_escaped_str(stdout, params->disk ? params->disk->device : NULL);
     fputs(",\n  \"recup_dir\": ", stdout);
     json_write_escaped_str(stdout, params->recup_dir);
+    if(params->report != NULL)
+    {
+      fputs(",\n  \"report_html\": ", stdout);
+      json_write_escaped_str(stdout, ph_report_html_path(params->report));
+      fputs(",\n  \"manifest_json\": ", stdout);
+      json_write_escaped_str(stdout, ph_report_manifest_path(params->report));
+      fputs(",\n  \"sha256sums\": ", stdout);
+      json_write_escaped_str(stdout, ph_report_sha256_path(params->report));
+      fprintf(stdout, ",\n  \"total_bytes\": %llu,\n  \"unique_files\": %u,\n  \"duplicates_found\": %u,\n  \"duplicates_removed\": %u,\n  \"bytes_saved\": %llu",
+              (unsigned long long)ph_report_total_bytes(params->report),
+              ph_report_unique_count(params->report),
+              ph_report_duplicate_count(params->report),
+              ph_report_removed_count(params->report),
+              (unsigned long long)ph_report_bytes_saved(params->report));
+    }
     fprintf(stdout, ",\n  \"blocksize\": %u,\n  \"files_recovered\": %u,\n  \"elapsed_sec\": %lld,\n  \"by_extension\": {",
             params->blocksize, params->file_nbr, elapsed);
     if(params->file_stats != NULL)
@@ -524,6 +556,10 @@ int photorec(struct ph_param *params, const struct ph_options *options, alloc_da
     fputs("}\n}\n", stdout);
     fflush(stdout);
   }
+#ifndef DISABLED_FOR_FRAMAC
+  ph_report_destroy(params->report);
+  params->report = NULL;
+#endif
   free(params->file_stats);
   params->file_stats=NULL;
   free_header_check();
@@ -537,7 +573,7 @@ int photorec(struct ph_param *params, const struct ph_options *options, alloc_da
 #ifdef HAVE_NCURSES
 void interface_options_photorec_ncurses(struct ph_options *options)
 {
-  unsigned int menu = 5;
+  unsigned int menu = 7;
   struct MenuItem menuOptions[]=
   {
     { 'P', NULL, "Check JPG files" },
@@ -545,6 +581,8 @@ void interface_options_photorec_ncurses(struct ph_options *options)
     { 'S',NULL,"Try to skip indirect block"},
     { 'E',NULL,"Provide additional controls"},
     { 'L',NULL,"Low memory"},
+    { 'D',NULL,"Remove exact SHA-256 duplicates"},
+    { 'O',NULL,"Sort into category/YYYY-MM folders"},
     { 'Q',"Quit","Return to main menu"},
     { 0, NULL, NULL }
   };
@@ -568,8 +606,10 @@ void interface_options_photorec_ncurses(struct ph_options *options)
     menuOptions[2].name=options->mode_ext2?"ext2/ext3 mode: Yes":"ext2/ext3 mode : No";
     menuOptions[3].name=options->expert?"Expert mode : Yes":"Expert mode : No";
     menuOptions[4].name=options->lowmem?"Low memory: Yes":"Low memory: No";
+    menuOptions[5].name=options->dedup?"Deduplicate : Yes":"Deduplicate : No";
+    menuOptions[6].name=options->organize?"Organize : Yes":"Organize : No";
     aff_copy(stdscr);
-    car=wmenuSelect_ext(stdscr, 23, INTER_OPTION_Y, INTER_OPTION_X, menuOptions, 0, "PKELQ", MENU_VERT|MENU_VERT_ARROW2VALID, &menu,&real_key);
+    car=wmenuSelect_ext(stdscr, 23, INTER_OPTION_Y, INTER_OPTION_X, menuOptions, 0, "PKSELDOQ", MENU_VERT|MENU_VERT_ARROW2VALID, &menu,&real_key);
     switch(car)
     {
       case 'p':
@@ -594,6 +634,14 @@ void interface_options_photorec_ncurses(struct ph_options *options)
       case 'l':
       case 'L':
 	options->lowmem=!options->lowmem;
+	break;
+      case 'd':
+      case 'D':
+	options->dedup=!options->dedup;
+	break;
+      case 'o':
+      case 'O':
+	options->organize=!options->organize;
 	break;
       case key_ESC:
       case 'q':

@@ -53,8 +53,7 @@ const file_hint_t file_hint_jsonlz4= {
   @*/
 static int header_check_jsonlz4(const unsigned char *buffer, const unsigned int buffer_size, const unsigned int safe_header_only, const file_recovery_t *file_recovery, file_recovery_t *file_recovery_new)
 {
-  const uint32_t *uncompressed_size=(const uint32_t *)&buffer[8];
-  const unsigned int size=le32(*uncompressed_size);
+  const unsigned int size=td_read_le32(&buffer[8]);
   if(size==0)
     return 0;
   reset_file_recovery(file_recovery_new);

@@ -59,6 +59,7 @@
 #include "dir.h"
 #include "filegen.h"
 #include "photorec.h"
+#include "phreport.h"
 #include "exfatp.h"
 #include "ext2p.h"
 #include "fatp.h"
@@ -710,6 +711,16 @@ static void file_finish_aux(file_recovery_t *file_recovery, struct ph_param *par
     /*@ assert \valid_function(file_recovery->file_rename); */
     file_recovery->file_rename(file_recovery);
   }
+  {
+    const int is_corrupted = (params->status==STATUS_EXT2_ON_SAVE_EVERYTHING ||
+                              params->status==STATUS_EXT2_OFF_SAVE_EVERYTHING);
+    if(params->report != NULL &&
+       ph_report_record_file(params->report, file_recovery, params, is_corrupted) != 0)
+    {
+      /* Exact duplicate removed by --dedup */
+      return;
+    }
+  }
   if((++params->file_nbr)%MAX_FILES_PER_DIR==0)
   {
     params->dir_num=photorec_mkdir(params->recup_dir, params->dir_num+1);
@@ -956,6 +967,7 @@ static void params_reset_aux(struct ph_param *params)
   params->real_start_time=time(NULL);
   params->dir_num=1;
   params->offset=PH_INVALID_OFFSET;
+  params->report=NULL;
   if(params->blocksize==0)
     params->blocksize=params->disk->sector_size;
   /*@ assert params->blocksize > 0; */

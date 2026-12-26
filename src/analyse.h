@@ -64,6 +64,7 @@ int search_type_2(const unsigned char *buffer, disk_t *disk_car,partition_t *par
   @ decreases 0;
   @*/
 int search_type_8(unsigned char *buffer, disk_t *disk_car,partition_t *partition,const int verbose, const int dump_ind);
+int search_type_8_buf(const unsigned char *buffer, disk_t *disk_car,partition_t *partition,const int verbose, const int dump_ind);
 
 /*@
   @ requires \valid(disk_car);
@@ -74,6 +75,7 @@ int search_type_8(unsigned char *buffer, disk_t *disk_car,partition_t *partition
   @ decreases 0;
   @*/
 int search_type_16(unsigned char *buffer, disk_t *disk_car,partition_t *partition,const int verbose, const int dump_ind);
+int search_type_16_buf(const unsigned char *buffer, const unsigned char *nvlist_hdr, disk_t *disk_car,partition_t *partition,const int verbose, const int dump_ind);
 
 /*@
   @ requires \valid(disk_car);
@@ -84,6 +86,7 @@ int search_type_16(unsigned char *buffer, disk_t *disk_car,partition_t *partitio
   @ decreases 0;
   @*/
 int search_type_64(unsigned char *buffer, disk_t *disk_car,partition_t *partition,const int verbose, const int dump_ind);
+int search_type_64_buf(const unsigned char *buffer, disk_t *disk_car,partition_t *partition,const int verbose, const int dump_ind);
 
 /*@
   @ requires \valid(disk_car);
@@ -94,6 +97,7 @@ int search_type_64(unsigned char *buffer, disk_t *disk_car,partition_t *partitio
   @ decreases 0;
   @*/
 int search_type_128(unsigned char *buffer, disk_t *disk_car,partition_t *partition,const int verbose, const int dump_ind);
+int search_type_128_buf(const unsigned char *buffer, disk_t *disk_car,partition_t *partition,const int verbose, const int dump_ind);
 
 /*@
   @ requires \valid(disk_car);
@@ -104,6 +108,7 @@ int search_type_128(unsigned char *buffer, disk_t *disk_car,partition_t *partiti
   @ decreases 0;
   @*/
 int search_type_2048(unsigned char *buffer, disk_t *disk_car,partition_t *partition,const int verbose, const int dump_ind);
+int search_type_2048_buf(const unsigned char *buffer, disk_t *disk_car,partition_t *partition,const int verbose, const int dump_ind);
 
 /*@
   @ requires \valid(disk);

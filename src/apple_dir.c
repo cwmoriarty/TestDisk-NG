@@ -429,12 +429,15 @@ static copy_file_t apple_copy_file(
   }
 
   /* Guard against damaged inodes reporting an astronomical sparse size on a small partition */
-  if (as->slice_size > 0 &&
-      max_size > as->slice_size * 16ULL && max_size > (256ULL << 20))
+  if (as->slice_size > 0ULL && as->slice_size <= UINT64_MAX / 64ULL)
   {
-    log_error("apple_copy_file: clamping implausible size %llu on %s\n",
-        (unsigned long long)max_size, dir_data->current_directory);
-    max_size = as->slice_size * 16ULL;
+    const uint64_t clamp_limit = as->slice_size * 64ULL;
+    if (max_size > clamp_limit && max_size > (256ULL << 20))
+    {
+      log_error("apple_copy_file: clamping implausible size %llu on %s\n",
+          (unsigned long long)max_size, dir_data->current_directory);
+      max_size = clamp_limit;
+    }
   }
 
   f_out = fopen_local(&new_file, dir_data->local_dir, dir_data->current_directory);

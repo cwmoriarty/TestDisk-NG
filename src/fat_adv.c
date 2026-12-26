@@ -2640,15 +2640,15 @@ int repair_FAT_table(disk_t *disk_car, partition_t *partition, const int verbose
           else
           {
             if((cluster&1)!=0)
-              next_cluster=le16((*((uint16_t*)&buffer_fat[fat_nbr][offset_o])))>>4;
+              next_cluster=td_read_le16(&buffer_fat[fat_nbr][offset_o])>>4;
             else
-              next_cluster=le16(*((uint16_t*)&buffer_fat[fat_nbr][offset_o]))&0x0FFF;
+              next_cluster=td_read_le16(&buffer_fat[fat_nbr][offset_o])&0x0FFF;
             if(next_cluster<0x0FF7 && (next_cluster==1 || next_cluster>no_of_cluster+1))
             {
               if((cluster&1)!=0)
-                *((uint16_t*)&buffer_fat[fat_nbr][offset_o])=le16((FAT12_EOC<<4)|(le16((*((uint16_t*)&buffer_fat[fat_nbr][offset_o])))&0x0F));
+                td_write_le16(&buffer_fat[fat_nbr][offset_o], (uint16_t)((FAT12_EOC<<4)|(td_read_le16(&buffer_fat[fat_nbr][offset_o])&0x0F)));
               else
-                *((uint16_t*)&buffer_fat[fat_nbr][offset_o])=le16(FAT12_EOC     |(le16((*((uint16_t*)&buffer_fat[fat_nbr][offset_o])))&0xF000));
+                td_write_le16(&buffer_fat[fat_nbr][offset_o], (uint16_t)(FAT12_EOC     |(td_read_le16(&buffer_fat[fat_nbr][offset_o])&0xF000)));
               fat_status[fat_nbr]=FAT_CORRUPTED;
             }
           }

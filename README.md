@@ -26,7 +26,7 @@ brew install cwmoriarty/tap/testdisk-ng
 ### Prebuilt Binaries
 Download the archive for macOS (`arm64`) or Linux (`x86_64`) from [Releases](https://github.com/cwmoriarty/TestDisk-NG/releases/latest):
 ```bash
-tar -xzf testdisk-ng-v7.8.1-ng-macos-arm64.tar.gz
+tar -xzf testdisk-ng-v7.9.0-ng-macos-arm64.tar.gz
 sudo ./bin/testdisk-ng
 ```
 
@@ -38,9 +38,9 @@ sudo ./bin/testdisk-ng
 
 ## What It Recovers
 
-- **Apple Drives & Time Machine (`apple-explorer` v0.4.3):** Browse and copy files from Classic HFS, HFS+/HFSX (including `Backups.backupdb` folders), and APFS volumes (including `/Snapshots` and `/Backups` timelines and LZFSE decompression).
+- **Apple Drives & Time Machine (`apple-explorer` v0.4.4):** Browse and copy files from Classic HFS, HFS+/HFSX (including `Backups.backupdb` and Alternate Volume Header recovery), and APFS volumes (with cached OMAP/B-tree lookups, `/Snapshots` and `/Backups` timelines, stream-backed `decmpfs`, and LZFSE decompression).
 - **Linux, BSD, Flash & Pool Drives (`legacyfs` v0.7.1):** Browse and copy files from `Bcachefs`, `F2FS`, `OpenZFS` (with Zstd and RAID-Z2 Q-parity), multi-device `Btrfs` pools, `XFS`, `ReiserFS`, `UFS/UFS2`, `JFS`, `UDF`, `SquashFS`, `EROFS`, `ISO9660`, `CramFS`, `ROMFS`, `Minix`, and `SysV` partitions.
-- **Standard Partitions & File Carving:** `ext2/3/4`, `FAT`, `exFAT`, `NTFS`, plus `photorec-ng` carving across 300+ formats including `.dng`, `.cr2`, `.cr3`, `.braw`, `.avif`, `.jxl`, `.ivf`, `.zst`, and `.lz4`.
+- **Standard Partitions, Fast Carving & Forensic Reports:** `ext2/3/4`, `FAT`, `exFAT`, `NTFS`, plus multi-core `photorec-ng` carving across 480+ formats including `.dng`, `.cr2`, `.cr3`, `.braw`, `.avif`, `.jxl`, `.ivf`, `.zst`, and `.lz4`. Every recovery run writes an offline HTML recovery report (`recovery_report.html`), JSON inventory (`recovery_manifest.json`), and `SHA256SUMS.txt` checksums, with optional `--dedup` and `--organize`.
 
 ## Common Commands
 
@@ -48,9 +48,16 @@ sudo ./bin/testdisk-ng
 # Start interactive recovery
 sudo testdisk-ng
 
-# List disks and partitions (or add --json for machine-readable output)
+# List disks and partitions or run a headless partition scan as JSON
 sudo testdisk-ng /list
 sudo testdisk-ng --json /list
+testdisk-ng --json /cmd disk.img analyze,search
+
+# Carve deleted files with SHA-256 deduplication and category/date folders
+sudo photorec-ng --dedup --organize
+
+# Identify file types in a folder as JSON
+fidentify --json --check ./recovered/
 
 # Save a manual safety snapshot before making changes
 sudo testdisk-ng --snapshot /dev/rdisk2 "Pre-repair backup"

@@ -73,9 +73,9 @@ static void fat12_remove_used_space(disk_t *disk,const partition_t *partition, a
       }
     }
     if((cluster&1)!=0)
-      next_cluster=le16((*((uint16_t*)&buffer[offset_o])))>>4;
+      next_cluster=td_read_le16(&buffer[offset_o])>>4;
     else
-      next_cluster=le16(*((uint16_t*)&buffer[offset_o]))&0x0FFF;
+      next_cluster=td_read_le16(&buffer[offset_o])&0x0FFF;
     if(next_cluster!=0)
     {
       /* Not free */

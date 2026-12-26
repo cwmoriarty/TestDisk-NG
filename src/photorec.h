@@ -34,6 +34,8 @@ typedef enum photorec_status photorec_status_t;
 typedef enum { PSTATUS_OK=0, PSTATUS_STOP=1, PSTATUS_EACCES=2, PSTATUS_ENOSPC=3} pstatus_t;
 typedef enum { PFSTATUS_BAD=0, PFSTATUS_OK=1, PFSTATUS_OK_TRUNCATED=2} pfstatus_t;
 
+struct ph_report_ctx;
+
 struct ph_options
 {
   int paranoid;
@@ -41,6 +43,8 @@ struct ph_options
   unsigned int mode_ext2;
   unsigned int expert;
   unsigned int lowmem;
+  int dedup;
+  int organize;
   int verbose;
   int json_output;
   file_enable_t *list_file_format;
@@ -63,6 +67,7 @@ struct ph_param
   unsigned int file_nbr;
   file_stat_t *file_stats;
   uint64_t offset;
+  struct ph_report_ctx *report;
 };
 
 /*@

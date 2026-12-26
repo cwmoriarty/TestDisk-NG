@@ -171,10 +171,15 @@ pstatus_t photorec_progressbar(WINDOW *window, const unsigned int pass, struct p
 
     /* Row box_y + 2: Progress Bar & Speed */
     {
+      char spd_buf[32];
       int bar_w = inner_w - 42;
+      if(speed_mb_s >= 1024.0)
+        snprintf(spd_buf, sizeof(spd_buf), "%5.2f GB/s", speed_mb_s / 1024.0);
+      else
+        snprintf(spd_buf, sizeof(spd_buf), "%5.1f MB/s", speed_mb_s);
       if(bar_w < 6)
       {
-        snprintf(line_buf, sizeof(line_buf), "Progress: %5.1f%%  Speed: %5.1f MB/s", pct, speed_mb_s);
+        snprintf(line_buf, sizeof(line_buf), "Progress: %5.1f%%  Speed: %s", pct, spd_buf);
         mvwprintw(window, box_y + 2, 2, "%-*.*s", inner_w, inner_w, line_buf);
       }
       else
@@ -194,7 +199,7 @@ pstatus_t photorec_progressbar(WINDOW *window, const unsigned int pass, struct p
         for(b = filled + 1; b < bar_w; b++)
           waddch(window, ' ');
         if(has_colors()) wattroff(window, A_BOLD | COLOR_PAIR(3));
-        wprintw(window, "] %5.1f%%  Speed: %5.1f MB/s", pct, speed_mb_s);
+        wprintw(window, "] %5.1f%%  Speed: %s", pct, spd_buf);
       }
     }
 

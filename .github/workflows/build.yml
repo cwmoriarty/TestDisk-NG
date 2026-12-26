@@ -11,6 +11,9 @@ on:
 permissions:
   contents: read
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   build:
     name: Build (${{ matrix.name }})
@@ -78,7 +81,7 @@ jobs:
 
       - name: Package Release Archive
         run: |
-          VERSION_TAG="v7.8.1-ng"
+          VERSION_TAG="v7.9.0-ng"
           if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
             VERSION_TAG="${GITHUB_REF#refs/tags/}"
           fi

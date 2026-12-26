@@ -121,9 +121,8 @@ static unsigned int old_format_packet_length(const unsigned char *buf, unsigned 
       return (buf[1] << 8) | buf[2];
     case 2:
       {
-	const uint32_t *tmp32_ptr=(const uint32_t *)&buf[1];
 	*length_type=5;
-	return be32(*tmp32_ptr);
+	return td_read_be32(&buf[1]);
       }
     default:
       *length_type=1;
@@ -167,8 +166,7 @@ static unsigned int new_format_packet_length(const unsigned char *buf, unsigned 
   /* Five-Octet Body Length */
   if(buf0==255)
   {
-    const uint32_t *tmp32=(const uint32_t *)&buf[1];
-    const unsigned int tmp=be32(*tmp32);
+    const unsigned int tmp=td_read_be32(&buf[1]);
     *length_type=5;
     /*@ assert tmp <= 0xffffffff; */
     return tmp;
@@ -299,16 +297,17 @@ static unsigned int file_check_gpg_pubkey(FILE *handle, const uint64_t offset, c
 {
   int len2;
   char buffer[2];
-  const uint16_t *mpi2_ptr=(uint16_t *)&buffer;
+  uint16_t mpi2_val;
   if(my_fseek(handle, offset+tmp2, SEEK_SET) < 0 ||
       fread(buffer, sizeof(buffer), 1, handle) != 1)
     return 0;
 #ifdef __FRAMAC__
   Frama_C_make_unknown(&buffer, sizeof(buffer));
 #endif
-  len2=is_valid_mpi(*mpi2_ptr);
+  memcpy(&mpi2_val, buffer, sizeof(mpi2_val));
+  len2=is_valid_mpi(mpi2_val);
 #ifdef DEBUG_GPG
-  log_info(" data: [ %u bits]\n", be16(*mpi2_ptr));
+  log_info(" data: [ %u bits]\n", be16(mpi2_val));
 #endif
   if(len2 < 0)
     return 0;
@@ -409,9 +408,11 @@ static void file_check_gpg(file_recovery_t *file_recovery)
     {
       if(tag==OPENPGP_TAG_PUBKEY_ENC_SESSION_KEY)
       {
-	const uint16_t *mpi_ptr=(const uint16_t *)&buffer[i+1+8+1];
-	const int len=is_valid_mpi(*mpi_ptr);
+	uint16_t mpi_val;
+	int len;
 	const int pubkey_algo=buffer[i+1+8];
+	memcpy(&mpi_val, &buffer[i+1+8+1], sizeof(mpi_val));
+	len=is_valid_mpi(mpi_val);
 	/* uint8_t  version	must be 3
 	 * uint64_t pub_key_id
 	 * uint8_t  pub_key_algo

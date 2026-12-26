@@ -398,7 +398,7 @@
     <div class="wrap nav">
       <a class="brand" href="#">
         TestDisk-NG
-        <span class="version-pill">v7.8.0-ng</span>
+        <span class="version-pill">v7.9.0-ng</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="#features">Features</a>
@@ -425,7 +425,7 @@
           </div>
 
           <div class="cta-row">
-            <a class="btn btn-primary" href="https://github.com/cwmoriarty/TestDisk-NG/releases/latest">Download v7.8.0-ng</a>
+            <a class="btn btn-primary" href="https://github.com/cwmoriarty/TestDisk-NG/releases/latest">Download v7.9.0-ng</a>
             <a class="btn btn-secondary" href="https://github.com/cwmoriarty/TestDisk-NG">View Source on GitHub</a>
           </div>
         </div>
@@ -436,7 +436,7 @@
             <span>sudo testdisk-ng</span>
             <span>macOS / Linux</span>
           </div>
-          <pre class="term-body"><span class="t-accent">TestDisk-NG 7.8.0</span>  <span class="t-muted">|  Media Selection  |  root</span>
+          <pre class="term-body"><span class="t-accent">TestDisk-NG 7.9.0</span>  <span class="t-muted">|  Media Selection  |  root</span>
 <span class="t-muted">────────────────────────────────────────────────────</span>
 <span class="t-sel">&gt; [NVMe] /dev/rdisk0    1.0 TB  APPLE SSD AP1024R</span>
   [USB ] /dev/rdisk4    4.0 TB  External Backup
@@ -474,17 +474,17 @@
 
           <article class="card">
             <h3>PhotoRec-NG Carving <span class="tag">480+ types</span></h3>
-            <p>Recover lost photos, RAW images (DNG, CR2, CR3, ARW, NEF), videos, and documents with metadata-based file naming.</p>
+            <p>Multi-core signature scanning across 480+ formats including RAW photos (DNG, CR2, CR3, ARW, NEF), video, and documents with optional <code>--dedup</code> and <code>--organize</code>.</p>
           </article>
 
           <article class="card">
-            <h3>Hardware &amp; S.M.A.R.T. <span class="tag">live</span></h3>
-            <p>Inspect bus type, logical sector size, partition maps, and controller S.M.A.R.T. status right in the drive list.</p>
+            <h3>Forensic Recovery Dossier <span class="tag">HTML + SHA-256</span></h3>
+            <p>Every PhotoRec-NG run writes an offline searchable HTML report with image gallery, CSV export, JSON manifest, and <code>SHA256SUMS.txt</code> checksums.</p>
           </article>
 
           <article class="card">
-            <h3>Bad-Sector Protection <span class="tag">resilient</span></h3>
-            <p>Tracks consecutive read errors so failing drives log bad blocks cleanly instead of locking up your recovery session.</p>
+            <h3>Hardware, S.M.A.R.T. &amp; Bad Blocks <span class="tag">resilient</span></h3>
+            <p>Inspect bus type, logical sector size, and controller S.M.A.R.T. health in the drive list while logging read errors cleanly without locking up.</p>
           </article>
         </div>
       </div>
@@ -510,8 +510,8 @@ sudo testdisk-ng /list</pre>
           </div>
 
           <div class="step-card">
-            <h3>3. Carve lost files with PhotoRec-NG</h3>
-            <pre>sudo photorec-ng</pre>
+            <h3>3. Carve, deduplicate &amp; generate report</h3>
+            <pre>sudo photorec-ng --dedup --organize</pre>
           </div>
 
           <div class="step-card">

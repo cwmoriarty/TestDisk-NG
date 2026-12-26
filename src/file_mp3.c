@@ -191,13 +191,11 @@ static unsigned int search_MMT(const unsigned char *buffer, const unsigned int i
   }
   {
     const unsigned int tmp=i+size;
-    const uint32_t *image_size_ptr;
     uint32_t image_size;
     if(tmp+8>buffer_size)
       return 0;
     /*@ assert tmp + 8 <= buffer_size; */
-    image_size_ptr = (const uint32_t *)&buffer[tmp+4];
-    image_size = le32(*image_size_ptr);
+    image_size = td_read_le32(&buffer[tmp+4]);
     /* Check if the image size */
     if(image_size > buffer_size)
       return 0;

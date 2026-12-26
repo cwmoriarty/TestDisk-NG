@@ -67,8 +67,7 @@ static data_check_t data_check_flac_metadata(const unsigned char *buffer, const 
   {
     const unsigned int i=file_recovery->calculated_file_size + buffer_size/2 - file_recovery->file_size;
     /*@ assert 0 <= i < buffer_size - 4; */
-    const uint32_t *p32=(const uint32_t *)&buffer[i];
-    const uint32_t size=be32(*p32)&0x00ffffff;
+    const uint32_t size=td_read_be32(&buffer[i])&0x00ffffff;
 #ifdef DEBUG_FLAC
     log_info("data_check_flac_metadata calculated_file_size=0x%llx: 0x%02x\n",
 	(long long unsigned)file_recovery->calculated_file_size, buffer[i]);
@@ -95,8 +94,7 @@ static data_check_t data_check_flac_metadata(const unsigned char *buffer, const 
   @*/
 static int header_check_flac(const unsigned char *buffer, const unsigned int buffer_size, const unsigned int safe_header_only, const file_recovery_t *file_recovery, file_recovery_t *file_recovery_new)
 {
-  const uint32_t *p32=(const uint32_t *)&buffer[4];
-  const uint32_t size=be32(*p32)&0x00ffffff;
+  const uint32_t size=td_read_be32(&buffer[4])&0x00ffffff;
   reset_file_recovery(file_recovery_new);
 #ifdef DJGPP
   file_recovery_new->extension="flc";
