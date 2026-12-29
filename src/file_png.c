@@ -45,6 +45,7 @@
 #include "filegen.h"
 
 extern const file_hint_t file_hint_doc;
+extern const file_hint_t file_hint_mov;
 
 /*@ requires valid_register_header_check(file_stat); */
 static void register_header_check_png(file_stat_t *file_stat);
@@ -198,6 +199,11 @@ static data_check_t data_check_mng(const unsigned char *buffer, const unsigned i
     /*@ assert 0 <= i <= buffer_size - 8 ; */
     const struct png_chunk *chunk=(const struct png_chunk *)&buffer[i];
     const uint32_t length=be32(chunk->length);
+    if(length > 0x7FFFFFFFU)
+    {
+      file_recovery->offset_error=file_recovery->calculated_file_size;
+      return DC_ERROR;
+    }
     if(memcmp(&buffer[i+4], mng_footer, sizeof(mng_footer))==0)
     {
       file_recovery->calculated_file_size+=(uint64_t)12 + length;
@@ -238,6 +244,11 @@ static data_check_t data_check_png(const unsigned char *buffer, const unsigned i
     /*@ assert 0 <= i <= buffer_size - 8 ; */
     const struct png_chunk *chunk=(const struct png_chunk *)&buffer[i];
     const uint32_t length=be32(chunk->length);
+    if(length > 0x7FFFFFFFU)
+    {
+      file_recovery->offset_error=file_recovery->calculated_file_size;
+      return DC_ERROR;
+    }
     if(memcmp(&buffer[i+4], "IEND", 4)==0)
     {
       file_recovery->calculated_file_size+=(uint64_t)12 + length;
@@ -460,6 +471,15 @@ static int header_check_png(const unsigned char *buffer, const unsigned int buff
   {
     if(header_ignored_adv(file_recovery, file_recovery_new)==0)
       return 0;
+  }
+  /* Don't split active MOV/MP4/HEIC/CR3 containers on embedded PNG cover art/thumbnails */
+  if(file_recovery->file_stat!=NULL &&
+      file_recovery->file_check!=NULL &&
+      file_recovery->file_stat->file_hint==&file_hint_mov &&
+      file_recovery->file_size < file_recovery->calculated_file_size)
+  {
+    header_ignored(file_recovery_new);
+    return 0;
   }
 #endif
   reset_file_recovery(file_recovery_new);

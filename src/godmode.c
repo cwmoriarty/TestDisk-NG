@@ -395,10 +395,10 @@ static void hint_insert(uint64_t *tab, const uint64_t offset, unsigned int *tab_
     for(i=0;i<*tab_nbr && tab[i]<offset;i++);
     if(i<*tab_nbr && tab[i]==offset)
       return;
-    (*tab_nbr)++;
     for(j=*tab_nbr;j>i;j--)
       tab[j]=tab[j-1];
     tab[i]=offset;
+    (*tab_nbr)++;
   }
 }
 
@@ -845,7 +845,7 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
             scan_win_off = search_location;
             scan_win_len = (unsigned int)got;
             scan_win_valid = 1;
-            scan_win_all_zero = td_mem_is_zero(scan_win, scan_win_len);
+            scan_win_all_zero = td_mem_is_zero(scan_win, scan_win_len) || td_mem_is_ff(scan_win, scan_win_len);
             scan_cand_valid = 0;
             if(!scan_win_all_zero && scan_cand != NULL && disk_car->sector_size > 0)
             {
@@ -899,6 +899,16 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
           wptr = scan_win + (size_t)(search_location - scan_win_off);
         }
       }
+    }
+    if(disk_car->io_fatal_errno != 0)
+    {
+      const char *dev = (disk_car->device != NULL) ? disk_car->device : "drive";
+      log_error("[DEVICE DISCONNECTED] Aborting partition search on %s (errno=%d: %s).\n",
+                dev, disk_car->io_fatal_errno, strerror(disk_car->io_fatal_errno));
+      fprintf(stderr, "Error: Source device '%s' disconnected or became unreadable (%s). Aborting search.\n",
+              dev, strerror(disk_car->io_fatal_errno));
+      ind_stop = INDSTOP_QUIT;
+      break;
     }
     if(disk_car->consecutive_read_errors >= (int)io_err_warn_next || io_failed_reads >= io_err_warn_next)
     {

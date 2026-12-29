@@ -33,7 +33,7 @@ write fidentify.log in the current directory
 .B +\fIfile_format\fP
 restrict identification to a specific signature family extension
 .TP
-.B \-\-version
+.B \-\-version, \-V
 print version and compiled library details
 .TP
 .B \-\-help, \-h

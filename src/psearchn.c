@@ -73,6 +73,8 @@
 #endif
 #include "psearchn.h"
 #include "photorec_check_header.h"
+
+extern const file_hint_t file_hint_mov;
 #include <signal.h>
 #if defined(HAVE_PTHREAD) && !defined(DISABLED_FOR_FRAMAC)
 #include <pthread.h>
@@ -88,6 +90,7 @@ typedef struct {
   unsigned int read_size;
   unsigned int buffer_size;
   unsigned int nblocks;
+  unsigned char *raw[2];
   unsigned char *buf[2];
   uint8_t *cand_flags[2];
   int all_zero[2];
@@ -172,8 +175,27 @@ static void ph_reader_init(ph_reader_t *r, disk_t *disk,
   r->read_size = read_size;
   r->buffer_size = blocksize + io_read_size;
   r->nblocks = ((io_read_size - read_size) / blocksize) + 1U;
-  r->buf[0] = (unsigned char *)MALLOC(r->buffer_size);
-  r->buf[1] = (unsigned char *)MALLOC(r->buffer_size);
+  {
+    const unsigned int pad = (blocksize < 4096U) ? 4096U : ((blocksize + 4095U) & ~4095U);
+    const size_t alloc_sz = (size_t)pad + (size_t)io_read_size;
+    int s;
+    for(s = 0; s < 2; s++)
+    {
+      void *aligned_p = NULL;
+#if defined(_POSIX_VERSION) && _POSIX_VERSION >= 200112L && !defined(__MINGW32__) && !defined(DJGPP)
+      if(posix_memalign(&aligned_p, 4096U, alloc_sz) == 0 && aligned_p != NULL)
+      {
+        memset(aligned_p, 0, alloc_sz);
+        r->raw[s] = (unsigned char *)aligned_p;
+      }
+      else
+#endif
+      {
+        r->raw[s] = (unsigned char *)MALLOC(alloc_sz);
+      }
+      r->buf[s] = r->raw[s] + (pad - blocksize);
+    }
+  }
   r->cand_flags[0] = (uint8_t *)MALLOC(r->nblocks);
   r->cand_flags[1] = (uint8_t *)MALLOC(r->nblocks);
   r->active = 0;
@@ -317,10 +339,12 @@ static void ph_reader_destroy(ph_reader_t *r)
     r->use_thread = 0;
   }
 #endif
-  free(r->buf[0]);
-  free(r->buf[1]);
+  free(r->raw[0]);
+  free(r->raw[1]);
   free(r->cand_flags[0]);
   free(r->cand_flags[1]);
+  r->raw[0] = NULL;
+  r->raw[1] = NULL;
   r->buf[0] = NULL;
   r->buf[1] = NULL;
   r->cand_flags[0] = NULL;
@@ -411,6 +435,18 @@ pstatus_t ph_check_io_health(struct ph_param *params, uint64_t bad_sec,
   if(want > 0u && (read_ret < 0 || (unsigned int)read_ret < want))
     params->io_failed_reads++;
 
+  if(params->disk != NULL && params->disk->io_fatal_errno != 0)
+  {
+    const char *dev = (params->disk->device != NULL) ? params->disk->device : "drive";
+    log_error("[DEVICE DISCONNECTED] Stopping scan on %s (errno=%d: %s).\n",
+              dev, params->disk->io_fatal_errno, strerror(params->disk->io_fatal_errno));
+    fprintf(stderr, "Error: Source device '%s' disconnected or became unreadable (%s). Stopping scan.\n",
+            dev, strerror(params->disk->io_fatal_errno));
+    params->offset = offset;
+    params->io_user_aborted = 1;
+    return PSTATUS_STOP;
+  }
+
   if(params->io_err_warn_next == 0u)
     params->io_err_warn_next = 16u;
   if(consec_err >= params->io_err_warn_next || params->io_failed_reads >= params->io_err_warn_next)
@@ -423,6 +459,14 @@ pstatus_t ph_check_io_health(struct ph_param *params, uint64_t bad_sec,
     params->io_err_warn_next = (params->io_err_warn_next < 256u)
         ? (params->io_err_warn_next * 4u)
         : (params->io_err_warn_next + 256u);
+    if(params->cmd_run != NULL && consec_err >= 512u)
+    {
+      fprintf(stderr, "Error: Aborting scan after %u consecutive I/O read errors on '%s'. "
+                      "Image the failing drive first with GNU ddrescue.\n", consec_err, dev);
+      params->offset = offset;
+      params->io_user_aborted = 1;
+      return PSTATUS_STOP;
+    }
 #ifdef HAVE_NCURSES
     if(params->cmd_run == NULL)
     {
@@ -586,7 +630,7 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
   if(options->verbose > 0)
     info_list_search_space(list_search_space, current_search_space, params->disk->sector_size, 0, options->verbose);
 #ifndef DISABLED_FOR_FRAMAC
-  if(options->verbose > 1)
+  if(options->verbose > 1 && params->partition != NULL)
   {
     log_verbose("Reading sector %10llu/%llu\n",
 	(unsigned long long)((offset-params->partition->part_offset)/params->disk->sector_size),
@@ -716,6 +760,93 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
       }
       else
       {
+	unsigned int batch_run = 1U;
+	if(ind_stop == PSTATUS_OK &&
+	   file_recovery.handle != NULL &&
+	   params->status != STATUS_EXT2_ON &&
+	   params->status != STATUS_EXT2_ON_SAVE_EVERYTHING &&
+	   (file_recovery.data_check == &data_check_size ||
+	    (file_recovery.file_stat->file_hint == &file_hint_mov && file_recovery.data_check != NULL)) &&
+	   file_recovery.calculated_file_size > file_recovery.file_size + (uint64_t)blocksize * 2ULL &&
+	   blk_idx + 1U < chunk_nblocks &&
+	   offset <= current_search_space->end)
+	{
+	  const uint64_t span_blocks = ((current_search_space->end - offset) + 1ULL) / (uint64_t)blocksize;
+	  const uint64_t calc_blocks = (file_recovery.calculated_file_size - 1ULL - file_recovery.file_size) / (uint64_t)blocksize;
+	  unsigned int max_run = chunk_nblocks - blk_idx;
+	  const unsigned int cap_blocks = (blocksize < 1048576U) ? (1048576U / blocksize) : 1U;
+	  if(max_run > cap_blocks)
+	    max_run = cap_blocks;
+	  if(span_blocks < (uint64_t)max_run)
+	    max_run = (unsigned int)span_blocks;
+	  if(calc_blocks < (uint64_t)max_run)
+	    max_run = (unsigned int)calc_blocks;
+	  if(file_recovery.file_stat->file_hint->max_filesize > 0)
+	  {
+	    if(file_recovery.file_size + (uint64_t)blocksize >= file_recovery.file_stat->file_hint->max_filesize)
+	      max_run = 1U;
+	    else
+	    {
+	      const uint64_t mf_blocks = (file_recovery.file_stat->file_hint->max_filesize - 1ULL - file_recovery.file_size) / (uint64_t)blocksize;
+	      if(mf_blocks < (uint64_t)max_run)
+	        max_run = (unsigned int)mf_blocks;
+	    }
+	  }
+	  if(is_fat(params->partition))
+	  {
+	    if(file_recovery.file_size + (uint64_t)blocksize * 2ULL >= PHOTOREC_MAX_SIZE_32)
+	      max_run = 1U;
+	    else
+	    {
+	      const uint64_t fat_blocks = (PHOTOREC_MAX_SIZE_32 - (uint64_t)blocksize - 1ULL - file_recovery.file_size) / (uint64_t)blocksize;
+	      if(fat_blocks < (uint64_t)max_run)
+	        max_run = (unsigned int)fat_blocks;
+	    }
+	  }
+	  if(max_run > 1U)
+	  {
+	    if(chunk_all_zero)
+	    {
+	      batch_run = max_run;
+	    }
+	    else
+	    {
+	      while(batch_run < max_run && cand_flags[blk_idx + batch_run] == 0)
+	        batch_run++;
+	    }
+	  }
+	}
+	if(batch_run > 1U)
+	{
+	  const uint64_t run_bytes = (uint64_t)batch_run * (uint64_t)blocksize;
+	  if(fwrite(buffer, blocksize, batch_run, file_recovery.handle) < batch_run)
+	  {
+#ifndef DISABLED_FOR_FRAMAC
+	    log_critical("Cannot write to file %s after %llu bytes: %s\n", file_recovery.filename, (long long unsigned)file_recovery.file_size, strerror(errno));
+#endif
+	    if(errno == EFBIG)
+	    {
+	      data_check_status = DC_STOP;
+	    }
+	    else
+	    {
+	      ind_stop = PSTATUS_ENOSPC;
+	      params->offset = file_recovery.location.start;
+	    }
+	  }
+	  if(ind_stop == PSTATUS_OK && data_check_status != DC_STOP)
+	  {
+	    old_offset = offset + run_bytes - (uint64_t)blocksize;
+	    file_block_append(&file_recovery, list_search_space, &current_search_space, &offset, (unsigned int)run_bytes, 1);
+	    file_recovery.file_size += run_bytes;
+	    data_check_status = DC_CONTINUE;
+	    buffer += run_bytes - (uint64_t)blocksize;
+	    buffer_olddata += run_bytes - (uint64_t)blocksize;
+	    blk_idx += batch_run - 1U;
+	  }
+	}
+	else
+	{
 	if(file_recovery.handle!=NULL)
 	{
 	  if(fwrite(buffer,blocksize,1,file_recovery.handle)<1)
@@ -754,6 +885,7 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 	  }
 #endif
 	}
+	}
       }
       if(data_check_status!=DC_STOP && data_check_status!=DC_ERROR && file_recovery.file_stat->file_hint->max_filesize>0 && file_recovery.file_size>=file_recovery.file_stat->file_hint->max_filesize)
       {
@@ -776,9 +908,21 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 	if(data_check_status==DC_ERROR)
 	  file_recovery.file_size=0;
 	file_recovered=file_finish2(&file_recovery, params, options->paranoid, list_search_space);
+	if(params->enospc_hit != 0)
+	{
+	  params->enospc_hit = 0;
+	  ind_stop = PSTATUS_ENOSPC;
+	  params->offset = file_recovery.location.start;
+	}
 	if(options->lowmem > 0)
 	  forget(list_search_space,current_search_space);
       }
+    }
+    if(params->enospc_hit != 0)
+    {
+      params->enospc_hit = 0;
+      ind_stop = PSTATUS_ENOSPC;
+      params->offset = offset;
     }
     if(ind_stop!=PSTATUS_OK)
     {
@@ -841,6 +985,15 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
       log_trace("End of media\n");
 #endif
       file_recovered=file_finish2(&file_recovery, params, options->paranoid, list_search_space);
+      if(params->enospc_hit != 0)
+      {
+        params->enospc_hit = 0;
+        ind_stop = PSTATUS_ENOSPC;
+        params->offset = file_recovery.location.start;
+        ph_reader_destroy(&reader);
+        free(write_buf);
+        return ind_stop;
+      }
       if(file_recovered!=PFSTATUS_BAD)
 	get_prev_location_smart(list_search_space, &current_search_space, &offset, file_recovery.location.start);
       if(options->lowmem > 0)

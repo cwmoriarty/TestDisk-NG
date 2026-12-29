@@ -127,8 +127,8 @@ static int align_pwrite(int (*fnct_pread)(const disk_t *disk_car, void *buf, con
     /*@ assert valid_disk(disk_car); */
     if(fnct_pread(disk_car, disk_car->wbuffer, count_new, offset_new/disk_car->sector_size*disk_car->sector_size)<0)
     {
-      log_error("read failed but trying to write anyway");
-      memset(disk_car->wbuffer,0, disk_car->wbuffer_size);
+      log_error("align_pwrite: pre-read failed for read-modify-write; aborting write to prevent sector corruption\n");
+      return -1;
     }
     memcpy((char*)disk_car->wbuffer+(offset_new%disk_car->sector_size),buf,count);
     tmp=fnct_pwrite(disk_car, disk_car->wbuffer, count_new, offset_new/disk_car->sector_size*disk_car->sector_size);

@@ -45,6 +45,7 @@
 
 #if !defined(SINGLE_FORMAT) || defined(SINGLE_FORMAT_jpg)
 extern const file_hint_t file_hint_jpg;
+extern const file_hint_t file_hint_mov;
 #endif
 extern const file_hint_t file_hint_tiff;
 static const char *extension_3fr="3fr";
@@ -412,7 +413,7 @@ static uint64_t file_check_tiff_be_aux_next(file_recovery_t *fr, const unsigned 
     /*@ assert \valid(fr->handle); */
     /*@ assert \valid_read(&fr->extension); */
     /*@ assert valid_read_string(fr->extension); */
-    return file_check_tiff_be_aux(fr, next_diroff, depth+1, count+1);
+    return file_check_tiff_be_aux(fr, next_diroff, depth, count+1);
   }
 }
 
@@ -463,7 +464,7 @@ static uint64_t file_check_tiff_be_aux(file_recovery_t *fr, const uint32_t tiff_
 #endif
   if(depth>4)
     return TIFF_ERROR;
-  if(count>16)
+  if(count>64)
     return TIFF_ERROR;
   if(tiff_diroff < sizeof(TIFFHeader))
     return TIFF_ERROR;
@@ -537,13 +538,10 @@ static uint64_t file_check_tiff_be_aux(file_recovery_t *fr, const uint32_t tiff_
 	(long unsigned)val);
 #endif
     if(tdir_tag_old > tdir_tag)
-    { /* Entries must be sorted by tag */
-      if(sorted_tag_error > 0)
-      {
-	return TIFF_ERROR;
-      }
-      else
-	sorted_tag_error=1;
+    { /* Some cameras emit unsorted IFD tags */
+      sorted_tag_error++;
+      if(sorted_tag_error > 64U)
+        return TIFF_ERROR;
     }
     if(val>4)
     {
@@ -570,6 +568,8 @@ static uint64_t file_check_tiff_be_aux(file_recovery_t *fr, const uint32_t tiff_
 	case TIFFTAG_TILEOFFSETS:	tile_offsets=tmp;	break;
 	case TIFFTAG_EXIFIFD:
 	case TIFFTAG_KODAKIFD:
+	case 0x8825: /* GPSInfoIFD */
+	case 0xA005: /* InteropIFD */
 	  {
 	    /*@ assert \valid(fr); */
 	    /*@ assert valid_file_recovery(fr); */
@@ -582,7 +582,11 @@ static uint64_t file_check_tiff_be_aux(file_recovery_t *fr, const uint32_t tiff_
 	    /*@ assert \valid_read(&fr->extension); */
 	    /*@ assert valid_read_string(fr->extension); */
 	    if(new_offset==TIFF_ERROR)
+	    {
+	      if(tdir_tag == 0x8825 || tdir_tag == 0xA005)
+	        break;
 	      return TIFF_ERROR;
+	    }
 	    if(max_offset < new_offset)
 	      max_offset=new_offset;
 	  }
@@ -763,18 +767,13 @@ static void file_check_tiff_be(file_recovery_t *fr)
 #endif
   if(fr->file_size < calculated_file_size || calculated_file_size==0 || calculated_file_size==TIFF_ERROR)
     fr->file_size=0;
-    /* PhotoRec isn't yet capable to find the correct filesize for
-     * Sony arw and dng,
-     * Panasonic raw/rw2,
-     * Minolta tif
-     * Sony sr2
-     * so don't truncate them */
   else if(strcmp(fr->extension,"cr2")==0 ||
       strcmp(fr->extension,"dcr")==0 ||
+      strcmp(fr->extension,"dng")==0 ||
       strcmp(fr->extension,"nef")==0 ||
       strcmp(fr->extension,"orf")==0 ||
       strcmp(fr->extension,"pef")==0 ||
-      (strcmp(fr->extension,"tif")==0 && calculated_file_size>1024*1024*1024) ||
+      strcmp(fr->extension,"tif")==0 ||
       strcmp(fr->extension,"wdp")==0)
     fr->file_size=calculated_file_size;
 }
@@ -809,6 +808,17 @@ int header_check_tiff_be(const unsigned char *buffer, const unsigned int buffer_
   {
     if(header_ignored_adv(file_recovery, file_recovery_new)==0)
       return 0;
+  }
+#endif
+#if !defined(SINGLE_FORMAT)
+  /* Don't split active MOV/MP4/HEIC/CR3 containers on embedded Exif/CMT TIFF blocks */
+  if(file_recovery->file_stat!=NULL &&
+      file_recovery->file_check!=NULL &&
+      file_recovery->file_stat->file_hint==&file_hint_mov &&
+      file_recovery->file_size < file_recovery->calculated_file_size)
+  {
+    header_ignored(file_recovery_new);
+    return 0;
   }
 #endif
   reset_file_recovery(file_recovery_new);

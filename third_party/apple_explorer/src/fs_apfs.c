@@ -21,7 +21,7 @@
 #define APFS_PROTECTION_CLASS_F      6U
 #define APFS_CRYPTO_SW_ID            4ULL
 
-#define APFS_NODE_CACHE_SLOTS        64U
+#define APFS_NODE_CACHE_SLOTS        512U
 #define APFS_CRYPTO_CACHE_SLOTS      16U
 
 typedef struct {
@@ -339,14 +339,15 @@ static int unwrap_apfs_filevault_vek(
     uint8_t out_vek[32]
 ) {
     if (!password || !password[0]) return -EACCES;
-    if (ap->nx_keybag_paddr == 0 || ap->nx_keybag_blocks == 0 || ap->nx_keybag_blocks > 64ULL) {
+    if (ap->nx_keybag_paddr == 0 || ap->nx_keybag_blocks == 0 || ap->nx_keybag_blocks > 64ULL ||
+        ap->block_size == 0 || ap->nx_keybag_paddr > UINT64_MAX / (uint64_t)ap->block_size) {
         return -ENOENT;
     }
 
     size_t kb_bytes = (size_t)ap->nx_keybag_blocks * ap->block_size;
     uint8_t *ckb = (uint8_t *)malloc(kb_bytes);
     if (!ckb) return -ENOMEM;
-    if (aex_slice_read(&ap->slice, ap->nx_keybag_paddr * ap->block_size, kb_bytes, ckb) != 0) {
+    if (aex_slice_read(&ap->slice, ap->nx_keybag_paddr * (uint64_t)ap->block_size, kb_bytes, ckb) != 0) {
         free(ckb);
         return -EIO;
     }
@@ -401,7 +402,7 @@ static int unwrap_apfs_filevault_vek(
                     wrapped_vek_len = 40U;
                     memcpy(wrapped_vek, found_wvek, 40U);
                 } else {
-                    size_t woff = (eklen > 40U && edata[eklen - 42U] == 0x04U && edata[eklen - 41U] == 40U) ? (eklen - 40U) : 0U;
+                    size_t woff = (eklen >= 42U && edata[eklen - 42U] == 0x04U && edata[eklen - 41U] == 40U) ? (eklen - 40U) : 0U;
                     wrapped_vek_len = (woff > 0) ? 40U : eklen;
                     memcpy(wrapped_vek, edata + woff, wrapped_vek_len);
                 }
@@ -415,7 +416,8 @@ static int unwrap_apfs_filevault_vek(
     aex_secure_zero(ckb, kb_bytes);
     free(ckb);
 
-    if (wrapped_vek_len < 24U || recs_paddr == 0 || recs_blocks == 0 || recs_blocks > 64ULL) {
+    if (wrapped_vek_len < 24U || recs_paddr == 0 || recs_blocks == 0 || recs_blocks > 64ULL ||
+        ap->block_size == 0 || recs_paddr > UINT64_MAX / (uint64_t)ap->block_size) {
         aex_secure_zero(wrapped_vek, sizeof(wrapped_vek));
         return -ENOENT;
     }
@@ -426,7 +428,7 @@ static int unwrap_apfs_filevault_vek(
         aex_secure_zero(wrapped_vek, sizeof(wrapped_vek));
         return -ENOMEM;
     }
-    if (aex_slice_read(&ap->slice, recs_paddr * ap->block_size, rbytes, vkb) != 0) {
+    if (aex_slice_read(&ap->slice, recs_paddr * (uint64_t)ap->block_size, rbytes, vkb) != 0) {
         aex_secure_zero(vkb, rbytes);
         free(vkb);
         aex_secure_zero(wrapped_vek, sizeof(wrapped_vek));
@@ -1061,14 +1063,22 @@ static int read_extent_cb(
     } else {
         uint64_t byte_in_ext = ov_start - log_off;
         uint32_t bsz = er->ap->block_size;
+        if (bsz == 0) { er->err = -EIO; return 1; }
         uint64_t first_b = byte_in_ext / bsz;
         uint64_t last_b = (byte_in_ext + ov_len - 1ULL) / bsz;
         uint64_t nblks64 = last_b - first_b + 1ULL;
         if (nblks64 > (64ULL << 20) / bsz) { er->err = -ENOMEM; return 1; }
+        if (phys_blk > UINT64_MAX - first_b || (phys_blk + first_b) > UINT64_MAX / (uint64_t)bsz) {
+            er->err = -EIO;
+            return 1;
+        }
         size_t nblks = (size_t)nblks64;
-        uint8_t *tmp = (uint8_t *)malloc(nblks * bsz);
+        uint64_t phys_off = (phys_blk + first_b) * (uint64_t)bsz;
+        size_t raw_bytes = nblks * (size_t)bsz;
+        int direct = ((byte_in_ext % (uint64_t)bsz) == 0ULL && ov_len == raw_bytes);
+        uint8_t *tmp = direct ? (er->dst + dst_off) : (uint8_t *)malloc(raw_bytes);
         if (!tmp) { er->err = -ENOMEM; return 1; }
-        int rc = aex_slice_read(&er->ap->slice, (phys_blk + first_b) * bsz, nblks * bsz, tmp);
+        int rc = aex_slice_read(&er->ap->slice, phys_off, raw_bytes, tmp);
         if (rc == 0 && er->ap->encrypted) {
             const aex_aes_ctx_t *dec_k1 = &er->ap->vek_dec_k1;
             const aex_aes_ctx_t *enc_k2 = &er->ap->vek_enc_k2;
@@ -1102,9 +1112,11 @@ static int read_extent_cb(
                 aex_secure_zero(&file_enc_k2, sizeof(file_enc_k2));
             }
         }
-        if (rc != 0) { free(tmp); er->err = rc; return 1; }
-        memcpy(er->dst + dst_off, tmp + (size_t)(byte_in_ext - first_b * bsz), ov_len);
-        free(tmp);
+        if (rc != 0) { if (!direct) free(tmp); er->err = rc; return 1; }
+        if (!direct) {
+            memcpy(er->dst + dst_off, tmp + (size_t)(byte_in_ext - first_b * bsz), ov_len);
+            free(tmp);
+        }
     }
     if (dst_off + ov_len > er->max_written) er->max_written = dst_off + ov_len;
     return 0;
@@ -1375,7 +1387,7 @@ static int apfs_getattr(void *priv, uint64_t ino, aex_attr_t *out_attr) {
         if ((ii.bsd_flags & 0x20U) != 0 && ii.uncomp_size == 0) {
             uint8_t *decmp_data = NULL;
             size_t decmp_len = 0;
-            if (apfs_load_xattr_bytes(ap, tree_paddr, xid, raw_ino, "com.apple.decmpfs", (64U << 20), &decmp_data, &decmp_len) == 0 &&
+            if (apfs_load_xattr_bytes(ap, tree_paddr, xid, raw_ino, "com.apple.decmpfs", 32U, &decmp_data, &decmp_len) == 0 &&
                 decmp_data && decmp_len >= 16U && aex_le32(decmp_data) == 0x636D7066U) {
                 out_attr->size = aex_le64(decmp_data + 8U);
             }

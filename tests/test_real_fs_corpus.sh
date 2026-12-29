@@ -397,7 +397,9 @@ if [ "$(uname -s)" = "Linux" ]; then
     EROFS_RAW="$TMP_DIR/erofs.part"
     EROFS_MBR="$TMP_DIR/erofs_mbr.img"
     EROFS_OUT="$TMP_DIR/out_erofs"
-    mkfs.erofs -L REALEROFS "$EROFS_RAW" "$CORPUS_DIR" >/dev/null 2>&1
+    if ! mkfs.erofs -L REALEROFS "$EROFS_RAW" "$CORPUS_DIR" >/dev/null 2>&1; then
+      mkfs.erofs "$EROFS_RAW" "$CORPUS_DIR" >/dev/null 2>&1
+    fi
     wrap_mbr "$EROFS_RAW" "$EROFS_MBR" 0x83
     record_check "Linux EROFS" extract_and_verify "Linux EROFS" "$EROFS_MBR" "$EROFS_OUT" "advanced,list,recursive,filecopy,quit,quit"
   fi

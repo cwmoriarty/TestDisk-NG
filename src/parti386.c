@@ -1117,15 +1117,16 @@ static int write_MBR_code_i386(disk_t *disk_car)
   unsigned char buffer[DEFAULT_SECTOR_SIZE];
   if(disk_car->pread(disk_car, buffer, DEFAULT_SECTOR_SIZE, (uint64_t)0) != DEFAULT_SECTOR_SIZE)
   {
-    log_error(msg_PART_RD_ERR);
-    memset(buffer,0,sizeof(buffer));
+    log_error("write_MBR_code_i386: failed to read sector 0; aborting to preserve existing partition table.\n");
+    return 1;
   }
   write_MBR_code_i386_aux(buffer);
   if(disk_car->pwrite(disk_car, buffer, DEFAULT_SECTOR_SIZE, (uint64_t)0) != DEFAULT_SECTOR_SIZE)
   {
     return 1;
   }
-  disk_car->sync(disk_car);
+  if(disk_car->sync(disk_car) != 0)
+    return 1;
   return 0;
 }
 
@@ -1716,7 +1717,11 @@ static int erase_list_part_i386(disk_t *disk)
       if (memcmp(xboxlabel->magic,"BRFR",4)==0)
       {
 	memset(xboxlabel->magic, 0, 4);
-	disk->pwrite(disk, xboxlabel, 0x800, 0);
+	if((unsigned)disk->pwrite(disk, xboxlabel, 0x800, 0) != 0x800)
+	{
+	  free(xboxlabel);
+	  return 1;
+	}
       }
     }
     free(xboxlabel);
@@ -1729,12 +1734,17 @@ static int erase_list_part_i386(disk_t *disk)
       if(memcmp(gpt->hdr_sig, GPT_HDR_SIG, 8)==0)
       {
 	memset(gpt->hdr_sig, 0, 8);
-	disk->pwrite(disk, gpt, disk->sector_size, disk->sector_size);
+	if((unsigned)disk->pwrite(disk, gpt, disk->sector_size, disk->sector_size) != disk->sector_size)
+	{
+	  free(gpt);
+	  return 1;
+	}
       }
     }
     free(gpt);
   }
-  disk->sync(disk);
+  if(disk->sync(disk) != 0)
+    return 1;
   return 0;
 }
 

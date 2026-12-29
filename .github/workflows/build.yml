@@ -26,8 +26,8 @@ jobs:
             name: macOS Apple Silicon (arm64)
             asset_os: macos
             asset_arch: arm64
-          - os: ubuntu-latest
-            name: Linux (x86_64)
+          - os: ubuntu-22.04
+            name: Linux (x86_64, glibc 2.35+)
             asset_os: linux
             asset_arch: x86_64
 
@@ -42,8 +42,9 @@ jobs:
           sudo apt-get install -y autoconf automake pkg-config \
                                   libncurses-dev libncursesw5-dev uuid-dev zlib1g-dev libjpeg-dev libext2fs-dev \
                                   e2fsprogs xfsprogs btrfs-progs f2fs-tools udftools \
-                                  squashfs-tools erofs-utils xorriso dosfstools exfatprogs \
+                                  squashfs-tools xorriso dosfstools exfatprogs \
                                   zstd lz4 bzip2 gzip
+          sudo apt-get install -y erofs-utils || true
 
       - name: Install Dependencies (macOS)
         if: runner.os == 'macOS'
@@ -59,10 +60,23 @@ jobs:
           if [ "${{ runner.os }}" = "macOS" ]; then
             JPEG_PREFIX="$(brew --prefix jpeg-turbo)"
             EXTRA_CONF="--with-jpeg-lib=${JPEG_PREFIX}/lib --with-jpeg-includes=${JPEG_PREFIX}/include"
+          elif [ -f /usr/lib/x86_64-linux-gnu/libjpeg.a ]; then
+            EXTRA_CONF="--with-jpeg-lib=/usr/lib/x86_64-linux-gnu --with-jpeg-includes=/usr/include"
           fi
           ./configure --without-ewf --without-ntfs3g --disable-qt $EXTRA_CONF
           NCPU=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
           make -j"$NCPU"
+
+      - name: Verify Portable Linux Linkage
+        if: runner.os == 'Linux'
+        run: |
+          for bin in src/testdisk-ng src/photorec-ng src/fidentify; do
+            ldd "$bin"
+            if ldd "$bin" | grep -q 'libjpeg\.so'; then
+              echo "ERROR: $bin dynamically links libjpeg.so (breaks cross-distro portability)"
+              exit 1
+            fi
+          done
 
       - name: Verify Standalone macOS Linkage
         if: runner.os == 'macOS'
@@ -114,7 +128,7 @@ jobs:
 
       - name: Package Release Archive
         run: |
-          VERSION_TAG="v7.12.0-ng"
+          VERSION_TAG="v7.13.0-ng"
           if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
             VERSION_TAG="${GITHUB_REF#refs/tags/}"
           fi

@@ -48,6 +48,7 @@
 #include <unistd.h>
 #endif
 #include <dirent.h>
+#include <errno.h>
 #include "types.h"
 #include "common.h"
 #include "filegen.h"
@@ -582,6 +583,7 @@ int main(int argc, char **argv)
   int create_log=0;
   int enable_all_formats=1;
   int scan_dir=1;
+  int had_err=0;
   file_stat_t *file_stats;
   log_set_levels(LOG_LEVEL_DEBUG|LOG_LEVEL_TRACE|LOG_LEVEL_QUIET|LOG_LEVEL_INFO|LOG_LEVEL_VERBOSE|LOG_LEVEL_PROGRESS|LOG_LEVEL_WARNING|LOG_LEVEL_ERROR|LOG_LEVEL_PERROR|LOG_LEVEL_CRITICAL);
 #ifndef DISABLED_FOR_FRAMAC
@@ -621,7 +623,7 @@ int main(int argc, char **argv)
         return 0;
       }
       else if((strcmp(argv[i],"/version")==0) || (strcmp(argv[i],"-version")==0) || (strcmp(argv[i],"--version")==0) ||
-        (strcmp(argv[i],"/v")==0) || (strcmp(argv[i],"-v")==0))
+        (strcmp(argv[i],"/v")==0) || (strcmp(argv[i],"-v")==0) || (strcmp(argv[i],"-V")==0))
       {
         display_version();
         return 0;
@@ -733,11 +735,27 @@ int main(int argc, char **argv)
         if(stat(argv[i], &buf_stat)==0)
         {
           if(S_ISREG(buf_stat.st_mode))
-            file_identify(argv[i], options);
+          {
+            if(file_identify(argv[i], options) != 0)
+            {
+              fprintf(stderr, "fidentify: cannot open '%s': %s\n", argv[i], strerror(errno));
+              had_err = 1;
+            }
+          }
 #ifndef __AFL_COMPILER
           else if(S_ISDIR(buf_stat.st_mode))
             file_identify_dir(argv[i], options);
 #endif
+          else
+          {
+            fprintf(stderr, "fidentify: unsupported file type '%s'\n", argv[i]);
+            had_err = 1;
+          }
+        }
+        else
+        {
+          fprintf(stderr, "fidentify: cannot access '%s': %s\n", argv[i], strerror(errno));
+          had_err = 1;
         }
       }
     }
@@ -761,5 +779,5 @@ int main(int argc, char **argv)
   free_header_check();
   free(file_stats);
   log_close();
-  return 0;
+  return had_err ? 1 : 0;
 }

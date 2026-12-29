@@ -60,6 +60,7 @@ static void iso_decode_joliet_utf16be(const uint8_t *src, size_t byte_len, char 
 }
 
 static int iso_pvd_has_rock_ridge_names(legacyfs_t *fs, const uint8_t *pvd, uint32_t lb_size) {
+    if (lb_size < 512U || lb_size > 65536U) return 0;
     uint32_t root_lba = lfs_le32(pvd + 156 + 2);
     uint32_t root_len = lfs_le32(pvd + 156 + 10);
     if (root_len < 34 || root_len > (16U * 1024U * 1024U)) return 0;

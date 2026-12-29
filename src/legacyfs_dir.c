@@ -13,6 +13,9 @@
 #ifdef HAVE_ERRNO_H
 #include <errno.h>
 #endif
+#ifdef HAVE_UNISTD_H
+#include <unistd.h>
+#endif
 
 #include "types.h"
 #include "common.h"
@@ -584,10 +587,10 @@ static copy_file_t legacyfs_copy_file(
   unsigned char *buf;
   size_t buf_sz = LEGACYFS_COPY_BUF_SIZE;
   uint64_t off = 0;
-  uint64_t max_size = file->st_size;
-  time_t atime = file->td_atime;
-  time_t mtime = file->td_mtime;
-  uint32_t mode = file->st_mode;
+  uint64_t max_size;
+  time_t atime;
+  time_t mtime;
+  uint32_t mode;
   copy_file_t status = CP_OK;
 
   (void)disk_car;
@@ -648,8 +651,15 @@ static copy_file_t legacyfs_copy_file(
   f_out = fopen_local(&new_file, dir_data->local_dir, dir_data->current_directory);
   if (f_out == NULL)
   {
-    log_critical("Can't create file %s: %s\n", (new_file ? new_file : dir_data->current_directory), strerror(errno));
+    const int open_err = errno;
+    log_critical("Can't create file %s: %s\n", (new_file ? new_file : dir_data->current_directory), strerror(open_err));
     free(new_file);
+    if (open_err == ENOSPC
+#ifdef EDQUOT
+        || open_err == EDQUOT
+#endif
+       )
+      return CP_NOSPACE;
     return CP_CREATE_FAILED;
   }
 
@@ -695,9 +705,24 @@ static copy_file_t legacyfs_copy_file(
   }
 
   if (fclose(f_out) != 0 && status == CP_OK)
-    status = CP_CLOSE_FAILED;
-  set_date(new_file, atime, mtime);
-  (void)set_mode(new_file, mode);
+  {
+    const int close_err = errno;
+    status = (close_err == ENOSPC
+#ifdef EDQUOT
+              || close_err == EDQUOT
+#endif
+             ) ? CP_NOSPACE : CP_CLOSE_FAILED;
+  }
+  if (status != CP_OK)
+  {
+    if (new_file != NULL)
+      unlink(new_file);
+  }
+  else
+  {
+    set_date(new_file, atime, mtime);
+    (void)set_mode(new_file, mode);
+  }
   free(new_file);
   return status;
 }

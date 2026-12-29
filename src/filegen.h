@@ -237,7 +237,12 @@ void free_header_check(void);
 /* Fast compiled flat signature dispatch engine (read-only and thread-safe once built by init_file_stats). */
 #define FAST_CAND_OFF0  0x01U
 #define FAST_CAND_OTHER 0x02U
-#define FAST_CAND_ALL   0x03U
+#define FAST_CAND_B2    0x04U
+#define FAST_CAND_TXT   0x08U
+#define FAST_CAND_ECR   0x10U
+#define FAST_CAND_GPG   0x20U
+#define FAST_CAND_RAW   0x40U
+#define FAST_CAND_ALL   0x7FU
 
 int fast_sig_zero_can_match(void);
 int fast_sig_ff_can_match(void);

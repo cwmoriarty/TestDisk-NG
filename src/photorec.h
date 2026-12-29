@@ -88,6 +88,8 @@ struct ph_param
   unsigned int io_failed_reads;
   unsigned int io_err_warn_next;
   int io_user_aborted;
+  int enospc_hit;
+  int exit_status;
   int diag_valid;
   double diag_zero_pct;
   double diag_ff_pct;

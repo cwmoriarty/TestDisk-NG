@@ -41,7 +41,9 @@
 #ifdef HAVE_SYS_TIME_H
 #include <sys/time.h>
 #endif
+#include <signal.h>
 #include "types.h"
+extern volatile sig_atomic_t need_to_stop;
 #include "common.h"
 #include "intrf.h"
 #ifdef HAVE_NCURSES
@@ -159,6 +161,17 @@ pstatus_t photorec_bf(struct ph_param *params, const struct ph_options *options,
       buffer=buffer_olddata + blocksize;
       memset(buffer_olddata, 0, blocksize);
       params->disk->pread(params->disk, buffer, io_read_size, offset);
+      if(params->disk->io_fatal_errno != 0)
+      {
+        ind_stop = PSTATUS_STOP;
+        params->io_user_aborted = 1;
+        break;
+      }
+      if(need_to_stop != 0)
+      {
+        ind_stop = PSTATUS_STOP;
+        break;
+      }
       info_list_search_space(list_search_space, current_search_space, params->disk->sector_size, 0, options->verbose);
 #ifdef DEBUG_BF
 #endif
@@ -275,6 +288,13 @@ pstatus_t photorec_bf(struct ph_param *params, const struct ph_options *options,
 		  (unsigned long long)((params->partition->part_size-1) / params->disk->sector_size));
 	    }
 	    params->disk->pread(params->disk, buffer, io_read_size, offset);
+	    if(params->disk->io_fatal_errno != 0 || need_to_stop != 0)
+	    {
+	      ind_stop = PSTATUS_STOP;
+	      if(params->disk->io_fatal_errno != 0)
+	        params->io_user_aborted = 1;
+	      need_to_check_file = 1;
+	    }
 	  }
 	}
       } while(need_to_check_file==0);
@@ -350,6 +370,11 @@ static bf_status_t photorec_bf_pad(struct ph_param *params, file_recovery_t *fil
 	      (*current_search_space)->file_stat->file_hint==NULL)
 	  {
 	    params->disk->pread(params->disk, block_buffer, blocksize, *offset);
+	    if(params->disk->io_fatal_errno != 0 || need_to_stop != 0)
+	    {
+	      stop = 1;
+	      break;
+	    }
 	    if(file_recovery->data_check(buffer, 2*blocksize, file_recovery)!=DC_CONTINUE)
 	    {
 	      stop=1;
@@ -381,6 +406,8 @@ static bf_status_t photorec_bf_pad(struct ph_param *params, file_recovery_t *fil
 	      (*current_search_space)->file_stat->file_hint==NULL)
 	  {
 	    params->disk->pread(params->disk, block_buffer, blocksize, *offset);
+	    if(params->disk->io_fatal_errno != 0 || need_to_stop != 0)
+	      return BF_ENOENT;
 	    if(fwrite(block_buffer, blocksize, 1, file_recovery->handle)<1)
 	    {
 	      log_critical("Cannot write to file %s: %s\n", file_recovery->filename, strerror(errno));

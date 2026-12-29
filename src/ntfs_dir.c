@@ -49,6 +49,9 @@
 #ifdef HAVE_ERRNO_H
 #include <errno.h>
 #endif
+#ifdef HAVE_UNISTD_H
+#include <unistd.h>
+#endif
 #if defined(HAVE_SYS_PARAM_H)
 #include <sys/param.h>
 #endif
@@ -408,11 +411,18 @@ static copy_file_t ntfs_copy(disk_t *disk_car, const partition_t *partition, dir
 #endif
     if(!f_out)
     {
-      log_critical("Can't create file %s: %s\n",new_file, strerror(errno));
+      const int open_err = errno;
+      log_critical("Can't create file %s: %s\n", (new_file ? new_file : dir_data->current_directory), strerror(open_err));
       free(new_file);
       ntfs_attr_close(attr);
       free(buffer);
       ntfs_inode_close(inode);
+      if(open_err == ENOSPC
+#ifdef EDQUOT
+         || open_err == EDQUOT
+#endif
+        )
+        return CP_NOSPACE;
       return CP_CREATE_FAILED;
     }
     offset = 0;
@@ -444,8 +454,19 @@ static copy_file_t ntfs_copy(disk_t *disk_car, const partition_t *partition, dir
       }
       offset += bytes_read;
     }
-    fclose(f_out);
-    set_date(new_file, file->td_atime, file->td_mtime);
+    if(fclose(f_out) != 0 && res == CP_OK)
+    {
+      const int close_err = errno;
+      res = (close_err == ENOSPC
+#ifdef EDQUOT
+             || close_err == EDQUOT
+#endif
+            ) ? CP_NOSPACE : CP_CLOSE_FAILED;
+    }
+    if(res != CP_OK)
+      unlink(new_file);
+    else
+      set_date(new_file, file->td_atime, file->td_mtime);
     free(new_file);
     ntfs_attr_close(attr);
     free(buffer);

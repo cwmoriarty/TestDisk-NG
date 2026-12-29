@@ -44,7 +44,7 @@ echo "========================================================================"
 echo -n "[Test 1/9] Checking binary versions and CLI options... "
 TD_VER="$("$TESTDISK" /version)"
 echo "$TD_VER" | grep -q "TestDisk-NG" || { echo "FAILED: testdisk-ng /version"; exit 1; }
-echo "$TD_VER" | grep -q "Version: 7.12.0" || { echo "FAILED: expected Version: 7.12.0 in /version"; exit 1; }
+echo "$TD_VER" | grep -q "Version: 7.13.0" || { echo "FAILED: expected Version: 7.13.0 in /version"; exit 1; }
 if [ "$(uname -s)" = "Darwin" ]; then
   echo "$TD_VER" | grep -q "Clang" || { echo "FAILED: expected Clang in macOS Compiler line"; exit 1; }
 fi

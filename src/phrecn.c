@@ -528,6 +528,7 @@ int photorec(struct ph_param *params, const struct ph_options *options, alloc_da
   if(ph_check_same_device_dest(params->disk, params->recup_dir, params->cmd_run, options->allow_same_device) != 0 ||
      ph_check_dest_free_space(params, options) != 0)
   {
+    params->exit_status = 1;
     free_search_space(list_search_space);
     free(params->zero_map);
     params->zero_map = NULL;
@@ -540,6 +541,28 @@ int photorec(struct ph_param *params, const struct ph_options *options, alloc_da
 #endif
   /* make the first recup_dir */
   params->dir_num=photorec_mkdir(params->recup_dir, params->dir_num);
+#ifndef DISABLED_FOR_FRAMAC
+  {
+    char check_dir[2048];
+    struct stat dir_st;
+    snprintf(check_dir, sizeof(check_dir), "%s.%u", params->recup_dir, params->dir_num);
+    if(stat(check_dir, &dir_st) != 0 || !S_ISDIR(dir_st.st_mode))
+    {
+      const int mk_err = errno;
+      log_critical("Cannot create recovery directory '%s': %s\n", check_dir, strerror(mk_err));
+      fprintf(stderr, "Error: Cannot create recovery directory '%s': %s\n", check_dir, strerror(mk_err));
+      params->exit_status = 1;
+      free_search_space(list_search_space);
+      free(params->zero_map);
+      params->zero_map = NULL;
+      params->zero_map_chunks = 0;
+      free(params->file_stats);
+      params->file_stats = NULL;
+      free_header_check();
+      return 1;
+    }
+  }
+#endif
 #ifndef DISABLED_FOR_FRAMAC
   {
     const int is_resumed = (params->status != STATUS_FIND_OFFSET && params->status != STATUS_UNFORMAT);
@@ -638,45 +661,61 @@ int photorec(struct ph_param *params, const struct ph_options *options, alloc_da
     {
       case PSTATUS_ENOSPC:
 	{ /* no more space */
+	  log_critical("Destination out of free space during recovery.\n");
 #ifdef HAVE_NCURSES
-	  char dst_directory[4096];
-	  char *res;
-	  strncpy(dst_directory, params->recup_dir, sizeof(dst_directory)-1);
-	  dst_directory[4095]='\0';
-	  res=strrchr(dst_directory, '/');
-	  if(res!=NULL)
-	    *res='\0';
-	  ask_location(dst_directory, sizeof(dst_directory), "Warning: not enough free space available. Please select a destination to save the recovered files to.\nDo not choose to write the files to the same partition they were stored on.", "");
-	  if(dst_directory[0]=='\0')
-	    params->status=STATUS_QUIT;
-	  else
+	  if(params->cmd_run != NULL || options->json_output)
 	  {
-	    free(params->recup_dir);
-	    params->recup_dir=(char *)MALLOC(strlen(dst_directory)+1+strlen(DEFAULT_RECUP_DIR)+1);
-	    strcpy(params->recup_dir, dst_directory);
-	    if(strcmp(params->recup_dir,"/")!=0)
-	      strcat(params->recup_dir,"/");
-	    strcat(params->recup_dir,DEFAULT_RECUP_DIR);
-	    /* Create the directory and re-check same-device safety */
-	    if(ph_check_same_device_dest(params->disk, params->recup_dir, params->cmd_run, options->allow_same_device) != 0)
+	    fprintf(stderr, "Error: Destination drive is full (no space left on device).\n");
+	    params->exit_status = 1;
+	    params->status = STATUS_QUIT;
+	    break;
+	  }
+	  {
+	    char dst_directory[4096];
+	    char *res;
+	    strncpy(dst_directory, params->recup_dir, sizeof(dst_directory)-1);
+	    dst_directory[4095]='\0';
+	    res=strrchr(dst_directory, '/');
+	    if(res!=NULL)
+	      *res='\0';
+	    ask_location(dst_directory, sizeof(dst_directory), "Warning: not enough free space available. Please select a destination to save the recovered files to.\nDo not choose to write the files to the same partition they were stored on.", "");
+	    if(dst_directory[0]=='\0')
 	    {
+	      params->exit_status = 1;
 	      params->status=STATUS_QUIT;
 	    }
 	    else
 	    {
-	      params->dir_num=photorec_mkdir(params->recup_dir,params->dir_num);
+	      free(params->recup_dir);
+	      params->recup_dir=(char *)MALLOC(strlen(dst_directory)+1+strlen(DEFAULT_RECUP_DIR)+1);
+	      strcpy(params->recup_dir, dst_directory);
+	      if(strcmp(params->recup_dir,"/")!=0)
+	        strcat(params->recup_dir,"/");
+	      strcat(params->recup_dir,DEFAULT_RECUP_DIR);
+	      /* Create the directory and re-check same-device safety */
+	      if(ph_check_same_device_dest(params->disk, params->recup_dir, params->cmd_run, options->allow_same_device) != 0)
+	      {
+	        params->exit_status = 1;
+	        params->status=STATUS_QUIT;
+	      }
+	      else
+	      {
+	        params->dir_num=photorec_mkdir(params->recup_dir,params->dir_num);
 #ifndef DISABLED_FOR_FRAMAC
-	      ph_report_update_dir(params->report, params->recup_dir, params->dir_num);
+	        ph_report_update_dir(params->report, params->recup_dir, params->dir_num);
 #endif
+	      }
 	    }
 	  }
 #else
+	  params->exit_status = 1;
 	  params->status=STATUS_QUIT;
 #endif
 	}
 	break;
       case PSTATUS_EACCES:
-	if(interface_cannot_create_file()!=0)
+	params->exit_status = 1;
+	if(params->cmd_run != NULL || options->json_output || interface_cannot_create_file()!=0)
 	  params->status=STATUS_QUIT;
 	break;
       case PSTATUS_STOP:
@@ -684,7 +723,8 @@ int photorec(struct ph_param *params, const struct ph_options *options, alloc_da
 	{
 	  /* Failed to save the session! */
 #ifdef HAVE_NCURSES
-	  if(ask_confirmation("PhotoRec-NG has been unable to save its session status. Answer Y to really Quit, N to resume the recovery")!=0)
+	  if(need_to_stop!=0 || params->io_user_aborted!=0 || params->cmd_run!=NULL || options->json_output ||
+	     ask_confirmation("PhotoRec-NG has been unable to save its session status. Answer Y to really Quit, N to resume the recovery")!=0)
 #endif
 	    params->status=STATUS_QUIT;
 	}
@@ -692,10 +732,13 @@ int photorec(struct ph_param *params, const struct ph_options *options, alloc_da
 	{
 	  log_flush();
 #ifdef HAVE_NCURSES
-	  if(need_to_stop!=0 || params->io_user_aborted!=0 || ask_confirmation("Answer Y to really Quit, N to resume the recovery")!=0)
+	  if(need_to_stop!=0 || params->io_user_aborted!=0 || params->cmd_run!=NULL || options->json_output ||
+	     ask_confirmation("Answer Y to really Quit, N to resume the recovery")!=0)
 #endif
 	    params->status=STATUS_QUIT;
 	}
+	if(params->io_user_aborted != 0 && (params->cmd_run != NULL || (params->disk != NULL && params->disk->io_fatal_errno != 0)))
+	  params->exit_status = 1;
 	break;
       case PSTATUS_OK:
 	status_inc(params, options);
@@ -821,7 +864,13 @@ int photorec(struct ph_param *params, const struct ph_options *options, alloc_da
   if(params->report != NULL)
   {
     const time_t end_t = time(NULL);
-    ph_report_finalize(params->report, params, options, end_t);
+    if(ph_report_finalize(params->report, params, options, end_t) != 0)
+    {
+      log_error("Failed writing recovery dossier files (disk full or permission denied).\n");
+      fprintf(stderr, "Warning: Failed to finalize recovery dossier in %s.%u.\n",
+              params->recup_dir, params->dir_num);
+      params->exit_status = 1;
+    }
   }
 #endif
 #ifdef HAVE_NCURSES

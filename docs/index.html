@@ -63,6 +63,10 @@
       color: var(--accent);
       text-decoration: none;
     }
+    p a, footer a {
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
     a:hover {
       color: var(--accent-hover);
       text-decoration: underline;
@@ -157,12 +161,15 @@
     }
     .hero-grid {
       display: grid;
-      grid-template-columns: 1.05fr 1fr;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
       gap: 40px;
       align-items: center;
     }
+    .hero-grid > *, .grid > *, .steps > * {
+      min-width: 0;
+    }
     @media (max-width: 860px) {
-      .hero-grid { grid-template-columns: 1fr; }
+      .hero-grid { grid-template-columns: minmax(0, 1fr); }
       .hero { padding: 44px 0 36px; }
     }
     h1 {
@@ -243,6 +250,19 @@
       font-size: 0.82rem;
       flex-shrink: 0;
     }
+    .install-note {
+      margin: -8px 0 18px;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .install-note code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.8rem;
+      color: var(--text);
+      background: var(--surface-alt);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
     .cta-row {
       display: flex;
       flex-wrap: wrap;
@@ -314,14 +334,14 @@
 
     .grid {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 18px;
     }
     @media (max-width: 860px) {
-      .grid { grid-template-columns: repeat(2, 1fr); }
+      .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     @media (max-width: 560px) {
-      .grid { grid-template-columns: 1fr; }
+      .grid { grid-template-columns: minmax(0, 1fr); }
     }
 
     .card {
@@ -355,11 +375,11 @@
     /* Quickstart */
     .steps {
       display: grid;
-      grid-template-columns: repeat(2, 1fr);
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 18px;
     }
     @media (max-width: 720px) {
-      .steps { grid-template-columns: 1fr; }
+      .steps { grid-template-columns: minmax(0, 1fr); }
     }
     .step-card {
       background: var(--surface);
@@ -403,7 +423,7 @@
     <div class="wrap nav">
       <a class="brand" href="#">
         TestDisk-NG
-        <span class="version-pill">v7.12.0-ng</span>
+        <span class="version-pill">v7.13.0-ng</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="#features">Features</a>
@@ -429,9 +449,10 @@
             <button class="btn btn-primary btn-copy" type="button" id="copy-btn" command="--copy" commandfor="brew-cmd">Copy</button>
             <span class="visually-hidden" role="status" id="copy-status"></span>
           </div>
+          <p class="install-note">If Homebrew reports an untrusted tap, run <code>brew trust cwmoriarty/tap</code> once first.</p>
 
           <div class="cta-row">
-            <a class="btn btn-primary" href="https://github.com/cwmoriarty/TestDisk-NG/releases/latest">Download v7.12.0-ng</a>
+            <a class="btn btn-primary" href="https://github.com/cwmoriarty/TestDisk-NG/releases/latest">Download v7.13.0-ng</a>
             <a class="btn btn-secondary" href="sample-dossier.html">Live Sample Dossier</a>
             <a class="btn btn-secondary" href="https://github.com/cwmoriarty/TestDisk-NG">View Source on GitHub</a>
           </div>
@@ -443,7 +464,7 @@
             <span>sudo testdisk-ng</span>
             <span>macOS / Linux</span>
           </div>
-          <pre class="term-body"><span class="t-accent">TestDisk-NG 7.12.0</span>  <span class="t-muted">|  Media Selection  |  root</span>
+          <pre class="term-body"><span class="t-accent">TestDisk-NG 7.13.0</span>  <span class="t-muted">|  Media Selection  |  root</span>
 <span class="t-muted">────────────────────────────────────────────────────</span>
 <span class="t-sel">&gt; [NVMe] /dev/rdisk0    1.0 TB  APPLE SSD AP1024R</span>
   [USB ] /dev/rdisk4    4.0 TB  External Backup
@@ -500,7 +521,7 @@
     <section id="install">
       <div class="wrap">
         <h2>Install in seconds</h2>
-        <p class="section-sub">Install via Homebrew on macOS or Linux, or download pre-compiled release archives.</p>
+        <p class="section-sub">Install via Homebrew on macOS or Linux, or download prebuilt archives for macOS 13+ (arm64) and Linux (x86_64, glibc 2.35+).</p>
 
         <div class="steps">
           <div class="step-card">
@@ -511,19 +532,23 @@ brew install testdisk-ng</pre>
           </div>
 
           <div class="step-card">
-            <h3>2. Check setup &amp; launch recovery</h3>
-            <pre>testdisk-ng --doctor
+            <h3>2. Or verify a prebuilt archive</h3>
+            <pre>shasum -a 256 -c testdisk-ng-v7.13.0-ng-macos-arm64.tar.gz.sha256
+tar -xzf testdisk-ng-v7.13.0-ng-macos-arm64.tar.gz
+xattr -dr com.apple.quarantine ./bin  # macOS only</pre>
+          </div>
+
+          <div class="step-card">
+            <h3>3. Check setup &amp; unmount external drives</h3>
+            <pre>sudo testdisk-ng --doctor
+diskutil unmountDisk /dev/disk4       # macOS before writes
 sudo testdisk-ng</pre>
           </div>
 
           <div class="step-card">
-            <h3>3. Carve, deduplicate &amp; generate dossier</h3>
-            <pre>sudo photorec-ng --only photos,raw -o ./recovered --dedup --organize</pre>
-          </div>
-
-          <div class="step-card">
-            <h3>4. Undo a partition write anytime</h3>
-            <pre>sudo testdisk-ng --undo testdisk_undo_disk2_&lt;timestamp&gt;.bin /dev/rdisk2</pre>
+            <h3>4. Carve, deduplicate &amp; undo anytime</h3>
+            <pre>sudo photorec-ng --only photos,raw -o ./recovered --dedup --organize
+sudo testdisk-ng --undo testdisk_undo_disk4_&lt;timestamp&gt;.bin /dev/rdisk4</pre>
           </div>
         </div>
       </div>

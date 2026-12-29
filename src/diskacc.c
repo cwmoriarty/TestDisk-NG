@@ -78,12 +78,30 @@ static int interface_check_disk_access_ncurses(disk_t *disk_car)
   }
 #endif
 #if defined(__APPLE__)
-  wmove(stdscr,line++,0);
-  wprintw(stdscr,"- No partition from this disk must be mounted:\n");
-  wmove(stdscr,line++,0);
-  wprintw(stdscr,"Open the Disk Utility (In Finder -> Application -> Utility folder)\n");
-  wmove(stdscr,line++,0);
-  wprintw(stdscr,"and press Unmount button for each volume from this disk\n");
+  {
+    char whole_dev[64] = "/dev/diskN";
+    if(disk_car->device != NULL)
+    {
+      const char *p = NULL;
+      if(strncmp(disk_car->device, "/dev/rdisk", 10) == 0)
+        p = disk_car->device + 10;
+      else if(strncmp(disk_car->device, "/dev/disk", 9) == 0)
+        p = disk_car->device + 9;
+      if(p != NULL && *p >= '0' && *p <= '9')
+      {
+        size_t n = 0;
+        while(p[n] >= '0' && p[n] <= '9' && n < 16)
+          n++;
+        snprintf(whole_dev, sizeof(whole_dev), "/dev/disk%.*s", (int)n, p);
+      }
+    }
+    wmove(stdscr,line++,0);
+    wprintw(stdscr,"- No partition from this disk must be mounted on macOS:\n");
+    wmove(stdscr,line++,0);
+    wprintw(stdscr,"  Run: diskutil unmountDisk %s\n", whole_dev);
+    wmove(stdscr,line++,0);
+    wprintw(stdscr,"  (or unmount each volume in Disk Utility before writing)\n");
+  }
 #endif
   wmove(stdscr,line,0);
   wprintw(stdscr,"- This media may be physically write-protected, check the jumpers.\n");

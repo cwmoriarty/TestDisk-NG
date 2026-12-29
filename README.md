@@ -24,24 +24,28 @@ brew install cwmoriarty/tap/testdisk-ng
 > ```
 
 ### Prebuilt Binaries
-Download the archive for macOS (`arm64`) or Linux (`x86_64`) from [Releases](https://github.com/cwmoriarty/TestDisk-NG/releases/latest):
+Download the archive for **macOS 13+ (`arm64`)** or **Linux (`x86_64`, glibc 2.35+)** from [Releases](https://github.com/cwmoriarty/TestDisk-NG/releases/latest) (Intel Macs and Linux `arm64` are supported via Homebrew or building from source):
 ```bash
-tar -xzf testdisk-ng-v7.12.0-ng-macos-arm64.tar.gz
+shasum -a 256 -c testdisk-ng-v7.13.0-ng-macos-arm64.tar.gz.sha256
+tar -xzf testdisk-ng-v7.13.0-ng-macos-arm64.tar.gz
+# macOS only: clear Gatekeeper quarantine on unsigned release binaries
+xattr -dr com.apple.quarantine ./bin
 sudo ./bin/testdisk-ng
 ```
 
 ### Everyday Recovery Steps
-1. Run `testdisk-ng --doctor` first to check permissions, macOS Full Disk Access, and available disk space.
-2. Run `sudo testdisk-ng` (or `sudo photorec-ng` for raw file carving).
-3. Select your drive or disk image and scan partitions.
-4. Press **`[P]` List Files** to browse folders and **`[C]` Copy** to copy files to a safe destination.
-5. Before TestDisk-NG writes any partition table change, it automatically saves a portable CRC32-verified backup snapshot (`testdisk_undo_disk2_<timestamp>.bin`, `TDUNDO02` format) that you can restore with `--undo`.
+1. Run `sudo testdisk-ng --doctor` first to check permissions, macOS Full Disk Access, and available disk space.
+2. On macOS, unmount external disks before writing partition tables: `diskutil unmountDisk /dev/diskN` (if macOS reports `Operation not permitted`, enable **System Settings -> Privacy & Security -> Full Disk Access** for your Terminal app, then quit with **Cmd+Q** and reopen Terminal).
+3. Run `sudo testdisk-ng` (or `sudo photorec-ng` for raw file carving).
+4. Select your drive or disk image and scan partitions.
+5. Press **`[P]` List Files** to browse folders and **`[C]` Copy** to copy files to a safe destination on another drive.
+6. Before TestDisk-NG writes any partition table change, it automatically saves a portable CRC32-verified backup snapshot (`testdisk_undo_disk2_<timestamp>.bin`, `TDUNDO02` format) that you can restore with `--undo`.
 
 ## What It Recovers
 
 - **Apple Drives & Time Machine (`apple-explorer` v0.4.4):** Browse and copy files from Classic HFS, HFS+/HFSX (including `Backups.backupdb` and Alternate Volume Header recovery), and APFS volumes (with cached OMAP/B-tree lookups, `/Snapshots` and `/Backups` timelines, stream-backed `decmpfs`, and LZFSE decompression).
 - **Linux, BSD, Flash & Pool Drives (`legacyfs` v0.7.1):** Browse and copy files from `Bcachefs`, `F2FS`, `OpenZFS` (with Zstd and RAID-Z2 Q-parity), multi-device `Btrfs` pools, `XFS`, `ReiserFS`, `UFS/UFS2`, `JFS`, `UDF`, `SquashFS`, `EROFS`, `ISO9660`, `CramFS`, `ROMFS`, `Minix`, and `SysV` partitions.
-- **Standard Partitions, Fast Carving & Forensic Reports:** `ext2/3/4`, `FAT`, `exFAT`, `NTFS`, multi-core partition Quick Search, plus multi-core `photorec-ng` carving across 355+ file families (420+ extensions including `.dng`, `.cr2`, `.cr3`, `.braw`, `.avif`, `.jxl`, `.ivf`, `.zst`, `.lz4`, ZIP64, and PDF 2.0) with `libjpeg-turbo` JPEG validation on macOS and Linux, GNU `ddrescue` `--mapfile` support, and automatic session-resume dossier merging. Every recovery run writes an offline HTML recovery dossier (`recovery_report.html` with EXIF camera/dimensions, clickable disk heatmap, duplicate cluster cleanup script, and sandboxed preview), `recovery_manifest.json`, and `SHA256SUMS.txt` checksums (disable with `--no-report`).
+- **Standard Partitions, Fast Carving & Forensic Reports:** Built-in `[P] List Files` for `FAT`, `exFAT`, Apple, and Unix filesystems on both macOS and Linux (`ext2/3/4` browsing is enabled on Linux releases and optional on macOS with `e2fsprogs`; `NTFS` browsing is available when linked against `ntfs-3g`), multi-core partition Quick Search, plus multi-core `photorec-ng` carving across 355+ file families (420+ extensions including `.dng`, `.cr2`, `.cr3`, `.arw`, `.nef`, `.raf`, `.heic`, `.braw`, `.avif`, `.jxl`, `.ivf`, `.zst`, `.lz4`, ZIP64, and PDF 2.0) with `libjpeg-turbo` JPEG validation on macOS and Linux, GNU `ddrescue` `--mapfile` support, and automatic session-resume dossier merging. Every recovery run atomically writes an offline HTML recovery dossier (`recovery_report.html` with CSP isolation, EXIF/QuickTime/HEIC/CR3/RAF camera & dimensions, clickable disk heatmap, SHA-256-verified duplicate cleanup script, and sandboxed preview), `recovery_manifest.json`, and `SHA256SUMS.txt` checksums (disable with `--no-report`).
 - **Built-In Safety Guardrails:** Same-physical-device destination blocking (including macOS APFS containers and Linux LVM/Btrfs) and upfront destination free-space checks across both `testdisk-ng` and `photorec-ng`, on-screen failing-drive I/O warnings with `ddrescue` pause/abort prompts, SSD/TRIM advisories, and automatic zero-file root-cause diagnosis for LUKS, BitLocker, FileVault/APFS, high-entropy ciphertext, and trimmed/zeroed media.
 
 ## Common Commands
@@ -90,7 +94,12 @@ Compile and install:
 git clone https://github.com/cwmoriarty/TestDisk-NG.git
 cd TestDisk-NG
 ./autogen.sh
-./configure --without-ewf --without-ntfs3g --disable-qt
+# On macOS (links Homebrew jpeg-turbo for strict JPEG validation):
+./configure --without-ewf --without-ntfs3g --disable-qt \
+  --with-jpeg-lib="$(brew --prefix jpeg-turbo)/lib" \
+  --with-jpeg-includes="$(brew --prefix jpeg-turbo)/include"
+# On Linux:
+# ./configure --without-ewf --without-ntfs3g --disable-qt
 make -j$(nproc 2>/dev/null || sysctl -n hw.ncpu)
 sudo make install
 ```

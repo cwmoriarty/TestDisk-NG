@@ -209,8 +209,16 @@ static int display_disk_list(list_disk_t *list_disk, const int testdisk_mode,
 #if defined(HAVE_GETEUID) && !defined(__CYGWIN__) && !defined(__MINGW32__) && !defined(DJGPP)
     if(geteuid()!=0)
     {
-      printf("You need to be root to use TestDisk.\n");
+      printf("You need to be root to list physical disks (try: sudo testdisk-ng --list).\n");
     }
+#if defined(__APPLE__)
+    else
+    {
+      printf("macOS Full Disk Access may be blocking raw disks.\n"
+             "Enable your Terminal app in System Settings -> Privacy & Security -> Full Disk Access,\n"
+             "quit (Cmd+Q) and reopen Terminal, then run 'sudo testdisk-ng --doctor'.\n");
+    }
+#endif
 #endif
     return 1;
   }
@@ -343,7 +351,7 @@ int main( int argc, char **argv )
       disk_t *disk_car=file_test_availability(argv[i], verbose, testdisk_mode);
       if(disk_car==NULL)
       {
-	fprintf(stderr, "\nUnable to open file or device %s: %s\n", argv[i], strerror(errno));
+	td_print_open_error(stderr, argv[i], errno, "testdisk-ng");
 	delete_list_disk(list_disk);
 	log_close();
 	return 1;
@@ -408,7 +416,7 @@ int main( int argc, char **argv )
       disk_car = file_test_availability(target_dev, verbose, TESTDISK_O_RDONLY);
       if(disk_car == NULL)
       {
-        fprintf(stderr, "Error: Cannot open device '%s' for snapshot: %s\n", target_dev, strerror(errno));
+        td_print_open_error(stderr, target_dev, errno, "testdisk-ng");
         delete_list_disk(list_disk);
         log_close();
         return 1;
@@ -486,7 +494,7 @@ int main( int argc, char **argv )
       return 0;
     }
     else if((strcmp(argv[i],"/version")==0) || (strcmp(argv[i],"-version")==0) || (strcmp(argv[i],"--version")==0) ||
-      (strcmp(argv[i],"/v")==0) || (strcmp(argv[i],"-v")==0))
+      (strcmp(argv[i],"/v")==0) || (strcmp(argv[i],"-v")==0) || (strcmp(argv[i],"-V")==0))
     {
       display_version();
       delete_list_disk(list_disk);
@@ -534,7 +542,7 @@ int main( int argc, char **argv )
 	disk_car=file_test_availability(cmd_device, verbose, testdisk_mode);
 	if(disk_car==NULL)
 	{
-	  fprintf(stderr, "\nUnable to open file or device %s: %s\n", cmd_device, strerror(errno));
+	  td_print_open_error(stderr, cmd_device, errno, "testdisk-ng");
 	  delete_list_disk(list_disk);
 	  log_close();
 	  return 1;
@@ -554,7 +562,7 @@ int main( int argc, char **argv )
       disk_t *disk_car=file_test_availability(argv[i], verbose, testdisk_mode);
       if(disk_car==NULL)
       {
-	fprintf(stderr, "\nUnable to open file or device %s: %s\n", argv[i], strerror(errno));
+	td_print_open_error(stderr, argv[i], errno, "testdisk-ng");
 	delete_list_disk(list_disk);
 	log_close();
 	return 1;
@@ -703,8 +711,10 @@ int main( int argc, char **argv )
       end_ncurses();
       printf("\nTestDisk-NG will try to restart itself using the sudo command to get\n");
       printf("root (superuser) privileges.\n\n");
-      run_sudo(argc, argv, create_log);
-      return 0;
+      run_sudo(argc, argv, -1);
+      delete_list_disk(list_disk);
+      log_close();
+      return 1;
     }
     else if(root_action == 2)
     {
@@ -872,7 +882,8 @@ int main( int argc, char **argv )
     printf("root (superuser) privileges.\n");
     printf("\n");
     run_sudo(argc, argv, create_log);
+    return 1;
   }
 #endif
-  return syntax_err ? 1 : 0;
+  return (syntax_err || td_get_filecopy_refused() != 0) ? 1 : 0;
 }

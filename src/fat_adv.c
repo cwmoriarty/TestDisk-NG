@@ -622,7 +622,12 @@ static int file2entry(struct msdos_dir_entry *de, const file_info_t *current_fil
     de->ext[j]=' ';
   }
   de->attr=(LINUX_S_ISDIR(current_file->st_mode)!=0?ATTR_DIR:ATTR_NONE);
-  fat_date_unix2dos(current_file->td_mtime,&de->time,&de->date);
+  {
+    uint16_t dos_time = 0, dos_date = 0;
+    fat_date_unix2dos(current_file->td_mtime, &dos_time, &dos_date);
+    de->time = dos_time;
+    de->date = dos_date;
+  }
   de->start=le16(current_file->st_ino);
   de->starthi=le16(current_file->st_ino>>16);
   de->size=le32(current_file->st_size);

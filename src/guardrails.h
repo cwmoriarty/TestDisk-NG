@@ -43,9 +43,11 @@ typedef struct {
   const char *hint;
 } td_media_diag_t;
 
-/* Global --allow-same-device override for TestDisk-NG copy flows */
+/* Global --allow-same-device override and filecopy refusal status for TestDisk-NG */
 void td_set_allow_same_device(int allow);
 int td_get_allow_same_device(void);
+void td_set_filecopy_refused(int refused);
+int td_get_filecopy_refused(void);
 
 /* Returns 1 if dest_path resides on the same physical block/char device (or shares
  * a physical disk / APFS container / LVM PV) as disk->device, 0 otherwise. */
@@ -75,6 +77,10 @@ void td_diagnose_zero_files(disk_t *disk, const partition_t *partition,
                             const uint64_t byte_hist[256], uint64_t hist_samples,
                             uint64_t io_bad_sectors,
                             td_media_diag_t *out);
+
+/* Print actionable OS-specific hint for device/image open failures (macOS EBUSY
+ * diskutil unmountDisk, macOS EPERM Full Disk Access, non-root EACCES sudo). */
+void td_print_open_error(FILE *out, const char *device, int errnum, const char *prog_name);
 
 #ifdef __cplusplus
 }

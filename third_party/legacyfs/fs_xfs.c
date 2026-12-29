@@ -55,15 +55,19 @@ typedef struct {
 static uint64_t xfs_fsb_to_byte(const xfs_priv_t *p, uint64_t fsb) {
     uint64_t agno = fsb >> p->agblklog;
     uint64_t agbno = fsb & ((1ULL << p->agblklog) - 1ULL);
-    if (agno >= p->agcount || agbno >= p->agblocks) {
+    if (agno >= p->agcount || agbno >= p->agblocks || p->blocksize == 0) {
         return UINT64_MAX;
     }
-    return (agno * (uint64_t)p->agblocks + agbno) * (uint64_t)p->blocksize;
+    uint64_t blk_idx = agno * (uint64_t)p->agblocks + agbno;
+    if (blk_idx > UINT64_MAX / (uint64_t)p->blocksize) {
+        return UINT64_MAX;
+    }
+    return blk_idx * (uint64_t)p->blocksize;
 }
 
 static uint64_t xfs_ino_to_byte(const xfs_priv_t *p, uint64_t ino) {
     uint32_t agino_bits = (uint32_t)p->inopblog + (uint32_t)p->agblklog;
-    if (agino_bits >= 60) return UINT64_MAX;
+    if (agino_bits >= 60 || p->blocksize == 0) return UINT64_MAX;
     uint64_t agno = ino >> agino_bits;
     uint64_t agino = ino & ((1ULL << agino_bits) - 1ULL);
     uint64_t agbno = agino >> p->inopblog;
@@ -71,8 +75,12 @@ static uint64_t xfs_ino_to_byte(const xfs_priv_t *p, uint64_t ino) {
     if (agno >= p->agcount || agbno >= p->agblocks) {
         return UINT64_MAX;
     }
-    return (agno * (uint64_t)p->agblocks + agbno) * (uint64_t)p->blocksize +
-           ioff * (uint64_t)p->inodesize;
+    uint64_t blk_idx = agno * (uint64_t)p->agblocks + agbno;
+    if (blk_idx > UINT64_MAX / (uint64_t)p->blocksize) return UINT64_MAX;
+    uint64_t base = blk_idx * (uint64_t)p->blocksize;
+    uint64_t delta = ioff * (uint64_t)p->inodesize;
+    if (delta > UINT64_MAX - base) return UINT64_MAX;
+    return base + delta;
 }
 
 static void xfs_unpack_bmbt(const uint8_t rec[16], xfs_extent_t *out) {
@@ -582,14 +590,16 @@ static int xfs_readdir(legacyfs_t *fs, uint64_t dir_ino, legacyfs_readdir_cb cb,
         return -ENOMEM;
     }
 
-    for (size_t ei = 0; ei < vec.count; ei++) {
+    uint32_t dir_blks_scanned = 0;
+    for (size_t ei = 0; ei < vec.count && dir_blks_scanned < 65536U; ei++) {
         const xfs_extent_t *ext = &vec.items[ei];
         if (ext->startoff >= leaf_off_blocks || ext->unwritten) continue;
         uint64_t count = ext->blockcount;
         if (ext->startoff + count > leaf_off_blocks) {
             count = leaf_off_blocks - ext->startoff;
         }
-        for (uint64_t b = 0; b < count; b++) {
+        for (uint64_t b = 0; b < count && dir_blks_scanned < 65536U; b++) {
+            dir_blks_scanned++;
             uint64_t byte_off = xfs_fsb_to_byte(p, ext->startblock + b);
             if (byte_off == UINT64_MAX) continue;
             if (lfs_read_bytes(fs, byte_off, p->blocksize, blk) != 0) continue;

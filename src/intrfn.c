@@ -1125,35 +1125,39 @@ int start_ncurses(const char *prog_name, const char *real_prog_name)
     return 1;
   }
 #endif
-  /* Should solve a problem with users who redefined the colors */
-  if(has_colors())
+  /* Honor NO_COLOR (https://no-color.org) when set and non-empty */
   {
-    short fg = COLOR_WHITE;
-    short bg = COLOR_BLACK;
-    start_color();
+    const char *no_color = getenv("NO_COLOR");
+    const int allow_color = (no_color == NULL || no_color[0] == '\0');
+    if(allow_color && has_colors())
+    {
+      short fg = COLOR_WHITE;
+      short bg = COLOR_BLACK;
+      start_color();
 #if defined(NCURSES_VERSION)
-    if(use_default_colors() == OK)
-    {
-      fg = -1;
-      bg = -1;
-    }
+      if(use_default_colors() == OK)
+      {
+        fg = -1;
+        bg = -1;
+      }
 #elif defined(HAVE_ASSUME_DEFAULT_COLORS)
-    if(assume_default_colors(-1, -1) == OK)
-    {
-      fg = -1;
-      bg = -1;
-    }
+      if(assume_default_colors(-1, -1) == OK)
+      {
+        fg = -1;
+        bg = -1;
+      }
 #endif
-    init_pair(1, COLOR_RED, bg);      /* Error / Warning / Deleted */
-    init_pair(2, COLOR_GREEN, bg);    /* Success / Healthy / Marked */
-    init_pair(3, COLOR_CYAN, bg);     /* Header / NVMe / Focus */
-    init_pair(4, COLOR_YELLOW, bg);   /* Caution / Accent */
-    init_pair(5, fg, bg);             /* Borders / Separators (used with A_DIM) */
-    init_pair(6, COLOR_MAGENTA, bg);  /* Badges / Videos */
-    init_pair(7, COLOR_WHITE, COLOR_BLUE);    /* Active selection bar */
-    init_pair(8, COLOR_BLACK, COLOR_CYAN);    /* Tag pill / Column header */
-    init_pair(9, COLOR_BLACK, COLOR_GREEN);   /* Success badge */
-    init_pair(10, fg, bg);            /* Normal terminal text */
+      init_pair(1, COLOR_RED, bg);      /* Error / Warning / Deleted */
+      init_pair(2, COLOR_GREEN, bg);    /* Success / Healthy / Marked */
+      init_pair(3, COLOR_CYAN, bg);     /* Header / NVMe / Focus */
+      init_pair(4, COLOR_YELLOW, bg);   /* Caution / Accent */
+      init_pair(5, fg, bg);             /* Borders / Separators (used with A_DIM) */
+      init_pair(6, COLOR_MAGENTA, bg);  /* Badges / Videos */
+      init_pair(7, COLOR_WHITE, COLOR_BLUE);    /* Active selection bar */
+      init_pair(8, COLOR_BLACK, COLOR_CYAN);    /* Tag pill / Column header */
+      init_pair(9, COLOR_BLACK, COLOR_GREEN);   /* Success badge */
+      init_pair(10, fg, bg);            /* Normal terminal text */
+    }
   }
   noecho();
 #ifndef DJGPP

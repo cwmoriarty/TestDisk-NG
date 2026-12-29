@@ -347,16 +347,7 @@ int td_run_doctor(const char *tool_name, int json_output, const char *output_dir
 #else
   cwd_writable = 1;
 #endif
-#if !defined(__MINGW32__) && !defined(DJGPP)
-  {
-    struct statvfs sv;
-    if(statvfs(check_dir, &sv) == 0)
-    {
-      cwd_free_bytes = (uint64_t)sv.f_bavail * (uint64_t)sv.f_frsize;
-      have_free_bytes = 1;
-    }
-  }
-#endif
+  have_free_bytes = td_get_dest_free_bytes(check_dir, &cwd_free_bytes, NULL, 0);
 
 #if defined(__APPLE__)
   {
@@ -368,19 +359,37 @@ int td_run_doctor(const char *tool_name, int json_output, const char *output_dir
       raw_status = "pass";
       raw_hint = "Raw block devices (/dev/rdisk*) are readable (Full Disk Access granted).";
     }
+    else if(errno == EBUSY)
+    {
+      int bfd = open("/dev/disk0", O_RDONLY);
+      if(bfd >= 0)
+      {
+        close(bfd);
+        raw_ok = 1;
+        raw_status = "pass";
+        raw_hint = "Disk access granted (/dev/rdisk0 busy while boot volume is mounted; unmount external disks with 'diskutil unmountDisk /dev/diskN' before writing).";
+      }
+      else
+      {
+        raw_status = "info";
+        raw_hint = "Boot disk /dev/rdisk0 is busy while mounted; unmount external disks with 'diskutil unmountDisk /dev/diskN' before recovery.";
+      }
+    }
     else if(errno == EPERM)
     {
       raw_status = "warn";
       raw_warn = 1;
       raw_hint = is_root
-        ? "macOS TCC denied /dev/rdisk0 (EPERM) even as root. Grant Full Disk Access to your terminal in System Settings -> Privacy & Security -> Full Disk Access."
-        : "macOS denied /dev/rdisk0 (EPERM). Grant Full Disk Access to your terminal in System Settings -> Privacy & Security -> Full Disk Access, and run with sudo for physical disks.";
+        ? "macOS TCC denied /dev/rdisk0 (EPERM) even as root. Grant Full Disk Access to your Terminal app in System Settings -> Privacy & Security -> Full Disk Access, then quit (Cmd+Q) and reopen Terminal."
+        : "macOS denied /dev/rdisk0 (EPERM). Grant Full Disk Access to your Terminal app in System Settings -> Privacy & Security -> Full Disk Access, quit/reopen Terminal, and verify with 'sudo testdisk-ng --doctor'.";
     }
     else if(errno == EACCES)
     {
       raw_status = "warn";
       raw_warn = is_root ? 1 : 0; /* Don't double-count with !is_root */
-      raw_hint = "Permission denied on /dev/rdisk0 (EACCES). Run with sudo for physical disks (disk image files work without sudo).";
+      raw_hint = is_root
+        ? "Permission denied on /dev/rdisk0 (EACCES) even as root."
+        : "Permission denied on /dev/rdisk0 (EACCES). Run 'sudo testdisk-ng --doctor' to verify root + Full Disk Access (disk images work without sudo).";
     }
     else
     {
@@ -391,6 +400,7 @@ int td_run_doctor(const char *tool_name, int json_output, const char *output_dir
 #elif defined(TARGET_LINUX) || defined(__linux__)
   {
     int probed = 0;
+    int saw_denied = 0;
     DIR *bd = opendir("/sys/block");
     if(bd != NULL)
     {
@@ -416,17 +426,18 @@ int td_run_doctor(const char *tool_name, int json_output, const char *output_dir
           break;
         }
         if(errno == EACCES || errno == EPERM)
-        {
-          probed = 1;
-          raw_status = "warn";
-          raw_warn = is_root ? 1 : 0;
-          raw_hint = is_root
-            ? "Block device access denied even as root (check container capabilities / device cgroup)."
-            : "Raw block device access denied. Run with sudo or add your user to the 'disk' group (disk images work without sudo).";
-          break;
-        }
+          saw_denied = 1;
       }
       closedir(bd);
+    }
+    if(!probed && saw_denied)
+    {
+      probed = 1;
+      raw_status = "warn";
+      raw_warn = is_root ? 1 : 0;
+      raw_hint = is_root
+        ? "Block device access denied even as root (check container capabilities / device cgroup)."
+        : "Raw block device access denied. Run with sudo or add your user to the 'disk' group (disk images work without sudo).";
     }
     if(!probed)
     {
@@ -445,6 +456,21 @@ int td_run_doctor(const char *tool_name, int json_output, const char *output_dir
   const int jpeg_ok = 1;
 #else
   const int jpeg_ok = 0;
+#endif
+#if defined(HAVE_LIBEXT2FS)
+  const int ext2fs_ok = 1;
+#else
+  const int ext2fs_ok = 0;
+#endif
+#if defined(HAVE_LIBNTFS) || defined(HAVE_LIBNTFS3G)
+  const int ntfs_ok = 1;
+#else
+  const int ntfs_ok = 0;
+#endif
+#if defined(HAVE_LIBEWF)
+  const int ewf_ok = 1;
+#else
+  const int ewf_ok = 0;
 #endif
   if(!is_root)
     warnings++;
@@ -475,10 +501,13 @@ int td_run_doctor(const char *tool_name, int json_output, const char *output_dir
     json_write_escaped_str(stdout, raw_hint);
     fputs(",\n  \"cwd\": ", stdout);
     json_write_escaped_str(stdout, check_dir);
-    fprintf(stdout, ",\n  \"cwd_writable\": %s,\n  \"cwd_free_bytes\": %llu,\n  \"jpeg_validation\": %s,\n  \"warnings\": %d,\n  \"ok\": %s\n}\n",
+    fprintf(stdout, ",\n  \"cwd_writable\": %s,\n  \"cwd_free_bytes\": %llu,\n  \"jpeg_validation\": %s,\n  \"ext2fs_browse\": %s,\n  \"ntfs_browse\": %s,\n  \"ewf_support\": %s,\n  \"warnings\": %d,\n  \"ok\": %s\n}\n",
             cwd_writable ? "true" : "false",
             (unsigned long long)cwd_free_bytes,
             jpeg_ok ? "true" : "false",
+            ext2fs_ok ? "true" : "false",
+            ntfs_ok ? "true" : "false",
+            ewf_ok ? "true" : "false",
             warnings,
             hard_fail ? "false" : "true");
     fflush(stdout);
@@ -527,6 +556,8 @@ int td_run_doctor(const char *tool_name, int json_output, const char *output_dir
   }
   else
   {
+    printf("[INFO] FS Browsing     : Built-in FAT/exFAT/APFS/HFS+/Btrfs/ZFS/XFS/F2FS/UFS/UDF/ISO; ext2/3/4=%s, NTFS=%s, E01=%s\n",
+           ext2fs_ok ? "yes" : "no", ntfs_ok ? "yes" : "no", ewf_ok ? "yes" : "no");
     printf("[PASS] Safety Defaults : Read-only scan; same-device copy guard and --snapshot / --undo active\n");
   }
   printf("[INFO] SSD / Encrypted : Unmount or image SSDs promptly (TRIM); unlock FileVault/BitLocker/LUKS read-only first\n");

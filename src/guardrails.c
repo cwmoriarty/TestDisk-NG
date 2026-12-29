@@ -20,6 +20,7 @@
 #endif
 
 #include <stdio.h>
+#include <errno.h>
 #ifdef HAVE_STDLIB_H
 #include <stdlib.h>
 #endif
@@ -53,6 +54,7 @@
 #include "guardrails.h"
 
 static int g_td_allow_same_device = 0;
+static int g_td_filecopy_refused = 0;
 
 void td_set_allow_same_device(int allow)
 {
@@ -62,6 +64,16 @@ void td_set_allow_same_device(int allow)
 int td_get_allow_same_device(void)
 {
   return g_td_allow_same_device;
+}
+
+void td_set_filecopy_refused(int refused)
+{
+  g_td_filecopy_refused = (refused != 0) ? 1 : 0;
+}
+
+int td_get_filecopy_refused(void)
+{
+  return g_td_filecopy_refused;
 }
 
 static void td_fill_enc_messages(td_media_diag_t *out)
@@ -683,21 +695,34 @@ int td_is_same_device_dest(const disk_t *disk, const char *dest_path,
     if(strncmp(src_path, "/dev/", 5u) == 0)
     {
       struct statfs sfs;
-      if(statfs(parent_dir, &sfs) == 0 && strncmp(sfs.f_mntfromname, "/dev/", 5u) == 0)
+      if(statfs(parent_dir, &sfs) == 0)
       {
-        const char *src_bsd = src_path + 5u;
-        const char *dst_bsd = sfs.f_mntfromname + 5u;
-        td_apple_bsd_set_t src_set, dst_set;
-        while(*src_bsd == '/') src_bsd++;
-        while(*dst_bsd == '/') dst_bsd++;
-        if(strncmp(src_bsd, "rdisk", 5u) == 0)
-          src_bsd++;
-        if(strncmp(dst_bsd, "rdisk", 5u) == 0)
-          dst_bsd++;
-        td_apple_collect_bsd_ancestors(src_bsd, &src_set);
-        td_apple_collect_bsd_ancestors(dst_bsd, &dst_set);
-        if(td_apple_bsd_sets_intersect(&src_set, &dst_set))
-          same_dev = 1;
+        const char *dst_dev_path = NULL;
+        if(strncmp(sfs.f_mntfromname, "/dev/", 5u) == 0)
+          dst_dev_path = sfs.f_mntfromname;
+        else
+        {
+          /* APFS snapshots mount as "com.apple.TimeMachine...@/dev/disk3s5" */
+          const char *at_dev = strstr(sfs.f_mntfromname, "@/dev/");
+          if(at_dev != NULL)
+            dst_dev_path = at_dev + 1u;
+        }
+        if(dst_dev_path != NULL)
+        {
+          const char *src_bsd = src_path + 5u;
+          const char *dst_bsd = dst_dev_path + 5u;
+          td_apple_bsd_set_t src_set, dst_set;
+          while(*src_bsd == '/') src_bsd++;
+          while(*dst_bsd == '/') dst_bsd++;
+          if(strncmp(src_bsd, "rdisk", 5u) == 0)
+            src_bsd++;
+          if(strncmp(dst_bsd, "rdisk", 5u) == 0)
+            dst_bsd++;
+          td_apple_collect_bsd_ancestors(src_bsd, &src_set);
+          td_apple_collect_bsd_ancestors(dst_bsd, &dst_set);
+          if(td_apple_bsd_sets_intersect(&src_set, &dst_set))
+            same_dev = 1;
+        }
       }
     }
     free(src_rp);
@@ -720,6 +745,56 @@ int td_is_same_device_dest(const disk_t *disk, const char *dest_path,
       if(td_linux_dev_sets_intersect(&src_vis, &dst_vis) ||
          td_linux_dev_sets_intersect(&src_leaves, &dst_leaves))
         same_dev = 1;
+      /* Check all member devices of multi-device Btrfs pools via /sys/fs/btrfs/<fsid>/devices/ */
+      if(!same_dev && major(dst_st.st_dev) == 0)
+      {
+        DIR *bdir = opendir("/sys/fs/btrfs");
+        if(bdir != NULL)
+        {
+          struct dirent *be;
+          while(!same_dev && (be = readdir(bdir)) != NULL)
+          {
+            char dpath[512];
+            DIR *ddir;
+            int pool_matches_dst = 0;
+            int pool_matches_src = 0;
+            if(be->d_name[0] == '.')
+              continue;
+            snprintf(dpath, sizeof(dpath), "/sys/fs/btrfs/%s/devices", be->d_name);
+            ddir = opendir(dpath);
+            if(ddir == NULL)
+              continue;
+            {
+              struct dirent *de;
+              while((de = readdir(ddir)) != NULL)
+              {
+                char devfile[640];
+                dev_t mdev = 0;
+                if(de->d_name[0] == '.')
+                  continue;
+                snprintf(devfile, sizeof(devfile), "%s/%s/dev", dpath, de->d_name);
+                if(td_linux_read_dev_id(devfile, &mdev))
+                {
+                  td_linux_dev_set_t m_vis, m_leaves;
+                  m_vis.count = 0u;
+                  m_leaves.count = 0u;
+                  td_linux_collect_backing_devs(mdev, &m_vis, &m_leaves, 0);
+                  if(td_linux_dev_sets_intersect(&m_vis, &dst_vis) ||
+                     td_linux_dev_sets_intersect(&m_leaves, &dst_leaves))
+                    pool_matches_dst = 1;
+                  if(td_linux_dev_sets_intersect(&m_vis, &src_vis) ||
+                     td_linux_dev_sets_intersect(&m_leaves, &src_leaves))
+                    pool_matches_src = 1;
+                }
+              }
+            }
+            closedir(ddir);
+            if(pool_matches_dst && pool_matches_src)
+              same_dev = 1;
+          }
+          closedir(bdir);
+        }
+      }
     }
   }
 #endif
@@ -1183,6 +1258,8 @@ void td_probe_encryption(disk_t *disk, const partition_t *partition, td_media_di
 
     if(max_avail < 512ULL)
       return;
+    if(disk->sector_size > want && (uint64_t)disk->sector_size <= max_avail)
+      want = disk->sector_size;
     if((uint64_t)want > max_avail)
       want = (unsigned int)max_avail;
     if(disk->sector_size > 0u && want >= disk->sector_size)
@@ -1315,4 +1392,58 @@ void td_diagnose_zero_files(disk_t *disk, const partition_t *partition,
   out->hint = out->is_apfs
     ? "Check [File Opt] enabled formats, try Whole disk or Paranoid: No, or inspect APFS /Snapshots in testdisk-ng."
     : "Check [File Opt] enabled formats, try Whole disk or Paranoid: No, or browse filesystem metadata in testdisk-ng.";
+}
+
+void td_print_open_error(FILE *out, const char *device, int errnum, const char *prog_name)
+{
+  const char *prog = (prog_name != NULL && prog_name[0] != '\0') ? prog_name : "testdisk-ng";
+  const char *dev = (device != NULL && device[0] != '\0') ? device : "(null)";
+  if(out == NULL)
+    return;
+  if(errnum != 0)
+    fprintf(out, "Unable to open file or device %s: %s\n", dev, strerror(errnum));
+  else
+    fprintf(out, "Unable to open file or device %s\n", dev);
+
+#if defined(__APPLE__)
+  if(errnum == EBUSY && strncmp(dev, "/dev/", 5u) == 0)
+  {
+    const char *base = dev + 5u;
+    unsigned int dnum = 0;
+    if(strncmp(base, "rdisk", 5u) == 0)
+      base += 5u;
+    else if(strncmp(base, "disk", 4u) == 0)
+      base += 4u;
+    else
+      base = NULL;
+    if(base != NULL && *base >= '0' && *base <= '9')
+    {
+      while(*base >= '0' && *base <= '9')
+      {
+        dnum = dnum * 10u + (unsigned int)(*base - '0');
+        base++;
+      }
+      fprintf(out, "Hint: Disk is mounted and busy. Unmount it (do not eject) first:\n"
+                   "      diskutil unmountDisk /dev/disk%u\n", dnum);
+    }
+    else
+    {
+      fprintf(out, "Hint: Disk is mounted and busy. Unmount it first with: diskutil unmountDisk <disk>\n");
+    }
+  }
+  else if(errnum == EPERM && strncmp(dev, "/dev/", 5u) == 0)
+  {
+    fprintf(out, "Hint: macOS Full Disk Access is blocking raw device access.\n"
+                 "      Enable your terminal app in System Settings > Privacy & Security > Full Disk Access,\n"
+                 "      then quit and reopen your terminal app and run again.\n");
+  }
+#endif
+#if defined(HAVE_GETEUID) && !defined(DISABLED_FOR_FRAMAC)
+  if(errnum == EACCES && geteuid() != 0 && strncmp(dev, "/dev/", 5u) == 0)
+  {
+    fprintf(out, "Hint: Raw disks require root privileges. Re-run with: sudo %s %s\n", prog, dev);
+  }
+#else
+  (void)prog;
+#endif
 }

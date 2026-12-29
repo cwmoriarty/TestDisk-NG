@@ -34,6 +34,9 @@
 #ifdef HAVE_ERRNO_H
 #include <errno.h>
 #endif
+#ifdef HAVE_UNISTD_H
+#include <unistd.h>
+#endif
 
 #if defined(HAVE_LIBEXT2FS)
 #ifdef HAVE_EXT2FS_EXT2_FS_H
@@ -298,8 +301,15 @@ static copy_file_t ext2_copy(disk_t *disk_car, const partition_t *partition, dir
   f_out=fopen_local(&new_file, dir_data->local_dir, dir_data->current_directory);
   if(!f_out)
   {
-    log_critical("Can't create file %s: %s\n", new_file, strerror(errno));
+    const int open_err = errno;
+    log_critical("Can't create file %s: %s\n", (new_file ? new_file : dir_data->current_directory), strerror(open_err));
     free(new_file);
+    if(open_err == ENOSPC
+#ifdef EDQUOT
+       || open_err == EDQUOT
+#endif
+      )
+      return CP_NOSPACE;
     return CP_CREATE_FAILED;
   }
   {
@@ -347,9 +357,22 @@ static copy_file_t ext2_copy(disk_t *disk_car, const partition_t *partition, dir
       log_error("Error while closing ext2 file\n");
       error = CP_CLOSE_FAILED;
     }
-    fclose(f_out);
-    set_date(new_file, file->td_atime, file->td_mtime);
-    (void)set_mode(new_file, file->st_mode);
+    if(fclose(f_out) != 0 && error == CP_OK)
+    {
+      const int close_err = errno;
+      error = (close_err == ENOSPC
+#ifdef EDQUOT
+               || close_err == EDQUOT
+#endif
+              ) ? CP_NOSPACE : CP_CLOSE_FAILED;
+    }
+    if(error != CP_OK)
+      unlink(new_file);
+    else
+    {
+      set_date(new_file, file->td_atime, file->td_mtime);
+      (void)set_mode(new_file, file->st_mode);
+    }
   }
   free(new_file);
   return error;

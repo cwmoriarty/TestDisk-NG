@@ -258,7 +258,7 @@ static list_disk_t *insert_new_disk_nodup(list_disk_t *list_disk, disk_t *disk_c
 }
 #endif
 
-#if defined(HAVE_GLOB_H)
+#if defined(HAVE_GLOB_H) && !defined(__APPLE__) && !defined(__MINGW32__) && !defined(__CYGWIN__) && !defined(DJGPP)
 /*@
   @ requires valid_read_string(device_pattern);
   @ requires \valid(list_disk);
@@ -555,6 +555,7 @@ static list_disk_t *hd_parse_apple(list_disk_t *list_disk, const int verbose, co
 list_disk_t *hd_parse(list_disk_t *list_disk, const int verbose, const int testdisk_mode)
 {
   unsigned int i;
+  (void)i;
 #ifdef DJGPP
   int ind_stop=0;
   for(i=0x80;(i<0x88)&&!ind_stop;i++)
@@ -700,7 +701,7 @@ list_disk_t *hd_parse(list_disk_t *list_disk, const int verbose, const int testd
       device_mmc[strlen(device_mmc)-1]='0'+i;
       list_disk=insert_new_disk(list_disk, file_test_availability(device_mmc, verbose, testdisk_mode));
     }
-#if defined(HAVE_GLOB_H)
+#if defined(HAVE_GLOB_H) && !defined(__APPLE__) && !defined(__MINGW32__) && !defined(__CYGWIN__) && !defined(DJGPP)
     /* Disk SCSI */
     list_disk=hd_glob_parse("/dev/sd[a-z]", list_disk, verbose, testdisk_mode);
     list_disk=hd_glob_parse("/dev/sd[a-z][a-z]", list_disk, verbose, testdisk_mode);
@@ -1760,6 +1761,12 @@ static int file_pread_aux(const disk_t *disk, void *buf, const unsigned int coun
 {
   long int ret;
   const int fd=((const struct info_file_struct *)disk->data)->handle;
+  if(disk->io_fatal_errno != 0)
+  {
+    memset(buf, 0, count);
+    errno = disk->io_fatal_errno;
+    return -1;
+  }
 #if defined(__CYGWIN__)
   if(lseek(fd,offset,SEEK_SET) < 0)
   {
@@ -1844,46 +1851,87 @@ static int file_pread_aux(const disk_t *disk, void *buf, const unsigned int coun
     const int saved_errno = errno;
     if(offset+count <= disk->disk_size && offset+count <= disk->disk_real_size)
     {
+      disk_t *mdisk = (disk_t *)disk;
       const unsigned int ss_safe = (disk->sector_size > 0) ? disk->sector_size : DEFAULT_SECTOR_SIZE;
       const unsigned int missed = (ret > 0 && (unsigned int)ret < count) ? (count - (unsigned int)ret) : count;
-      ((disk_t *)disk)->consecutive_read_errors++;
-      ((disk_t *)disk)->total_bad_sectors += (missed + ss_safe - 1U) / ss_safe;
-      if(((disk_t *)disk)->consecutive_read_errors == 5)
+      int is_fatal = 0;
+      mdisk->consecutive_read_errors++;
+      mdisk->total_bad_sectors += (missed + ss_safe - 1U) / ss_safe;
+      if(ret < 0 && (saved_errno == ENXIO || saved_errno == ENODEV || saved_errno == EBADF
+#ifdef ENOMEDIUM
+          || saved_errno == ENOMEDIUM
+#endif
+          ))
       {
-        log_error("[TIMEOUT / HARDWARE WARNING] Multiple consecutive I/O read errors on %s at LBA %llu. Media may be failing or degraded.\n",
-            (disk->device ? disk->device : "drive"), (unsigned long long)(offset / ss_safe));
+        is_fatal = 1;
+        mdisk->io_fatal_errno = saved_errno;
       }
+      if(is_fatal)
       {
-        const char *reason = "Partial read";
-#if !defined(__MINGW32__) && !defined(DJGPP) && !defined(DISABLED_FOR_FRAMAC)
-        char errbuf[128];
-        if(ret < 0)
+        log_error("[DEVICE DISCONNECTED] Fatal read error on %s at LBA %llu (errno=%d: %s). Aborting further reads.\n",
+            (disk->device ? disk->device : "drive"), (unsigned long long)(offset / ss_safe),
+            saved_errno, strerror(saved_errno));
+      }
+      else
+      {
+        if(mdisk->consecutive_read_errors == 5)
         {
-          errbuf[0] = '\0';
-#if defined(__GLIBC__) && defined(_GNU_SOURCE)
-          reason = strerror_r(saved_errno, errbuf, sizeof(errbuf));
-#else
-          if(strerror_r(saved_errno, errbuf, sizeof(errbuf)) == 0)
-            reason = errbuf;
-          else
-            reason = "I/O error";
-#endif
+          log_error("[TIMEOUT / HARDWARE WARNING] Multiple consecutive I/O read errors on %s at LBA %llu. Media may be failing or degraded.\n",
+              (disk->device ? disk->device : "drive"), (unsigned long long)(offset / ss_safe));
         }
-        else if(ret == 0)
-          reason = "read after end of file";
+        mdisk->io_err_log_count++;
+        /* Log first 64 errors, then power-of-2 checkpoints to prevent multi-GB log floods on failing drives */
+        if(mdisk->io_err_log_count <= 64ULL || (mdisk->io_err_log_count & (mdisk->io_err_log_count - 1ULL)) == 0ULL)
+        {
+          const char *reason = "Partial read";
+#if !defined(__MINGW32__) && !defined(DJGPP) && !defined(DISABLED_FOR_FRAMAC)
+          char errbuf[128];
+          if(ret < 0)
+          {
+            errbuf[0] = '\0';
+#if defined(__GLIBC__) && defined(_GNU_SOURCE)
+            reason = strerror_r(saved_errno, errbuf, sizeof(errbuf));
 #else
-        if(ret < 0)
-          reason = strerror(saved_errno);
-        else if(ret == 0)
-          reason = "read after end of file";
+            if(strerror_r(saved_errno, errbuf, sizeof(errbuf)) == 0)
+              reason = errbuf;
+            else
+              reason = "I/O error";
 #endif
-        log_error("file_pread(%d,%u,buffer,%lu(%u/%u/%u)) read err: %s\n",
-            fd, (unsigned)(count/disk->sector_size),
-            (long unsigned)(offset/disk->sector_size),
-            offset2cylinder(disk, offset),
-            offset2head(disk, offset),
-            offset2sector(disk, offset),
-            reason);
+          }
+          else if(ret == 0)
+            reason = "read after end of file";
+#else
+          if(ret < 0)
+            reason = strerror(saved_errno);
+          else if(ret == 0)
+            reason = "read after end of file";
+#endif
+          if(mdisk->io_err_suppressed > 0ULL)
+          {
+            log_error("file_pread(%d,%u,buffer,%lu(%u/%u/%u)) read err: %s (%llu similar errors suppressed)\n",
+                fd, (unsigned)(count/disk->sector_size),
+                (long unsigned)(offset/disk->sector_size),
+                offset2cylinder(disk, offset),
+                offset2head(disk, offset),
+                offset2sector(disk, offset),
+                reason, (unsigned long long)mdisk->io_err_suppressed);
+            mdisk->io_err_suppressed = 0ULL;
+          }
+          else
+          {
+            log_error("file_pread(%d,%u,buffer,%lu(%u/%u/%u)) read err: %s\n",
+                fd, (unsigned)(count/disk->sector_size),
+                (long unsigned)(offset/disk->sector_size),
+                offset2cylinder(disk, offset),
+                offset2head(disk, offset),
+                offset2sector(disk, offset),
+                reason);
+          }
+        }
+        else
+        {
+          mdisk->io_err_suppressed++;
+        }
       }
     }
     if(ret<=0)
@@ -2352,6 +2400,12 @@ disk_t *file_test_availability(const char *device, const int verbose, int testdi
       return fewf_init(device, testdisk_mode);
 #else
       log_info("EWF format detected but missing library.\n");
+      fprintf(stderr, "Error: '%s' is an EWF/E01 forensic image, which requires libewf (not compiled in this build).\n", device);
+#ifdef ENOTSUP
+      errno = ENOTSUP;
+#else
+      errno = EINVAL;
+#endif
       return NULL;
 #endif
     }
@@ -2419,6 +2473,7 @@ disk_t *file_test_availability(const char *device, const int verbose, int testdi
 #endif
   generic_clean(disk_car);
   close(hd_h);
+  errno = EINVAL;
   return NULL;
 }
 

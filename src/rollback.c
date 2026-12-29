@@ -48,6 +48,7 @@
 
 #include "types.h"
 #include "common.h"
+#include "guardrails.h"
 #include "crc.h"
 #include "log.h"
 #include "rollback.h"
@@ -206,29 +207,61 @@ int safety_rollback_backup(disk_t *disk_car, const char *action_desc, char *out_
   else
     snprintf(time_str, sizeof(time_str), "%llu", (unsigned long long)now);
 
-  char filename[256];
+  char filename[512];
+  char tmp_filename[544];
+  char dir_for_sync[512];
+  const char *dirs[2];
+  unsigned int dir_idx;
   int sfd = -1;
   int open_flags = O_WRONLY | O_CREAT | O_EXCL;
 #ifdef O_NOFOLLOW
   open_flags |= O_NOFOLLOW;
 #endif
-  for(unsigned int attempt = 0; attempt < 100U && sfd < 0; attempt++)
+  dirs[0] = ".";
+  dirs[1] = getenv("TMPDIR");
+  if(dirs[1] == NULL || dirs[1][0] == '\0')
+    dirs[1] = "/tmp";
+  dir_for_sync[0] = '\0';
+  filename[0] = '\0';
+  tmp_filename[0] = '\0';
+  for(dir_idx = 0; dir_idx < 2U && sfd < 0; dir_idx++)
   {
-    if(attempt == 0)
-      snprintf(filename, sizeof(filename), "testdisk_undo_%s_%s.bin", clean_dev, time_str);
-    else
-      snprintf(filename, sizeof(filename), "testdisk_undo_%s_%s_%u_%u.bin",
-               clean_dev, time_str, (unsigned int)getpid(), attempt);
-    sfd = open(filename, open_flags, 0600);
-    if(sfd < 0 && errno != EEXIST)
-      break;
+    const char *base_dir = dirs[dir_idx];
+    for(unsigned int attempt = 0; attempt < 100U && sfd < 0; attempt++)
+    {
+      if(dir_idx == 0)
+      {
+        if(attempt == 0)
+          snprintf(filename, sizeof(filename), "testdisk_undo_%s_%s.bin", clean_dev, time_str);
+        else
+          snprintf(filename, sizeof(filename), "testdisk_undo_%s_%s_%u_%u.bin",
+                   clean_dev, time_str, (unsigned int)getpid(), attempt);
+      }
+      else
+      {
+        if(attempt == 0)
+          snprintf(filename, sizeof(filename), "%s/testdisk_undo_%s_%s.bin", base_dir, clean_dev, time_str);
+        else
+          snprintf(filename, sizeof(filename), "%s/testdisk_undo_%s_%s_%u_%u.bin",
+                   base_dir, clean_dev, time_str, (unsigned int)getpid(), attempt);
+      }
+      snprintf(tmp_filename, sizeof(tmp_filename), "%s.tmp", filename);
+      sfd = open(tmp_filename, open_flags, 0600);
+      if(sfd >= 0)
+      {
+        snprintf(dir_for_sync, sizeof(dir_for_sync), "%s", base_dir);
+        break;
+      }
+      if(errno != EEXIST)
+        break;
+    }
   }
   FILE *fp = (sfd >= 0) ? fdopen(sfd, "wb") : NULL;
   if(fp == NULL && sfd >= 0)
   {
     int saved_errno = errno;
     close(sfd);
-    unlink(filename);
+    unlink(tmp_filename);
     errno = saved_errno;
   }
   if(fp == NULL)
@@ -268,7 +301,7 @@ int safety_rollback_backup(disk_t *disk_car, const char *action_desc, char *out_
   {
     log_error("[SAFETY ROLLBACK] Failed writing header to journal.\n");
     fclose(fp);
-    unlink(filename);
+    unlink(tmp_filename);
     free(chunk0_buf);
     if(chunk1_buf) free(chunk1_buf);
     return -5;
@@ -287,7 +320,7 @@ int safety_rollback_backup(disk_t *disk_car, const char *action_desc, char *out_
     {
       log_error("[SAFETY ROLLBACK] Failed writing chunk 0 data.\n");
       fclose(fp);
-      unlink(filename);
+      unlink(tmp_filename);
       free(chunk0_buf);
       if(chunk1_buf) free(chunk1_buf);
       return -6;
@@ -309,7 +342,7 @@ int safety_rollback_backup(disk_t *disk_car, const char *action_desc, char *out_
     {
       log_error("[SAFETY ROLLBACK] Failed writing chunk 1 data.\n");
       fclose(fp);
-      unlink(filename);
+      unlink(tmp_filename);
       free(chunk1_buf);
       return -7;
     }
@@ -319,27 +352,60 @@ int safety_rollback_backup(disk_t *disk_car, const char *action_desc, char *out_
   if(fflush(fp) != 0)
   {
     int saved_errno = errno;
-    log_error("[SAFETY ROLLBACK] Failed flushing journal file '%s': %s\n", filename, strerror(saved_errno));
+    log_error("[SAFETY ROLLBACK] Failed flushing journal file '%s': %s\n", tmp_filename, strerror(saved_errno));
     fclose(fp);
-    unlink(filename);
+    unlink(tmp_filename);
     errno = saved_errno;
     return -8;
   }
-#if defined(HAVE_FSYNC)
+#if defined(__APPLE__) && defined(F_FULLFSYNC)
+  if(fcntl(fileno(fp), F_FULLFSYNC) != 0 && fsync(fileno(fp)) != 0)
+  {
+    int saved_errno = errno;
+    log_error("[SAFETY ROLLBACK] Failed syncing journal file '%s' to disk: %s\n", tmp_filename, strerror(saved_errno));
+    fclose(fp);
+    unlink(tmp_filename);
+    errno = saved_errno;
+    return -8;
+  }
+#elif defined(HAVE_FSYNC)
   if(fsync(fileno(fp)) != 0)
   {
     int saved_errno = errno;
-    log_warning("[SAFETY ROLLBACK] fsync warning for '%s': %s\n", filename, strerror(saved_errno));
+    log_error("[SAFETY ROLLBACK] Failed syncing journal file '%s' to disk: %s\n", tmp_filename, strerror(saved_errno));
+    fclose(fp);
+    unlink(tmp_filename);
+    errno = saved_errno;
+    return -8;
   }
 #endif
   if(fclose(fp) != 0)
   {
     int saved_errno = errno;
-    log_error("[SAFETY ROLLBACK] Failed closing journal file '%s': %s\n", filename, strerror(saved_errno));
-    unlink(filename);
+    log_error("[SAFETY ROLLBACK] Failed closing journal file '%s': %s\n", tmp_filename, strerror(saved_errno));
+    unlink(tmp_filename);
     errno = saved_errno;
     return -9;
   }
+  if(rename(tmp_filename, filename) != 0)
+  {
+    int saved_errno = errno;
+    log_error("[SAFETY ROLLBACK] Failed committing journal file '%s': %s\n", filename, strerror(saved_errno));
+    unlink(tmp_filename);
+    errno = saved_errno;
+    return -10;
+  }
+#if defined(HAVE_FSYNC) && defined(O_RDONLY)
+  if(dir_for_sync[0] != '\0')
+  {
+    int dfd = open(dir_for_sync, O_RDONLY);
+    if(dfd >= 0)
+    {
+      (void)fsync(dfd);
+      close(dfd);
+    }
+  }
+#endif
 
   if(out_journal_path != NULL && path_max > 0)
   {
@@ -641,7 +707,7 @@ int testdisk_rollback_restore(const char *undo_filename, const char *override_de
   if(fd < 0)
   {
     int saved_errno = errno;
-    fprintf(stderr, "\nError: Cannot open target device '%s' for writing: %s\n", target_dev, strerror(saved_errno));
+    td_print_open_error(stderr, target_dev, saved_errno, "testdisk-ng");
 #if defined(HAVE_GETEUID) && !defined(__CYGWIN__) && !defined(__MINGW32__) && !defined(DJGPP)
     if(geteuid() != 0)
     {

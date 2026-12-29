@@ -27,6 +27,9 @@
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
 #endif
+#ifdef HAVE_FCNTL_H
+#include <fcntl.h>
+#endif
 #ifdef HAVE_SYS_STAT_H
 #include <sys/stat.h>
 #endif
@@ -36,6 +39,9 @@
 #if (defined(__ARM_FEATURE_SHA2) || defined(__ARM_FEATURE_CRYPTO)) && defined(__aarch64__) && !defined(__AARCH64EB__) && !defined(DISABLED_FOR_FRAMAC)
 #include <arm_neon.h>
 #define PH_USE_ARM64_SHA256 1
+#elif defined(__APPLE__) && !defined(DISABLED_FOR_FRAMAC)
+#include <CommonCrypto/CommonDigest.h>
+#define PH_USE_COMMONCRYPTO_SHA256 1
 #endif
 #include "types.h"
 #include "common.h"
@@ -46,8 +52,37 @@
 #include "phreport.h"
 
 /* =========================================================================
- * Self-contained FIPS 180-4 SHA-256 (ARMv8 Crypto accelerated + portable C)
+ * Self-contained FIPS 180-4 SHA-256 (ARMv8 Crypto / Apple CommonCrypto / C)
  * ========================================================================= */
+#ifdef PH_USE_COMMONCRYPTO_SHA256
+typedef struct {
+  CC_SHA256_CTX cc;
+} ph_sha256_t;
+
+static void ph_sha256_init(ph_sha256_t *ctx)
+{
+  CC_SHA256_Init(&ctx->cc);
+}
+
+static void ph_sha256_update(ph_sha256_t *ctx, const uint8_t *data, size_t len)
+{
+  size_t off = 0;
+  if(len == 0 || data == NULL)
+    return;
+  while(off < len)
+  {
+    const size_t rem = len - off;
+    const CC_LONG chunk = (rem > 0x40000000u) ? 0x40000000u : (CC_LONG)rem;
+    CC_SHA256_Update(&ctx->cc, data + off, chunk);
+    off += (size_t)chunk;
+  }
+}
+
+static void ph_sha256_final(ph_sha256_t *ctx, uint8_t hash[32])
+{
+  CC_SHA256_Final(hash, &ctx->cc);
+}
+#else
 typedef struct {
   uint32_t state[8];
   uint64_t bitlen;
@@ -85,37 +120,50 @@ static const uint32_t ph_sha256_k[64] = {
       (m0) = vsha256su1q_u32(vsha256su0q_u32((m0), (m1)), (m2), (m3)); \
   } while(0)
 
-static void ph_sha256_transform(ph_sha256_t *ctx, const uint8_t block[64])
+static void ph_sha256_transform_blocks(ph_sha256_t *ctx, const uint8_t *blocks, size_t nblocks)
 {
   uint32x4_t abcd = vld1q_u32(&ctx->state[0]);
   uint32x4_t efgh = vld1q_u32(&ctx->state[4]);
-  const uint32x4_t abcd_save = abcd;
-  const uint32x4_t efgh_save = efgh;
+  size_t b;
 
-  uint32x4_t m0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 0)));
-  uint32x4_t m1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 16)));
-  uint32x4_t m2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 32)));
-  uint32x4_t m3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 48)));
+  for(b = 0; b < nblocks; b++)
+  {
+    const uint8_t *block = blocks + b * 64u;
+    const uint32x4_t abcd_save = abcd;
+    const uint32x4_t efgh_save = efgh;
 
-  PH_SHA256_ROUND4(m0, m1, m2, m3,  0, 1);
-  PH_SHA256_ROUND4(m1, m2, m3, m0,  4, 1);
-  PH_SHA256_ROUND4(m2, m3, m0, m1,  8, 1);
-  PH_SHA256_ROUND4(m3, m0, m1, m2, 12, 1);
-  PH_SHA256_ROUND4(m0, m1, m2, m3, 16, 1);
-  PH_SHA256_ROUND4(m1, m2, m3, m0, 20, 1);
-  PH_SHA256_ROUND4(m2, m3, m0, m1, 24, 1);
-  PH_SHA256_ROUND4(m3, m0, m1, m2, 28, 1);
-  PH_SHA256_ROUND4(m0, m1, m2, m3, 32, 1);
-  PH_SHA256_ROUND4(m1, m2, m3, m0, 36, 1);
-  PH_SHA256_ROUND4(m2, m3, m0, m1, 40, 1);
-  PH_SHA256_ROUND4(m3, m0, m1, m2, 44, 1);
-  PH_SHA256_ROUND4(m0, m1, m2, m3, 48, 0);
-  PH_SHA256_ROUND4(m1, m2, m3, m0, 52, 0);
-  PH_SHA256_ROUND4(m2, m3, m0, m1, 56, 0);
-  PH_SHA256_ROUND4(m3, m0, m1, m2, 60, 0);
+    uint32x4_t m0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 0)));
+    uint32x4_t m1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 16)));
+    uint32x4_t m2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 32)));
+    uint32x4_t m3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 48)));
 
-  vst1q_u32(&ctx->state[0], vaddq_u32(abcd, abcd_save));
-  vst1q_u32(&ctx->state[4], vaddq_u32(efgh, efgh_save));
+    PH_SHA256_ROUND4(m0, m1, m2, m3,  0, 1);
+    PH_SHA256_ROUND4(m1, m2, m3, m0,  4, 1);
+    PH_SHA256_ROUND4(m2, m3, m0, m1,  8, 1);
+    PH_SHA256_ROUND4(m3, m0, m1, m2, 12, 1);
+    PH_SHA256_ROUND4(m0, m1, m2, m3, 16, 1);
+    PH_SHA256_ROUND4(m1, m2, m3, m0, 20, 1);
+    PH_SHA256_ROUND4(m2, m3, m0, m1, 24, 1);
+    PH_SHA256_ROUND4(m3, m0, m1, m2, 28, 1);
+    PH_SHA256_ROUND4(m0, m1, m2, m3, 32, 1);
+    PH_SHA256_ROUND4(m1, m2, m3, m0, 36, 1);
+    PH_SHA256_ROUND4(m2, m3, m0, m1, 40, 1);
+    PH_SHA256_ROUND4(m3, m0, m1, m2, 44, 1);
+    PH_SHA256_ROUND4(m0, m1, m2, m3, 48, 0);
+    PH_SHA256_ROUND4(m1, m2, m3, m0, 52, 0);
+    PH_SHA256_ROUND4(m2, m3, m0, m1, 56, 0);
+    PH_SHA256_ROUND4(m3, m0, m1, m2, 60, 0);
+
+    abcd = vaddq_u32(abcd, abcd_save);
+    efgh = vaddq_u32(efgh, efgh_save);
+  }
+  vst1q_u32(&ctx->state[0], abcd);
+  vst1q_u32(&ctx->state[4], efgh);
+}
+
+static void ph_sha256_transform(ph_sha256_t *ctx, const uint8_t block[64])
+{
+  ph_sha256_transform_blocks(ctx, block, 1u);
 }
 #undef PH_SHA256_ROUND4
 #else
@@ -211,12 +259,22 @@ static void ph_sha256_update(ph_sha256_t *ctx, const uint8_t *data, size_t len)
       ctx->datalen = 0;
     }
   }
+#ifdef PH_USE_ARM64_SHA256
+  if(off + 64u <= len)
+  {
+    const size_t nblocks = (len - off) / 64u;
+    ph_sha256_transform_blocks(ctx, data + off, nblocks);
+    ctx->bitlen += (uint64_t)nblocks * 512ULL;
+    off += nblocks * 64u;
+  }
+#else
   while(off + 64u <= len)
   {
     ph_sha256_transform(ctx, data + off);
     ctx->bitlen += 512u;
     off += 64u;
   }
+#endif
   if(off < len)
   {
     const size_t rem = len - off;
@@ -259,6 +317,7 @@ static void ph_sha256_final(ph_sha256_t *ctx, uint8_t hash[32])
     hash[i * 4u + 3] = (uint8_t)(ctx->state[i]);
   }
 }
+#endif
 
 static void ph_sha256_hex(const uint8_t hash[32], char hex[65])
 {
@@ -359,7 +418,7 @@ static void ph_parse_tiff_ifd(const unsigned char *base, size_t len, uint32_t if
   uint16_t i;
   uint32_t cur_w = 0, cur_h = 0;
   uint32_t exif_w = 0, exif_h = 0;
-  if(depth > 3 || chain > 6 || ifd_off < 8u || (size_t)ifd_off + 2u > len)
+  if(base == NULL || depth > 3 || chain > 6 || ifd_off < 8u || (size_t)ifd_off + 2u > len)
     return;
   count = ph_tiff_u16(base + ifd_off, le);
   if(count > 256u)
@@ -487,6 +546,55 @@ static void ph_parse_tiff_ifd(const unsigned char *base, size_t len, uint32_t if
   }
 }
 
+static void ph_set_camera_make_model(ph_media_meta_t *meta, const char *make, const char *model)
+{
+  if(meta->camera[0] != '\0')
+    return;
+  if(make != NULL && make[0] != '\0' && model != NULL && model[0] != '\0')
+  {
+    const size_t mlen = strlen(make);
+    size_t fw_len = 0;
+    int model_has_make = 1;
+    size_t k;
+    for(k = 0; k < mlen; k++)
+    {
+      if(tolower((unsigned char)make[k]) != tolower((unsigned char)model[k]))
+      {
+        model_has_make = 0;
+        break;
+      }
+    }
+    /* Also catch "NIKON CORPORATION" + "NIKON Z 8" or "Canon Inc." + "Canon EOS R5" */
+    if(!model_has_make)
+    {
+      while(fw_len < mlen && make[fw_len] != ' ' && make[fw_len] != ',' && make[fw_len] != '.')
+        fw_len++;
+      if(fw_len >= 3u && strlen(model) >= fw_len)
+      {
+        int fw_match = 1;
+        for(k = 0; k < fw_len; k++)
+        {
+          if(tolower((unsigned char)make[k]) != tolower((unsigned char)model[k]))
+          {
+            fw_match = 0;
+            break;
+          }
+        }
+        if(fw_match && (model[fw_len] == '\0' || model[fw_len] == ' ' || model[fw_len] == '-' || model[fw_len] == '_'))
+          model_has_make = 1;
+      }
+    }
+    if(model_has_make)
+      snprintf(meta->camera, sizeof(meta->camera), "%s", model);
+    else
+      snprintf(meta->camera, sizeof(meta->camera), "%s %s", make, model);
+  }
+  else if(model != NULL && model[0] != '\0')
+    snprintf(meta->camera, sizeof(meta->camera), "%s", model);
+  else if(make != NULL && make[0] != '\0')
+    snprintf(meta->camera, sizeof(meta->camera), "%s", make);
+}
+
 static void ph_parse_tiff_blob(const unsigned char *buf, size_t len, ph_media_meta_t *meta)
 {
   int le;
@@ -498,7 +606,7 @@ static void ph_parse_tiff_blob(const unsigned char *buf, size_t len, ph_media_me
   int date_prio = 0;
   uint32_t w = 0, h = 0;
 
-  if(len < 16u)
+  if(buf == NULL || len < 16u)
     return;
   if(buf[0] == 'I' && buf[1] == 'I')
     le = 1;
@@ -512,29 +620,7 @@ static void ph_parse_tiff_blob(const unsigned char *buf, size_t len, ph_media_me
   ifd0 = ph_tiff_u32(buf + 4u, le);
   ph_parse_tiff_ifd(buf, len, ifd0, le, 0, 0, make, model, date, &date_prio, &w, &h);
 
-  if(make[0] != '\0' && model[0] != '\0')
-  {
-    const size_t mlen = strlen(make);
-    int model_has_make = 1;
-    size_t k;
-    for(k = 0; k < mlen; k++)
-    {
-      if(tolower((unsigned char)make[k]) != tolower((unsigned char)model[k]))
-      {
-        model_has_make = 0;
-        break;
-      }
-    }
-    if(model_has_make)
-      snprintf(meta->camera, sizeof(meta->camera), "%s", model);
-    else
-      snprintf(meta->camera, sizeof(meta->camera), "%s %s", make, model);
-  }
-  else if(model[0] != '\0')
-    snprintf(meta->camera, sizeof(meta->camera), "%s", model);
-  else if(make[0] != '\0')
-    snprintf(meta->camera, sizeof(meta->camera), "%s", make);
-
+  ph_set_camera_make_model(meta, make, model);
   if(date[0] != '\0' && meta->captured[0] == '\0')
     snprintf(meta->captured, sizeof(meta->captured), "%s", date);
   if(w > 0 && h > 0 && (uint64_t)w * (uint64_t)h > (uint64_t)meta->width * (uint64_t)meta->height)
@@ -544,9 +630,334 @@ static void ph_parse_tiff_blob(const unsigned char *buf, size_t len, ph_media_me
   }
 }
 
-static void ph_extract_isobmff_boxes(const unsigned char *buf, size_t start, size_t end,
-                                     int depth, ph_media_meta_t *meta)
+typedef struct {
+  int found;
+  uint64_t off;
+  uint64_t len;
+} ph_heic_exif_loc_t;
+
+static uint64_t ph_read_be_n(const unsigned char *p, unsigned int nbytes)
 {
+  uint64_t v = 0;
+  unsigned int i;
+  for(i = 0; i < nbytes && i < 8u; i++)
+    v = (v << 8) | p[i];
+  return v;
+}
+
+static void ph_parse_heic_exif_item(const unsigned char *buf, size_t len, ph_media_meta_t *meta)
+{
+  uint32_t tiff_off;
+  if(buf == NULL || len < 16u)
+    return;
+  tiff_off = td_read_be32(buf);
+  if((uint64_t)tiff_off + 16ULL <= (uint64_t)(len - 4u))
+  {
+    const unsigned char *eb = buf + 4u + tiff_off;
+    size_t el = len - 4u - tiff_off;
+    if(el >= 6u && memcmp(eb, "Exif\0\0", 6u) == 0)
+    {
+      eb += 6u;
+      el -= 6u;
+    }
+    ph_parse_tiff_blob(eb, el, meta);
+    return;
+  }
+  if(len >= 22u && memcmp(buf, "Exif\0\0", 6u) == 0)
+    ph_parse_tiff_blob(buf + 6u, len - 6u, meta);
+  else
+    ph_parse_tiff_blob(buf, len, meta);
+}
+
+static void ph_parse_qt_meta_keys_ilst(const unsigned char *buf, size_t start, size_t end,
+                                       ph_media_meta_t *meta)
+{
+  size_t pos = start;
+  unsigned int iter = 0;
+  uint32_t key_make = 0, key_model = 0, key_date = 0;
+  size_t ilst_start = 0, ilst_end = 0;
+  char make[32] = "";
+  char model[48] = "";
+
+  while(pos + 8u <= end && iter++ < 64u)
+  {
+    uint64_t bsize = td_read_be32(buf + pos);
+    const unsigned char *btype = buf + pos + 4u;
+    size_t hdr = 8u;
+    size_t b_end;
+    if(bsize == 1u)
+    {
+      if(pos + 16u > end) break;
+      bsize = td_read_be64(buf + pos + 8u);
+      hdr = 16u;
+    }
+    else if(bsize == 0u)
+      bsize = (uint64_t)(end - pos);
+    if(bsize < hdr || bsize > (uint64_t)(end - pos))
+      break;
+    b_end = pos + (size_t)bsize;
+
+    if(memcmp(btype, "keys", 4u) == 0 && b_end - (pos + hdr) >= 8u)
+    {
+      const uint32_t count = td_read_be32(buf + pos + hdr + 4u);
+      size_t kp = pos + hdr + 8u;
+      uint32_t ki;
+      for(ki = 1u; ki <= count && ki <= 128u && kp + 8u <= b_end; ki++)
+      {
+        const uint32_t ksize = td_read_be32(buf + kp);
+        if(ksize < 8u || (uint64_t)ksize > (uint64_t)(b_end - kp))
+          break;
+        {
+          const unsigned char *kval = buf + kp + 8u;
+          const size_t klen = (size_t)ksize - 8u;
+          if(klen == sizeof("com.apple.quicktime.make") - 1u &&
+             memcmp(kval, "com.apple.quicktime.make", sizeof("com.apple.quicktime.make") - 1u) == 0)
+            key_make = ki;
+          else if(klen == sizeof("com.apple.quicktime.model") - 1u &&
+                  memcmp(kval, "com.apple.quicktime.model", sizeof("com.apple.quicktime.model") - 1u) == 0)
+            key_model = ki;
+          else if(klen == sizeof("com.apple.quicktime.creationdate") - 1u &&
+                  memcmp(kval, "com.apple.quicktime.creationdate", sizeof("com.apple.quicktime.creationdate") - 1u) == 0)
+            key_date = ki;
+        }
+        kp += ksize;
+      }
+    }
+    else if(memcmp(btype, "ilst", 4u) == 0)
+    {
+      ilst_start = pos + hdr;
+      ilst_end = b_end;
+    }
+    pos = b_end;
+  }
+
+  if(ilst_start >= ilst_end || (key_make == 0 && key_model == 0 && key_date == 0))
+    return;
+
+  pos = ilst_start;
+  iter = 0;
+  while(pos + 8u <= ilst_end && iter++ < 128u)
+  {
+    const uint32_t isize = td_read_be32(buf + pos);
+    const uint32_t kidx = td_read_be32(buf + pos + 4u);
+    if(isize < 16u || (uint64_t)isize > (uint64_t)(ilst_end - pos))
+      break;
+    if(kidx == key_make || kidx == key_model || kidx == key_date)
+    {
+      const size_t dp = pos + 8u;
+      const uint32_t dsize = td_read_be32(buf + dp);
+      if(dsize > 16u && dp + dsize <= pos + isize && memcmp(buf + dp + 4u, "data", 4u) == 0)
+      {
+        const unsigned char *val = buf + dp + 16u;
+        const size_t vlen = (size_t)dsize - 16u;
+        if(kidx == key_make && make[0] == '\0')
+          ph_trim_ascii(val, vlen, make, sizeof(make));
+        else if(kidx == key_model && model[0] == '\0')
+          ph_trim_ascii(val, vlen, model, sizeof(model));
+        else if(kidx == key_date && meta->captured[0] == '\0')
+        {
+          char raw[32], norm[32];
+          ph_trim_ascii(val, vlen, raw, sizeof(raw));
+          if(ph_normalize_exif_date(raw, norm))
+            snprintf(meta->captured, sizeof(meta->captured), "%s", norm);
+        }
+      }
+    }
+    pos += isize;
+  }
+  ph_set_camera_make_model(meta, make, model);
+}
+
+static void ph_parse_heic_meta_exif(const unsigned char *root_buf, size_t root_len,
+                                    size_t start, size_t end,
+                                    ph_media_meta_t *meta, ph_heic_exif_loc_t *exif_loc)
+{
+  size_t pos = start;
+  unsigned int iter = 0;
+  uint32_t exif_id = 0;
+  int have_exif_id = 0;
+  size_t iloc_start = 0, iloc_end = 0;
+
+  while(pos + 8u <= end && iter++ < 64u)
+  {
+    uint64_t bsize = td_read_be32(root_buf + pos);
+    const unsigned char *btype = root_buf + pos + 4u;
+    size_t hdr = 8u;
+    size_t b_end;
+    if(bsize == 1u)
+    {
+      if(pos + 16u > end) break;
+      bsize = td_read_be64(root_buf + pos + 8u);
+      hdr = 16u;
+    }
+    else if(bsize == 0u)
+      bsize = (uint64_t)(end - pos);
+    if(bsize < hdr || bsize > (uint64_t)(end - pos))
+      break;
+    b_end = pos + (size_t)bsize;
+
+    if(memcmp(btype, "iinf", 4u) == 0 && b_end - (pos + hdr) >= 6u)
+    {
+      const unsigned int ver = root_buf[pos + hdr];
+      const size_t cnt_off = pos + hdr + 4u;
+      uint32_t icnt = 0;
+      size_t ip;
+      uint32_t ii;
+      if(ver == 0u && cnt_off + 2u <= b_end)
+      {
+        icnt = td_read_be16(root_buf + cnt_off);
+        ip = cnt_off + 2u;
+      }
+      else if(ver >= 1u && cnt_off + 4u <= b_end)
+      {
+        icnt = td_read_be32(root_buf + cnt_off);
+        ip = cnt_off + 4u;
+      }
+      else
+        ip = b_end;
+
+      for(ii = 0; ii < icnt && ii < 256u && ip + 8u <= b_end; ii++)
+      {
+        const uint32_t esize = td_read_be32(root_buf + ip);
+        if(esize < 12u || (uint64_t)esize > (uint64_t)(b_end - ip))
+          break;
+        if(memcmp(root_buf + ip + 4u, "infe", 4u) == 0)
+        {
+          const unsigned int ever = root_buf[ip + 8u];
+          if(ever == 2u && esize >= 20u && memcmp(root_buf + ip + 16u, "Exif", 4u) == 0)
+          {
+            exif_id = td_read_be16(root_buf + ip + 12u);
+            have_exif_id = 1;
+            break;
+          }
+          if(ever == 3u && esize >= 22u && memcmp(root_buf + ip + 18u, "Exif", 4u) == 0)
+          {
+            exif_id = td_read_be32(root_buf + ip + 12u);
+            have_exif_id = 1;
+            break;
+          }
+        }
+        ip += esize;
+      }
+    }
+    else if(memcmp(btype, "iloc", 4u) == 0 && b_end - (pos + hdr) >= 8u)
+    {
+      iloc_start = pos + hdr;
+      iloc_end = b_end;
+    }
+    pos = b_end;
+  }
+
+  if(!have_exif_id || iloc_start >= iloc_end)
+    return;
+
+  {
+    const unsigned int ver = root_buf[iloc_start];
+    const unsigned int off_sz = (root_buf[iloc_start + 4u] >> 4) & 0x0Fu;
+    const unsigned int len_sz = root_buf[iloc_start + 4u] & 0x0Fu;
+    const unsigned int base_sz = (root_buf[iloc_start + 5u] >> 4) & 0x0Fu;
+    const unsigned int idx_sz = (ver == 1u || ver == 2u) ? (root_buf[iloc_start + 5u] & 0x0Fu) : 0u;
+    size_t lp = iloc_start + 6u;
+    uint32_t icnt = 0;
+    uint32_t ii;
+
+    if(off_sz > 8u || len_sz > 8u || base_sz > 8u || idx_sz > 8u)
+      return;
+    if(ver < 2u)
+    {
+      if(lp + 2u > iloc_end) return;
+      icnt = td_read_be16(root_buf + lp);
+      lp += 2u;
+    }
+    else if(ver == 2u)
+    {
+      if(lp + 4u > iloc_end) return;
+      icnt = td_read_be32(root_buf + lp);
+      lp += 4u;
+    }
+    else
+      return;
+
+    for(ii = 0; ii < icnt && ii < 256u; ii++)
+    {
+      uint32_t item_id;
+      unsigned int cmeth = 0;
+      uint64_t base_off = 0;
+      uint16_t ext_cnt;
+      uint16_t ei;
+      if(ver < 2u)
+      {
+        if(lp + 2u > iloc_end) break;
+        item_id = td_read_be16(root_buf + lp);
+        lp += 2u;
+      }
+      else
+      {
+        if(lp + 4u > iloc_end) break;
+        item_id = td_read_be32(root_buf + lp);
+        lp += 4u;
+      }
+      if(ver == 1u || ver == 2u)
+      {
+        if(lp + 2u > iloc_end) break;
+        cmeth = td_read_be16(root_buf + lp) & 0x0Fu;
+        lp += 2u;
+      }
+      if(lp + 2u + base_sz + 2u > iloc_end) break;
+      lp += 2u; /* data_reference_index */
+      if(base_sz > 0u)
+      {
+        base_off = ph_read_be_n(root_buf + lp, base_sz);
+        lp += base_sz;
+      }
+      ext_cnt = td_read_be16(root_buf + lp);
+      lp += 2u;
+      for(ei = 0; ei < ext_cnt && ei < 16u; ei++)
+      {
+        uint64_t eoff = 0, elen = 0;
+        if(lp + idx_sz + off_sz + len_sz > iloc_end)
+          return;
+        lp += idx_sz;
+        if(off_sz > 0u)
+        {
+          eoff = ph_read_be_n(root_buf + lp, off_sz);
+          lp += off_sz;
+        }
+        if(len_sz > 0u)
+        {
+          elen = ph_read_be_n(root_buf + lp, len_sz);
+          lp += len_sz;
+        }
+        if(item_id == exif_id && cmeth == 0u && ei == 0u && elen >= 16ULL && elen <= 262144ULL)
+        {
+          const uint64_t abs_off = base_off + eoff;
+          if(abs_off >= base_off)
+          {
+            if(abs_off < (uint64_t)root_len && elen <= (uint64_t)root_len - abs_off)
+              ph_parse_heic_exif_item(root_buf + abs_off, (size_t)elen, meta);
+            else if(exif_loc != NULL)
+            {
+              exif_loc->found = 1;
+              exif_loc->off = abs_off;
+              exif_loc->len = elen;
+            }
+          }
+          return;
+        }
+      }
+    }
+  }
+}
+
+static void ph_extract_isobmff_boxes(const unsigned char *buf, size_t root_len,
+                                     size_t start, size_t end,
+                                     int depth, ph_media_meta_t *meta,
+                                     ph_heic_exif_loc_t *exif_loc)
+{
+  static const unsigned char canon_uuid[16] = {
+    0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0,
+    0x81, 0x11, 0xf4, 0xce, 0x46, 0x2b, 0x6a, 0x48
+  };
   size_t pos = start;
   unsigned int iter = 0;
   if(depth > 5)
@@ -573,13 +984,87 @@ static void ph_extract_isobmff_boxes(const unsigned char *buf, size_t start, siz
     b_end = pos + (size_t)bsize;
 
     if(memcmp(btype, "moov", 4u) == 0 || memcmp(btype, "trak", 4u) == 0 ||
+       memcmp(btype, "udta", 4u) == 0 ||
        memcmp(btype, "iprp", 4u) == 0 || memcmp(btype, "ipco", 4u) == 0)
     {
-      ph_extract_isobmff_boxes(buf, pos + hdr, b_end, depth + 1, meta);
+      ph_extract_isobmff_boxes(buf, root_len, pos + hdr, b_end, depth + 1, meta, exif_loc);
     }
     else if(memcmp(btype, "meta", 4u) == 0 && b_end - (pos + hdr) >= 12u)
     {
-      ph_extract_isobmff_boxes(buf, pos + hdr + 4u, b_end, depth + 1, meta);
+      /* ISO BMFF meta has 4-byte version+flags; QuickTime meta inside moov may omit them */
+      size_t mstart = pos + hdr + 4u;
+      if(b_end - (pos + hdr) >= 12u)
+      {
+        const unsigned char *t0 = buf + pos + hdr + 4u;
+        if(memcmp(t0, "hdlr", 4u) == 0 || memcmp(t0, "keys", 4u) == 0 || memcmp(t0, "ilst", 4u) == 0)
+          mstart = pos + hdr;
+      }
+      ph_parse_qt_meta_keys_ilst(buf, mstart, b_end, meta);
+      ph_parse_heic_meta_exif(buf, root_len, mstart, b_end, meta, exif_loc);
+      ph_extract_isobmff_boxes(buf, root_len, mstart, b_end, depth + 1, meta, exif_loc);
+    }
+    else if(memcmp(btype, "uuid", 4u) == 0 && b_end - (pos + hdr) >= 24u &&
+            memcmp(buf + pos + hdr, canon_uuid, 16u) == 0)
+    {
+      /* Canon CR3 metadata container (CMT1 = IFD0, CMT2 = ExifIFD) */
+      size_t cp = pos + hdr + 16u;
+      unsigned int citer = 0;
+      while(cp + 8u <= b_end && citer++ < 32u)
+      {
+        const uint32_t csize = td_read_be32(buf + cp);
+        if(csize < 8u || (uint64_t)csize > (uint64_t)(b_end - cp))
+          break;
+        if((memcmp(buf + cp + 4u, "CMT1", 4u) == 0 || memcmp(buf + cp + 4u, "CMT2", 4u) == 0) && csize >= 24u)
+          ph_parse_tiff_blob(buf + cp + 8u, (size_t)csize - 8u, meta);
+        cp += csize;
+      }
+    }
+    else if(btype[0] == 0xA9u && b_end - (pos + hdr) >= 6u &&
+            (memcmp(btype + 1u, "mak", 3u) == 0 || memcmp(btype + 1u, "mod", 3u) == 0 ||
+             memcmp(btype + 1u, "day", 3u) == 0))
+    {
+      const unsigned char *vp = NULL;
+      size_t vlen = 0;
+      if(b_end - (pos + hdr) >= 16u && memcmp(buf + pos + hdr + 4u, "data", 4u) == 0)
+      {
+        const uint32_t dsz = td_read_be32(buf + pos + hdr);
+        if(dsz > 16u && pos + hdr + dsz <= b_end)
+        {
+          vp = buf + pos + hdr + 16u;
+          vlen = (size_t)dsz - 16u;
+        }
+      }
+      else
+      {
+        const uint16_t slen = td_read_be16(buf + pos + hdr);
+        if(slen > 0u && pos + hdr + 4u + slen <= b_end)
+        {
+          vp = buf + pos + hdr + 4u;
+          vlen = slen;
+        }
+      }
+      if(vp != NULL && vlen > 0u)
+      {
+        if(memcmp(btype + 1u, "day", 3u) == 0 && meta->captured[0] == '\0')
+        {
+          char raw[32], norm[32];
+          ph_trim_ascii(vp, vlen, raw, sizeof(raw));
+          if(ph_normalize_exif_date(raw, norm))
+            snprintf(meta->captured, sizeof(meta->captured), "%s", norm);
+        }
+        else if(memcmp(btype + 1u, "mod", 3u) == 0)
+        {
+          char mod[48];
+          ph_trim_ascii(vp, vlen, mod, sizeof(mod));
+          ph_set_camera_make_model(meta, NULL, mod);
+        }
+        else if(memcmp(btype + 1u, "mak", 3u) == 0)
+        {
+          char mak[32];
+          ph_trim_ascii(vp, vlen, mak, sizeof(mak));
+          ph_set_camera_make_model(meta, mak, NULL);
+        }
+      }
     }
     else if(memcmp(btype, "ispe", 4u) == 0 && b_end - (pos + hdr) >= 12u)
     {
@@ -643,9 +1128,12 @@ static void ph_extract_isobmff_boxes(const unsigned char *buf, size_t start, siz
   }
 }
 
-static void ph_extract_media_meta(const unsigned char *buf, size_t len, ph_media_meta_t *meta)
+static void ph_extract_media_meta_ex(const unsigned char *buf, size_t len,
+                                     ph_media_meta_t *meta, ph_heic_exif_loc_t *exif_loc)
 {
   memset(meta, 0, sizeof(*meta));
+  if(exif_loc != NULL)
+    memset(exif_loc, 0, sizeof(*exif_loc));
   if(buf == NULL || len < 12u)
     return;
 
@@ -748,10 +1236,31 @@ static void ph_extract_media_meta(const unsigned char *buf, size_t len, ph_media
     return;
   }
 
+  /* Fujifilm RAF ("FUJIFILMCCD-RAW ") */
+  if(len >= 92u && memcmp(buf, "FUJIFILMCCD-RAW ", 16u) == 0)
+  {
+    const uint32_t jpg_off = td_read_be32(buf + 84u);
+    const uint32_t jpg_len = td_read_be32(buf + 88u);
+    if(jpg_off >= 92u && jpg_len >= 64u && (uint64_t)jpg_off < (uint64_t)len)
+    {
+      const size_t avail = len - (size_t)jpg_off;
+      const size_t take = ((uint64_t)jpg_len < (uint64_t)avail) ? (size_t)jpg_len : avail;
+      if(take >= 16u)
+        ph_extract_media_meta_ex(buf + jpg_off, take, meta, NULL);
+    }
+    if(meta->camera[0] == '\0')
+    {
+      char mod[33];
+      ph_trim_ascii(buf + 28u, 32u, mod, sizeof(mod));
+      ph_set_camera_make_model(meta, "FUJIFILM", mod);
+    }
+    return;
+  }
+
   /* ISO BMFF (MP4, MOV, M4V, HEIC, AVIF, CR3) */
   if(len >= 16u && memcmp(buf + 4u, "ftyp", 4u) == 0)
   {
-    ph_extract_isobmff_boxes(buf, 0u, len, 0, meta);
+    ph_extract_isobmff_boxes(buf, len, 0u, len, 0, meta, exif_loc);
     return;
   }
 
@@ -828,6 +1337,191 @@ static void ph_extract_media_meta(const unsigned char *buf, size_t len, ph_media
   }
 }
 
+static void ph_inspect_file_seek(FILE *fp, uint64_t file_size,
+                                 const unsigned char *hdr, size_t hdr_len,
+                                 unsigned char *scratch, size_t scratch_sz,
+                                 const ph_heic_exif_loc_t *heic_loc,
+                                 ph_media_meta_t *meta)
+{
+  if(fp == NULL || hdr == NULL || hdr_len < 16u || scratch == NULL || scratch_sz < 4096u)
+    return;
+
+  /* 1. HEIC/HEIF Exif item located past first chunk */
+  if(heic_loc != NULL && heic_loc->found && heic_loc->len >= 16ULL && heic_loc->off < file_size)
+  {
+    const uint64_t rem = file_size - heic_loc->off;
+    const size_t want = (size_t)((heic_loc->len < rem ? heic_loc->len : rem) < 65536ULL
+                                 ? (heic_loc->len < rem ? heic_loc->len : rem) : 65536ULL);
+    if(want >= 16u && my_fseek(fp, (int64_t)heic_loc->off, SEEK_SET) == 0)
+    {
+      const size_t got = fread(scratch, 1u, want, fp);
+      if(got >= 16u)
+        ph_parse_heic_exif_item(scratch, got, meta);
+    }
+  }
+
+  /* 2. ISO BMFF (MP4/MOV/CR3): jump past large mdat to reach trailing moov */
+  if(memcmp(hdr + 4u, "ftyp", 4u) == 0 &&
+     (meta->camera[0] == '\0' || meta->captured[0] == '\0' || meta->width == 0))
+  {
+    uint64_t pos = 0;
+    unsigned int iter = 0;
+    while(pos + 8ULL <= file_size && iter++ < 64u)
+    {
+      unsigned char bh[16];
+      uint64_t bsize;
+      uint64_t bhdr = 8ULL;
+      if(my_fseek(fp, (int64_t)pos, SEEK_SET) != 0)
+        break;
+      if(fread(bh, 1u, 8u, fp) != 8u)
+        break;
+      bsize = td_read_be32(bh);
+      if(bsize == 1ULL)
+      {
+        if(pos + 16ULL > file_size || fread(bh + 8u, 1u, 8u, fp) != 8u)
+          break;
+        bsize = td_read_be64(bh + 8u);
+        bhdr = 16ULL;
+      }
+      else if(bsize == 0ULL)
+        bsize = file_size - pos;
+      if(bsize < bhdr || bsize > file_size - pos)
+        break;
+      if(memcmp(bh + 4u, "moov", 4u) == 0 && pos >= (uint64_t)hdr_len)
+      {
+        const size_t want = (bsize < (uint64_t)scratch_sz) ? (size_t)bsize : scratch_sz;
+        if(my_fseek(fp, (int64_t)pos, SEEK_SET) == 0)
+        {
+          const size_t got = fread(scratch, 1u, want, fp);
+          if(got >= 16u)
+            ph_extract_isobmff_boxes(scratch, got, 0u, got, 0, meta, NULL);
+        }
+        break;
+      }
+      pos += bsize;
+    }
+    return;
+  }
+
+  /* 3. PNG: jump past IDAT chunks to find trailing eXIf / tIME */
+  if(hdr[0] == 0x89u && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G' &&
+     (meta->camera[0] == '\0' || meta->captured[0] == '\0'))
+  {
+    uint64_t pos = 8ULL;
+    unsigned int iter = 0;
+    while(pos + 12ULL <= file_size && iter++ < 256u)
+    {
+      unsigned char ch[8];
+      uint32_t clen;
+      if(my_fseek(fp, (int64_t)pos, SEEK_SET) != 0)
+        break;
+      if(fread(ch, 1u, 8u, fp) != 8u)
+        break;
+      clen = td_read_be32(ch);
+      if((uint64_t)clen > file_size - pos - 12ULL)
+        break;
+      if(memcmp(ch + 4u, "IEND", 4u) == 0)
+        break;
+      if(pos >= (uint64_t)hdr_len && memcmp(ch + 4u, "eXIf", 4u) == 0 && clen >= 16u)
+      {
+        const size_t want = (clen < 65536u) ? (size_t)clen : 65536u;
+        const size_t got = fread(scratch, 1u, want, fp);
+        if(got >= 16u)
+        {
+          const unsigned char *eb = scratch;
+          size_t el = got;
+          if(el >= 6u && memcmp(eb, "Exif\0\0", 6u) == 0) { eb += 6u; el -= 6u; }
+          ph_parse_tiff_blob(eb, el, meta);
+        }
+      }
+      else if(pos >= (uint64_t)hdr_len && memcmp(ch + 4u, "tIME", 4u) == 0 && clen == 7u && meta->captured[0] == '\0')
+      {
+        unsigned char tb[7];
+        if(fread(tb, 1u, 7u, fp) == 7u)
+        {
+          const unsigned int yr = td_read_be16(tb);
+          const unsigned int mo = tb[2], dy = tb[3], hh = tb[4], mi = tb[5], ss = tb[6];
+          if(yr >= 1970u && yr <= 2099u && mo >= 1u && mo <= 12u && dy >= 1u && dy <= 31u &&
+             hh <= 23u && mi <= 59u && ss <= 59u)
+            snprintf(meta->captured, sizeof(meta->captured), "%04u-%02u-%02u %02u:%02u:%02u", yr, mo, dy, hh, mi, ss);
+        }
+      }
+      pos += 12ULL + (uint64_t)clen;
+    }
+    return;
+  }
+
+  /* 4. WebP: jump past VP8/VP8L/ANIM to trailing EXIF chunk */
+  if(memcmp(hdr, "RIFF", 4u) == 0 && memcmp(hdr + 8u, "WEBP", 4u) == 0 &&
+     (meta->camera[0] == '\0' || meta->captured[0] == '\0'))
+  {
+    uint64_t pos = 12ULL;
+    unsigned int iter = 0;
+    while(pos + 8ULL <= file_size && iter++ < 64u)
+    {
+      unsigned char ch[8];
+      uint32_t clen;
+      uint64_t step;
+      if(my_fseek(fp, (int64_t)pos, SEEK_SET) != 0)
+        break;
+      if(fread(ch, 1u, 8u, fp) != 8u)
+        break;
+      clen = td_read_le32(ch + 4u);
+      step = (uint64_t)clen + (uint64_t)(clen & 1u);
+      if((uint64_t)clen > file_size - pos - 8ULL)
+        break;
+      if(pos >= (uint64_t)hdr_len && memcmp(ch, "EXIF", 4u) == 0 && clen >= 16u)
+      {
+        const size_t want = (clen < 65536u) ? (size_t)clen : 65536u;
+        const size_t got = fread(scratch, 1u, want, fp);
+        if(got >= 16u)
+        {
+          const unsigned char *eb = scratch;
+          size_t el = got;
+          if(el >= 6u && memcmp(eb, "Exif\0\0", 6u) == 0) { eb += 6u; el -= 6u; }
+          ph_parse_tiff_blob(eb, el, meta);
+        }
+        break;
+      }
+      if(step > file_size - pos - 8ULL)
+        break;
+      pos += 8ULL + step;
+    }
+    return;
+  }
+
+  /* 5. Fujifilm RAF: seek to embedded JPEG preview if located past first chunk */
+  if(hdr_len >= 92u && memcmp(hdr, "FUJIFILMCCD-RAW ", 16u) == 0 && meta->captured[0] == '\0')
+  {
+    const uint32_t jpg_off = td_read_be32(hdr + 84u);
+    const uint32_t jpg_len = td_read_be32(hdr + 88u);
+    if(jpg_off >= hdr_len && (uint64_t)jpg_off < file_size && jpg_len >= 64u)
+    {
+      const uint64_t rem = file_size - (uint64_t)jpg_off;
+      const size_t want = (size_t)(((uint64_t)jpg_len < rem ? (uint64_t)jpg_len : rem) < 65536ULL
+                                   ? ((uint64_t)jpg_len < rem ? (uint64_t)jpg_len : rem) : 65536ULL);
+      if(want >= 16u && my_fseek(fp, (int64_t)jpg_off, SEEK_SET) == 0)
+      {
+        const size_t got = fread(scratch, 1u, want, fp);
+        if(got >= 16u)
+        {
+          ph_media_meta_t jmeta;
+          ph_extract_media_meta_ex(scratch, got, &jmeta, NULL);
+          if(jmeta.camera[0] != '\0')
+            snprintf(meta->camera, sizeof(meta->camera), "%s", jmeta.camera);
+          if(jmeta.captured[0] != '\0')
+            snprintf(meta->captured, sizeof(meta->captured), "%s", jmeta.captured);
+          if(jmeta.width > 0 && jmeta.height > 0 && meta->width == 0)
+          {
+            meta->width = jmeta.width;
+            meta->height = jmeta.height;
+          }
+        }
+      }
+    }
+  }
+}
+
 /* =========================================================================
  * Categories & Helper Utilities
  * ========================================================================= */
@@ -880,7 +1574,7 @@ static int ph_ext_in_list(const char *ext, const char *const *list)
 static unsigned int ph_classify_ext(const char *ext)
 {
   static const char *const raw_exts[] = {
-    "dng","cr2","cr3","arw","nef","nrw","orf","rw2","pef","raf","sr2",
+    "dng","cr2","cr3","arw","arq","nef","nrw","orf","rw2","pef","raf","sr2",
     "dcr","mrw","x3f","rwl","3fr","iiq","gpr","tif","tiff","crw",NULL
   };
   static const char *const photo_exts[] = {
@@ -1093,8 +1787,14 @@ static int ph_hash_and_inspect_file(ph_report_ctx_t *ctx, const char *path,
   FILE *fp = fopen(path, "rb");
   ph_sha256_t sha;
   size_t n;
+  uint64_t total_read = 0;
   int first_chunk = 1;
   int had_err;
+  unsigned char hdr_save[96];
+  size_t hdr_save_len = 0;
+  size_t first_chunk_len = 0;
+  ph_heic_exif_loc_t heic_loc;
+  memset(&heic_loc, 0, sizeof(heic_loc));
   if(out_meta != NULL)
     memset(out_meta, 0, sizeof(*out_meta));
   if(fp == NULL)
@@ -1105,12 +1805,22 @@ static int ph_hash_and_inspect_file(ph_report_ctx_t *ctx, const char *path,
     if(first_chunk)
     {
       first_chunk = 0;
+      first_chunk_len = n;
+      hdr_save_len = (n < sizeof(hdr_save)) ? n : sizeof(hdr_save);
+      memcpy(hdr_save, ctx->io_buf, hdr_save_len);
       if(out_meta != NULL)
-        ph_extract_media_meta(ctx->io_buf, n, out_meta);
+        ph_extract_media_meta_ex(ctx->io_buf, n, out_meta, &heic_loc);
     }
+    total_read += (uint64_t)n;
     ph_sha256_update(&sha, ctx->io_buf, n);
   }
   had_err = ferror(fp);
+  if(!had_err && out_meta != NULL && total_read > (uint64_t)first_chunk_len &&
+     (out_meta->camera[0] == '\0' || out_meta->captured[0] == '\0' || out_meta->width == 0 || heic_loc.found))
+  {
+    ph_inspect_file_seek(fp, total_read, hdr_save, hdr_save_len,
+                         ctx->io_buf, ctx->io_buf_size, &heic_loc, out_meta);
+  }
   fclose(fp);
   if(had_err)
     return -1;
@@ -1599,9 +2309,21 @@ static void ph_rebase_rel_path(const char *prior_dir, const char *report_dir,
 static int ph_backup_file_prev(const char *path)
 {
   char prev_path[1800];
+#if defined(HAVE_LSTAT) && !defined(__MINGW32__) && !defined(DJGPP)
+  struct stat st;
+  if(lstat(path, &st) != 0)
+    return 0;
+  if(S_ISLNK(st.st_mode) || S_ISDIR(st.st_mode))
+    return -1;
+#else
   if(!ph_file_exists(path))
     return 0;
+#endif
   snprintf(prev_path, sizeof(prev_path), "%s.prev", path);
+#if defined(HAVE_LSTAT) && !defined(__MINGW32__) && !defined(DJGPP)
+  if(lstat(prev_path, &st) == 0 && (S_ISLNK(st.st_mode) || S_ISDIR(st.st_mode)))
+    return -1;
+#endif
 #if defined(__MINGW32__) || defined(_WIN32)
   (void)unlink(prev_path);
 #endif
@@ -1633,7 +2355,7 @@ static int ph_report_load_manifest_from_dir(ph_report_ctx_t *ctx,
   snprintf(mpath, sizeof(mpath), "%s/recovery_manifest.json", prior_dir);
   if(stat(mpath, &st) != 0 || !S_ISREG(st.st_mode))
     return 0;
-  if(st.st_size <= 0 || st.st_size > (off_t)(64u * 1024u * 1024u))
+  if(st.st_size <= 0 || st.st_size > (off_t)(256ULL * 1024ULL * 1024ULL))
     return -1;
   fp = fopen(mpath, "rb");
   if(fp == NULL)
@@ -2260,13 +2982,16 @@ static void ph_write_json_script_str(FILE *fp, const char *s)
         }
         p++;
       }
-      else if((c & 0xE0u) == 0xC0u && c >= 0xC2u && (p[1] & 0xC0u) == 0x80u)
+      else if((c & 0xE0u) == 0xC0u && c >= 0xC2u &&
+              p[1] != '\0' && (p[1] & 0xC0u) == 0x80u)
       {
         fputc((int)p[0], fp);
         fputc((int)p[1], fp);
         p += 2;
       }
-      else if((c & 0xF0u) == 0xE0u && (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u &&
+      else if((c & 0xF0u) == 0xE0u &&
+              p[1] != '\0' && (p[1] & 0xC0u) == 0x80u &&
+              p[2] != '\0' && (p[2] & 0xC0u) == 0x80u &&
               !(c == 0xE0u && p[1] < 0xA0u) && !(c == 0xEDu && p[1] >= 0xA0u))
       {
         /* Escape JS line/paragraph separators U+2028 and U+2029 */
@@ -2281,7 +3006,9 @@ static void ph_write_json_script_str(FILE *fp, const char *s)
         p += 3;
       }
       else if((c & 0xF8u) == 0xF0u && c <= 0xF4u &&
-              (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u && (p[3] & 0xC0u) == 0x80u &&
+              p[1] != '\0' && (p[1] & 0xC0u) == 0x80u &&
+              p[2] != '\0' && (p[2] & 0xC0u) == 0x80u &&
+              p[3] != '\0' && (p[3] & 0xC0u) == 0x80u &&
               !(c == 0xF0u && p[1] < 0x90u) && !(c == 0xF4u && p[1] >= 0x90u))
       {
         fputc((int)p[0], fp);
@@ -2334,6 +3061,99 @@ static void ph_format_utc(time_t t, char *buf, size_t sz)
            tm_p->tm_hour, tm_p->tm_min, tm_p->tm_sec);
 }
 
+#define PH_HTML_MAX_FILES 25000u
+
+static int ph_open_atomic_tmp(const char *dest_path, char *tmp_path, size_t tmp_sz, FILE **out_fp)
+{
+  *out_fp = NULL;
+  if(dest_path == NULL || dest_path[0] == '\0' || tmp_path == NULL || tmp_sz < 16u)
+    return -1;
+#if !defined(__MINGW32__) && !defined(_WIN32) && !defined(DJGPP) && defined(HAVE_FCNTL_H)
+  {
+    struct stat st;
+    unsigned int attempt;
+    const unsigned long pid = (unsigned long)getpid();
+#ifdef HAVE_LSTAT
+    if(lstat(dest_path, &st) == 0 && (S_ISLNK(st.st_mode) || S_ISDIR(st.st_mode)))
+      return -1;
+#endif
+    for(attempt = 0u; attempt < 32u; attempt++)
+    {
+      int fd;
+      int n = snprintf(tmp_path, tmp_sz, "%s.tmp.%lu.%u", dest_path, pid, attempt);
+      if(n < 0 || (size_t)n >= tmp_sz)
+        return -1;
+      {
+        int flags = O_WRONLY | O_CREAT | O_EXCL;
+#ifdef O_NOFOLLOW
+        flags |= O_NOFOLLOW;
+#endif
+#ifdef O_CLOEXEC
+        flags |= O_CLOEXEC;
+#endif
+        fd = open(tmp_path, flags, 0644);
+      }
+      if(fd >= 0)
+      {
+        FILE *fp = fdopen(fd, "wb");
+        if(fp == NULL)
+        {
+          close(fd);
+          (void)unlink(tmp_path);
+          return -1;
+        }
+        *out_fp = fp;
+        return 0;
+      }
+      if(errno != EEXIST)
+        return -1;
+    }
+    return -1;
+  }
+#else
+  {
+    int n = snprintf(tmp_path, tmp_sz, "%s.tmp", dest_path);
+    FILE *fp;
+    if(n < 0 || (size_t)n >= tmp_sz)
+      return -1;
+    fp = fopen(tmp_path, "wb");
+    if(fp == NULL)
+      return -1;
+    *out_fp = fp;
+    return 0;
+  }
+#endif
+}
+
+static int ph_commit_atomic_tmp(FILE *fp, const char *tmp_path, const char *dest_path)
+{
+  int ok = 1;
+  if(fp == NULL)
+    return -1;
+  if(ferror(fp) || fflush(fp) != 0)
+    ok = 0;
+#if !defined(__MINGW32__) && !defined(_WIN32) && !defined(DJGPP)
+  if(ok && fsync(fileno(fp)) != 0)
+    ok = 0;
+#endif
+  if(fclose(fp) != 0)
+    ok = 0;
+  if(!ok)
+  {
+    (void)unlink(tmp_path);
+    return -1;
+  }
+#if defined(__MINGW32__) || defined(_WIN32)
+  (void)unlink(dest_path);
+#endif
+  if(rename(tmp_path, dest_path) != 0)
+  {
+    (void)unlink(tmp_path);
+    return -1;
+  }
+  return 0;
+}
+
 static void ph_write_manifest_body(FILE *fp, const ph_report_ctx_t *ctx,
                                    const struct ph_param *params,
                                    const struct ph_options *options,
@@ -2346,6 +3166,7 @@ static void ph_write_manifest_body(FILE *fp, const ph_report_ctx_t *ctx,
   /* Locale-independent tenths-of-MB/s integer formatting so decimal point is always '.' */
   const uint64_t mb_x10 = (elapsed > 0 && part_size > 0)
                           ? ((part_size / 104858ULL) / (uint64_t)elapsed) : 0ULL;
+  const size_t emit_count = (script_safe && ctx->count > PH_HTML_MAX_FILES) ? PH_HTML_MAX_FILES : ctx->count;
   unsigned int i;
   size_t k;
   int first_ext = 1;
@@ -2385,6 +3206,11 @@ static void ph_write_manifest_body(FILE *fp, const ph_report_ctx_t *ctx,
   ph_write_json_script_str(fp, (options != NULL && options->mapfile_path != NULL) ? options->mapfile_path : "");
   fputs(",\n  \"summary\": {\n", fp);
   fprintf(fp, "    \"files_recovered\": %zu,\n", ctx->count);
+  if(script_safe && ctx->count > PH_HTML_MAX_FILES)
+  {
+    fprintf(fp, "    \"files_embedded\": %zu,\n", emit_count);
+    fprintf(fp, "    \"files_omitted\": %zu,\n", ctx->count - emit_count);
+  }
   fprintf(fp, "    \"prior_files_preserved\": %u,\n", ctx->resumed_count);
   fprintf(fp, "    \"unique_files\": %u,\n", ctx->unique_count);
   fprintf(fp, "    \"duplicates_found\": %u,\n", ctx->duplicate_count);
@@ -2449,12 +3275,14 @@ static void ph_write_manifest_body(FILE *fp, const ph_report_ctx_t *ctx,
   if(!first_ext)
     fputs("\n  ", fp);
   fputs("},\n  \"files\": [", fp);
-  for(k = 0; k < ctx->count; k++)
+  for(k = 0; k < emit_count; k++)
   {
     const ph_report_entry_t *e = &ctx->entries[k];
     const char *rel = e->rel_path ? e->rel_path : "";
     char hex[65];
     char ts[32];
+    if(ferror(fp))
+      break;
     ph_sha256_hex(e->digest, hex);
     if(e->captured[0] != '\0')
       snprintf(ts, sizeof(ts), "%s", e->captured);
@@ -2494,22 +3322,21 @@ static void ph_write_manifest_body(FILE *fp, const ph_report_ctx_t *ctx,
 
 static int ph_write_sha256sums(const ph_report_ctx_t *ctx)
 {
-  FILE *fp = fopen(ctx->sha256_path, "wb");
+  char tmp_path[1800];
+  FILE *fp = NULL;
   size_t k;
-  int err;
-  if(fp == NULL)
+  if(ph_open_atomic_tmp(ctx->sha256_path, tmp_path, sizeof(tmp_path), &fp) != 0)
     return -1;
   for(k = 0; k < ctx->count; k++)
   {
     const ph_report_entry_t *e = &ctx->entries[k];
     char hex[65];
+    if(ferror(fp))
+      break;
     ph_sha256_hex(e->digest, hex);
     fprintf(fp, "%s  %s\n", hex, e->rel_path ? e->rel_path : "");
   }
-  err = ferror(fp);
-  if(fclose(fp) != 0 || err)
-    return -1;
-  return 0;
+  return ph_commit_atomic_tmp(fp, tmp_path, ctx->sha256_path);
 }
 
 static int ph_write_manifest_json(const ph_report_ctx_t *ctx,
@@ -2517,15 +3344,12 @@ static int ph_write_manifest_json(const ph_report_ctx_t *ctx,
                                   const struct ph_options *options,
                                   time_t end_time)
 {
-  FILE *fp = fopen(ctx->manifest_path, "wb");
-  int err;
-  if(fp == NULL)
+  char tmp_path[1800];
+  FILE *fp = NULL;
+  if(ph_open_atomic_tmp(ctx->manifest_path, tmp_path, sizeof(tmp_path), &fp) != 0)
     return -1;
   ph_write_manifest_body(fp, ctx, params, options, end_time, 0);
-  err = ferror(fp);
-  if(fclose(fp) != 0 || err)
-    return -1;
-  return 0;
+  return ph_commit_atomic_tmp(fp, tmp_path, ctx->manifest_path);
 }
 
 static int ph_write_html_report(const ph_report_ctx_t *ctx,
@@ -2533,7 +3357,8 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
                                 const struct ph_options *options,
                                 time_t end_time)
 {
-  FILE *fp = fopen(ctx->html_path, "wb");
+  char tmp_path[1800];
+  FILE *fp = NULL;
   char total_str[32], saved_str[32], part_str[32], utc_str[32], dur_str[32];
   const long long elapsed = (params != NULL && end_time >= params->real_start_time)
                             ? (long long)(end_time - params->real_start_time) : 0LL;
@@ -2545,7 +3370,7 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
   const char *examiner = (options != NULL && options->examiner != NULL) ? options->examiner : "";
   const char *notes = (options != NULL && options->case_notes != NULL) ? options->case_notes : "";
 
-  if(fp == NULL)
+  if(ph_open_atomic_tmp(ctx->html_path, tmp_path, sizeof(tmp_path), &fp) != 0)
     return -1;
 
   ph_format_bytes(ctx->total_bytes, total_str, sizeof(total_str));
@@ -2557,10 +3382,13 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
 
   fputs("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
+        "<meta name=\"description\" content=\"Offline forensic file recovery report generated by PhotoRec-NG with SHA-256 verification.\">\n"
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; connect-src 'self'; img-src 'self' data:; media-src 'self'; frame-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none';\">\n"
+        "<link rel=\"icon\" type=\"image/svg+xml\" href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%232d6a4f'/%3E%3Cpath d='M8 11h16v3H8zm0 6h11v3H8zm13 0h3v3h-3z' fill='%23ffffff'/%3E%3C/svg%3E\">\n"
         "<title>Recovery Dossier &mdash; PhotoRec-NG</title>\n<style>\n"
-        ":root{--bg:#f6f7f9;--card:#ffffff;--ink:#14181f;--muted:#5b6472;--line:#e2e6ec;"
+        ":root{--bg:#f6f7f9;--card:#ffffff;--ink:#14181f;--muted:#525b68;--line:#e2e6ec;"
         "--accent:#2d6a4f;--accent-h:#23533d;--accent-soft:rgba(45,106,79,0.11);--on-accent:#ffffff;"
-        "--warn:#9a5b00;--warn-bg:rgba(154,91,0,0.10);--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"
+        "--warn:#8a4f00;--warn-bg:rgba(154,91,0,0.10);--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"
         "--sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;}\n"
         "@media(prefers-color-scheme:dark){:root:not([data-theme='light']){--bg:#0e1216;--card:#151b22;--ink:#eef2f6;--muted:#9aa5b4;--line:#26303d;"
         "--accent:#74c69d;--accent-h:#8fd4b2;--accent-soft:rgba(116,198,157,0.14);--on-accent:#0c1f17;"
@@ -2569,6 +3397,8 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         "--accent:#74c69d;--accent-h:#8fd4b2;--accent-soft:rgba(116,198,157,0.14);--on-accent:#0c1f17;"
         "--warn:#f0b45a;--warn-bg:rgba(240,180,90,0.14);}\n"
         "*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 var(--sans);}\n"
+        ".visually-hidden:where(:not(:focus-within,:active)){position:absolute!important;clip-path:inset(50%)!important;overflow:hidden!important;width:1px!important;height:1px!important;margin:-1px!important;padding:0!important;border:0!important;white-space:nowrap!important;}\n"
+        ":where(a,button,input,select,[tabindex]):focus-visible{outline:2px solid var(--accent);outline-offset:2px;}\n"
         ".wrap{max-width:1320px;margin:0 auto;padding:28px 24px 60px;}\n"
         ".head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:16px;padding-bottom:18px;border-bottom:1px solid var(--line);}\n"
         ".brand{font:600 12px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--accent);margin-bottom:6px;}\n"
@@ -2576,7 +3406,7 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         ".meta{color:var(--muted);font-size:12.5px;font-family:var(--mono);}\n"
         ".actions{display:flex;gap:8px;flex-wrap:wrap;}\n"
         "button,.btn{appearance:none;border:1px solid var(--line);background:var(--card);color:var(--ink);"
-        "padding:8px 13px;border-radius:6px;font:500 13px/1 var(--sans);cursor:pointer;transition:border-color .15s,background .15s;}\n"
+        "padding:8px 13px;min-block-size:32px;border-radius:6px;font:500 13px/1 var(--sans);cursor:pointer;transition:border-color .15s,background .15s;}\n"
         "button:hover{border-color:var(--accent);}button:disabled{opacity:.45;cursor:default;}\n"
         ".btn-primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);}\n"
         ".btn-primary:hover{background:var(--accent-h);border-color:var(--accent-h);}\n"
@@ -2599,35 +3429,41 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         ".cats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;}\n"
         ".cat-item{display:flex;align-items:center;gap:8px;font-size:13px;}\n"
         ".dot{width:10px;height:10px;border-radius:50%;flex:none;}\n"
-        ".hmap{display:flex;align-items:flex-end;gap:1px;height:44px;padding:4px 0;}\n"
-        ".hcell{flex:1;min-width:2px;height:100%;display:flex;align-items:flex-end;cursor:pointer;border-radius:2px;background:var(--bg);}\n"
+        ".hmap{display:flex;align-items:flex-end;gap:2px;height:44px;padding:4px 0;overflow-x:auto;}\n"
+        ".hcell{flex:1 0 24px;min-inline-size:24px;height:100%;min-block-size:32px;display:flex;align-items:flex-end;cursor:pointer;border:none;padding:0;border-radius:2px;background:var(--bg);}\n"
         ".hcell:hover{outline:1px solid var(--accent);}.hcell.active{outline:2px solid var(--accent);}\n"
         ".hcell i{display:block;width:100%;border-radius:1px;}\n"
         ".hmap-foot{display:flex;justify-content:space-between;font:11.5px var(--mono);color:var(--muted);margin-top:4px;}\n"
         ".toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:10px;}\n"
         ".search{flex:1;min-width:220px;padding:8px 12px;border:1px solid var(--line);border-radius:6px;"
         "background:var(--bg);color:var(--ink);font:13px var(--sans);}\n"
-        ".search:focus{outline:2px solid var(--accent);outline-offset:-1px;}\n"
-        "select.sel{padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);font:12.5px var(--sans);}\n"
+        "select.sel{padding:7px 10px;min-block-size:32px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);font:12.5px var(--sans);}\n"
         ".chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}\n"
-        ".chip{padding:5px 11px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:12px;cursor:pointer;}\n"
+        ".chip{padding:5px 11px;min-block-size:28px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:12px;cursor:pointer;}\n"
         ".chip.active{background:var(--accent);border-color:var(--accent);color:var(--on-accent);}\n"
         ".table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:var(--card);}\n"
-        "table{width:100%;border-collapse:collapse;font-size:13px;}\n"
+        "table{width:100%;min-inline-size:760px;border-collapse:collapse;font-size:13px;}\n"
         "th,td{padding:8px 11px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap;}\n"
-        "th{font-size:12px;color:var(--muted);font-weight:600;cursor:pointer;user-select:none;background:var(--bg);}\n"
-        "th:hover{color:var(--ink);}tr:last-child td{border-bottom:none;}\n"
-        "a.file-link{color:var(--accent);text-decoration:none;font-family:var(--mono);font-size:12.5px;}\n"
-        "a.file-link:hover{text-decoration:underline;}\n"
+        "th{font-size:12px;color:var(--muted);font-weight:600;background:var(--bg);}\n"
+        "th:has(>button){padding:0;}\n"
+        "th>button{width:100%;min-block-size:32px;padding:8px 11px;border:none;border-radius:0;background:transparent;color:inherit;font:inherit;text-align:left;display:flex;align-items:center;gap:5px;}\n"
+        "th>button:hover{color:var(--ink);border-color:transparent;}\n"
+        "th[aria-sort] .sort-ind::after{font-size:10px;color:var(--accent);}\n"
+        "th[aria-sort='ascending'] .sort-ind::after{content:'\\25B2';}\n"
+        "th[aria-sort='descending'] .sort-ind::after{content:'\\25BC';}\n"
+        "tr:last-child td{border-bottom:none;}\n"
+        "a.file-link{color:var(--accent);text-decoration:underline;text-underline-offset:2px;font-family:var(--mono);font-size:12.5px;}\n"
         ".tag{display:inline-block;padding:2px 7px;border-radius:4px;font:600 11px/1.4 var(--mono);background:var(--accent-soft);color:var(--accent);}\n"
         ".tag-warn{background:var(--warn-bg);color:var(--warn);}\n"
-        ".hash{font:12px var(--mono);color:var(--muted);cursor:pointer;}\n"
-        ".hash:hover{color:var(--accent);}\n"
-        ".prev-btn{padding:2px 7px;font-size:11px;border-radius:4px;margin-left:6px;}\n"
+        ".hash{font:12px var(--mono);color:var(--muted);background:transparent;border:none;padding:3px 6px;min-block-size:24px;border-radius:4px;cursor:pointer;}\n"
+        ".hash:hover{color:var(--accent);background:var(--accent-soft);border-color:transparent;}\n"
+        ".prev-btn{padding:3px 8px;min-block-size:24px;font-size:11px;border-radius:4px;margin-left:6px;}\n"
         ".gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px;}\n"
         ".thumb{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--card);display:flex;flex-direction:column;}\n"
-        ".thumb img{width:100%;height:145px;object-fit:cover;background:var(--bg);cursor:pointer;}\n"
-        ".thumb-media{height:145px;display:flex;flex-direction:column;align-items:center;justify-content:center;background:var(--bg);cursor:pointer;font-family:var(--mono);color:var(--accent);font-weight:700;gap:6px;}\n"
+        ".thumb-btn{padding:0;border:none;border-radius:0;background:var(--bg);width:100%;display:block;overflow:hidden;}\n"
+        ".thumb-btn:hover{border-color:transparent;opacity:.94;}\n"
+        ".thumb img{width:100%;height:145px;object-fit:cover;display:block;background:var(--bg);}\n"
+        ".thumb-media{height:145px;display:flex;flex-direction:column;align-items:center;justify-content:center;background:var(--bg);font-family:var(--mono);color:var(--accent);font-weight:700;gap:6px;}\n"
         ".thumb-cap{padding:8px 10px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);}\n"
         ".thumb-sub{padding:0 10px 8px;font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}\n"
         ".cluster{border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:10px;background:var(--bg);}\n"
@@ -2636,16 +3472,23 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         ".pager{display:flex;justify-content:space-between;align-items:center;margin-top:12px;font-size:13px;color:var(--muted);}\n"
         ".custody{margin-top:20px;padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:var(--card);font-size:12.5px;color:var(--muted);}\n"
         ".custody code{font-family:var(--mono);color:var(--ink);background:var(--bg);padding:2px 6px;border-radius:4px;}\n"
-        "#lb{position:fixed;inset:0;background:rgba(8,12,16,.90);display:none;flex-direction:column;align-items:center;justify-content:center;padding:24px;z-index:50;gap:12px;}\n"
-        "#lb.open{display:flex;}#lb-body{max-width:92vw;max-height:78vh;display:flex;align-items:center;justify-content:center;}\n"
-        "#lb-body img,#lb-body video{max-width:92vw;max-height:78vh;border-radius:6px;background:#000;}\n"
-        "#lb-body audio{width:min(540px,88vw);}#lb-body iframe{width:min(960px,90vw);height:76vh;border:none;border-radius:6px;background:#fff;}\n"
-        "#lb-meta{color:#e6edf3;font:12.5px var(--mono);text-align:center;max-width:90vw;}\n"
-        "@media print{.actions,.toolbar,.pager,#lb,.prev-btn{display:none!important;}body{background:#fff;color:#000;}"
+        "dialog#lb{border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);padding:18px;max-width:min(96vw,1080px);max-height:92vh;margin:auto;box-shadow:0 24px 64px rgba(0,0,0,.45);}\n"
+        "dialog#lb[open]{display:flex;flex-direction:column;align-items:center;gap:12px;}\n"
+        "dialog#lb:modal{overscroll-behavior:contain;}\n"
+        "dialog#lb::backdrop{background:rgba(8,12,16,.86);overflow:hidden;overscroll-behavior:contain;}\n"
+        ".lb-bar{width:100%;display:flex;justify-content:space-between;align-items:center;gap:12px;}\n"
+        "#lb-title{margin:0;font:600 14px/1.3 var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}\n"
+        ".lb-controls{display:flex;gap:6px;align-items:center;flex:none;}\n"
+        ".lb-controls form{margin:0;}\n"
+        "#lb-body{max-width:90vw;max-height:70vh;display:flex;align-items:center;justify-content:center;}\n"
+        "#lb-body img,#lb-body video{max-width:88vw;max-height:68vh;border-radius:6px;background:#000;}\n"
+        "#lb-body audio{width:min(540px,84vw);}#lb-body iframe{width:min(920px,86vw);height:66vh;border:1px solid var(--line);border-radius:6px;background:#fff;}\n"
+        "#lb-meta{color:var(--muted);font:12px var(--mono);text-align:center;max-width:86vw;word-break:break-word;}\n"
+        "@media print{.actions,.toolbar,.pager,dialog#lb,.prev-btn{display:none!important;}body{background:#fff;color:#000;}"
         ".card,.kpi,.table-wrap,.custody,.case-grid{border-color:#ccc;box-shadow:none;}}\n"
         "</style>\n</head>\n<body>\n<div class=\"wrap\">\n", fp);
 
-  fputs("<div class=\"head\"><div>\n<div class=\"brand\">PhotoRec-NG ", fp);
+  fputs("<header class=\"head\"><div>\n<div class=\"brand\">PhotoRec-NG ", fp);
   ph_write_html_escaped(fp, VERSION);
   fputs(" &middot; Forensic Recovery Dossier</div>\n<h1>Recovered Files Report</h1>\n<div class=\"meta\">", fp);
   ph_write_html_escaped(fp, dev);
@@ -2660,8 +3503,8 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
   fputs("<div class=\"actions\">"
         "<button type=\"button\" id=\"btn-theme\">Theme</button>"
         "<button type=\"button\" id=\"btn-csv\">Export CSV</button>"
-        "<button type=\"button\" class=\"btn-primary\" onclick=\"window.print()\">Print / Save PDF</button>"
-        "</div></div>\n", fp);
+        "<button type=\"button\" class=\"btn-primary\" id=\"btn-print\">Print / Save PDF</button>"
+        "</div></header>\n<main>\n", fp);
 
   if(case_id[0] != '\0' || examiner[0] != '\0' || notes[0] != '\0' || serial[0] != '\0')
   {
@@ -2709,11 +3552,23 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
       ph_write_html_escaped(fp, params->diag_hint);
     fputs("</div>\n", fp);
   }
+  if(ctx->count > PH_HTML_MAX_FILES)
+  {
+    fprintf(fp, "<div class=\"diag-banner\"><strong>Large Recovery Notice: Showing first %u of %zu files in browser</strong>"
+                "Browser table, gallery, and CSV export are capped at %u entries to prevent memory exhaustion. "
+                "All %zu files, paths, and SHA-256 digests are preserved in <code>recovery_manifest.json</code> "
+                "and <code>SHA256SUMS.txt</code>.</div>\n",
+            (unsigned int)PH_HTML_MAX_FILES, ctx->count,
+            (unsigned int)PH_HTML_MAX_FILES, ctx->count);
+  }
 
   fputs("<div class=\"kpis\">\n", fp);
   fprintf(fp, "<div class=\"kpi\"><div class=\"kpi-label\">Files Recovered</div><div class=\"kpi-val\">%zu</div>"
-              "<div class=\"kpi-sub\">%u unique &middot; %u duplicate%s</div></div>\n",
+              "<div class=\"kpi-sub\">%u unique &middot; %u duplicate%s",
           ctx->count, ctx->unique_count, ctx->duplicate_count, (ctx->duplicate_count == 1u ? "" : "s"));
+  if(ctx->resumed_count > 0u)
+    fprintf(fp, " &middot; %u resumed", ctx->resumed_count);
+  fputs("</div></div>\n", fp);
   fprintf(fp, "<div class=\"kpi\"><div class=\"kpi-label\">Total Volume</div><div class=\"kpi-val\">%s</div>"
               "<div class=\"kpi-sub\">%llu bytes</div></div>\n",
           total_str, (unsigned long long)ctx->total_bytes);
@@ -2733,43 +3588,52 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
   }
   fputs("</div>\n", fp);
 
-  fputs("<div class=\"card\"><div class=\"card-head\"><h2>Breakdown by Category</h2></div>"
+  fputs("<div class=\"card\" id=\"cat-card\"><div class=\"card-head\"><h2>Breakdown by Category</h2></div>"
         "<div class=\"bar\" id=\"cat-bar\"></div>"
         "<div class=\"cats\" id=\"cat-legend\"></div></div>\n", fp);
 
   fputs("<div class=\"card\" id=\"hmap-card\"><div class=\"card-head\">"
         "<h2>Disk Recovery Map</h2>"
-        "<span class=\"meta\" id=\"hmap-status\">Click any region to filter by sector</span></div>"
+        "<span class=\"meta\" id=\"hmap-status\">Select any region to filter by sector</span></div>"
         "<div class=\"hmap\" id=\"hmap\"></div>"
         "<div class=\"hmap-foot\"><span id=\"hmap-start\"></span><span id=\"hmap-end\"></span></div></div>\n", fp);
 
   fputs("<div class=\"card\">\n"
         "<div class=\"toolbar\">\n"
-        "<input id=\"q\" class=\"search\" type=\"search\" placeholder=\"Filter by filename, extension, camera, path, or SHA-256...\">\n"
-        "<select id=\"cam-sel\" class=\"sel\" style=\"display:none\"></select>\n"
+        "<input id=\"q\" class=\"search\" type=\"search\" aria-label=\"Filter recovered files\" placeholder=\"Filter by filename, extension, camera, path, or SHA-256...\">\n"
+        "<select id=\"cam-sel\" class=\"sel\" aria-label=\"Filter by camera model\" style=\"display:none\"></select>\n"
         "<div class=\"chips\" id=\"status-chips\">"
-        "<button type=\"button\" class=\"chip active\" data-st=\"ALL\">All</button>"
-        "<button type=\"button\" class=\"chip\" data-st=\"unique\">Unique</button>"
-        "<button type=\"button\" class=\"chip\" data-st=\"dup\">Duplicates</button>"
-        "<button type=\"button\" class=\"chip\" data-st=\"partial\">Partial</button>"
+        "<button type=\"button\" class=\"chip active\" aria-pressed=\"true\" data-st=\"ALL\">All</button>"
+        "<button type=\"button\" class=\"chip\" aria-pressed=\"false\" data-st=\"unique\">Unique</button>"
+        "<button type=\"button\" class=\"chip\" aria-pressed=\"false\" data-st=\"dup\">Duplicates</button>"
+        "<button type=\"button\" class=\"chip\" aria-pressed=\"false\" data-st=\"partial\">Partial</button>"
         "</div>\n"
         "<div class=\"chips\">"
-        "<button type=\"button\" class=\"chip active\" id=\"view-table\">Table</button>"
-        "<button type=\"button\" class=\"chip\" id=\"view-gallery\">Gallery</button>"
-        "<button type=\"button\" class=\"chip\" id=\"view-dups\">Duplicates</button>"
+        "<button type=\"button\" class=\"chip active\" aria-pressed=\"true\" id=\"view-table\">Table</button>"
+        "<button type=\"button\" class=\"chip\" aria-pressed=\"false\" id=\"view-gallery\">Gallery</button>"
+        "<button type=\"button\" class=\"chip\" aria-pressed=\"false\" id=\"view-dups\">Duplicates</button>"
         "</div></div>\n"
         "<div class=\"toolbar\"><div class=\"chips\" id=\"chips\"></div>"
         "<div id=\"sector-pill\"></div></div>\n"
         "<div id=\"results\"></div>\n"
         "<div class=\"pager\" id=\"pager\"></div>\n"
-        "</div>\n", fp);
+        "</div>\n"
+        "<div id=\"sr-status\" class=\"visually-hidden\" role=\"status\"></div>\n"
+        "</main>\n", fp);
 
-  fputs("<div class=\"custody\"><strong>Chain of Custody &amp; Verification:</strong> "
+  fputs("<footer class=\"custody\"><strong>Chain of Custody &amp; Verification:</strong> "
         "Run <code>shasum -a 256 -c SHA256SUMS.txt</code> (macOS/BSD) or <code>sha256sum -c SHA256SUMS.txt</code> (Linux) "
         "in this directory to verify every recovered file against its recorded SHA-256 digest. "
-        "Machine-readable inventory: <code>recovery_manifest.json</code>.</div>\n", fp);
-  fputs("</div>\n<div id=\"lb\"><div id=\"lb-body\"></div><div id=\"lb-meta\"></div>"
-        "<button type=\"button\" onclick=\"closeLb()\">Close (Esc)</button></div>\n", fp);
+        "Machine-readable inventory: <code>recovery_manifest.json</code>.</footer>\n", fp);
+
+  fputs("</div>\n<dialog id=\"lb\" closedby=\"any\" aria-labelledby=\"lb-title\">"
+        "<div class=\"lb-bar\"><h1 id=\"lb-title\">File Preview</h1>"
+        "<div class=\"lb-controls\">"
+        "<button type=\"button\" id=\"lb-prev\">Prev</button>"
+        "<button type=\"button\" id=\"lb-next\">Next</button>"
+        "<form method=\"dialog\"><button type=\"submit\" value=\"close\" autofocus>Close</button></form>"
+        "</div></div>"
+        "<div id=\"lb-body\"></div><div id=\"lb-meta\"></div></dialog>\n", fp);
 
   fputs("<script type=\"application/json\" id=\"manifest-data\">\n", fp);
   ph_write_manifest_body(fp, ctx, params, options, end_time, 1);
@@ -2780,8 +3644,11 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         "const IMG_EXT=new Set(['jpg','jpeg','png','webp','gif','avif','bmp','ico']);\n"
         "const VID_EXT=new Set(['mp4','mov','m4v','webm','ogv']);\n"
         "const AUD_EXT=new Set(['mp3','wav','m4a','ogg','opus','flac','aac']);\n"
-        "const DOC_EXT=new Set(['pdf','txt','md','csv','json','xml','html','htm','svg','log']);\n"
-        "const ACTIVE_EXT=new Set(['html','htm','xhtml','svg','xml']);\n"
+        "const DOC_EXT=new Set(['txt','md','csv','json','log']);\n"
+        "const ACTIVE_EXT=new Set(['html','htm','xhtml','xht','mhtml','mht','svg','svgz','xml','xsl','xslt','swf','hta','pdf']);\n"
+        "const COLL=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});\n"
+        "const srStatus=document.getElementById('sr-status');\n"
+        "const announce=msg=>{srStatus.textContent='';requestAnimationFrame(()=>{srStatus.textContent=msg;});};\n"
         "const fmtB=b=>b>=1073741824?(b/1073741824).toFixed(2)+' GiB':b>=1048576?(b/1048576).toFixed(2)+' MiB':b>=1024?(b/1024).toFixed(1)+' KiB':b+' B';\n"
         "const esc=s=>String(s).replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\n"
         "const encPath=p=>String(p).split('/').map(encodeURIComponent).join('/');\n"
@@ -2789,7 +3656,9 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         "const safeLink=(f,cls)=>{const u=esc(encPath(f.path));const extra=ACTIVE_EXT.has(f.ext)?'download':'target=\"_blank\" rel=\"noopener noreferrer\"';return `<a class=\"${cls}\" href=\"${u}\" ${extra}>${esc(f.path)}</a>`;};\n"
         "let cat='ALL',stFilter='ALL',camFilter='ALL',secRange=null,secLast=false,q='',sortKey='sector',sortDir=1,view='table',page=0,dupPage=0;const PAGE=200,DUP_PAGE=50;\n"
         "document.getElementById('btn-theme').onclick=()=>{const r=document.documentElement;const dark=r.dataset.theme==='dark'||(!r.dataset.theme&&matchMedia('(prefers-color-scheme:dark)').matches);r.dataset.theme=dark?'light':'dark';};\n"
+        "document.getElementById('btn-print').onclick=()=>window.print();\n"
         "const bar=document.getElementById('cat-bar'),leg=document.getElementById('cat-legend');\n"
+        "if(!MANIFEST.files.length){document.getElementById('cat-card').style.display='none';}\n"
         "const totB=Math.max(1,MANIFEST.summary.total_bytes);\n"
         "for(const [k,v] of Object.entries(MANIFEST.by_category)){\n"
         "  if(!v.count)continue;\n"
@@ -2802,7 +3671,7 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         "if(camKeys.length){\n"
         "  camSel.style.display='';\n"
         "  camSel.innerHTML='<option value=\"ALL\">All Cameras ('+camKeys.length+')</option>'+camKeys.map(c=>`<option value=\"${esc(c)}\">${esc(c)} (${camCounts.get(c)})</option>`).join('');\n"
-        "  camSel.onchange=()=>{camFilter=camSel.value;page=0;rebuild();};\n"
+        "  camSel.onchange=()=>{camFilter=camSel.value;page=0;dupPage=0;rebuild();};\n"
         "}\n"
         "(function buildHeatmap(){\n"
         "  const hm=document.getElementById('hmap'),card=document.getElementById('hmap-card');\n"
@@ -2811,7 +3680,7 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         "  const pStart=MANIFEST.partition_offset||0;\n"
         "  const maxOff=MANIFEST.files.reduce((m,f)=>Math.max(m,(f.offset||0)+(f.size||0)),pStart+ss);\n"
         "  const span=Math.max(ss,MANIFEST.partition_size||(maxOff-pStart));\n"
-        "  const N=160,buckets=Array.from({length:N},()=>({count:0,bytes:0,cats:new Map()}));\n"
+        "  const N=40,buckets=Array.from({length:N},()=>({count:0,bytes:0,cats:new Map()}));\n"
         "  let maxC=1;\n"
         "  for(const f of MANIFEST.files){\n"
         "    const rel=Math.max(0,(f.offset||0)-pStart);\n"
@@ -2825,76 +3694,127 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         "    const s0=Math.floor((pStart+i*span/N)/ss),s1=Math.floor((pStart+(i+1)*span/N)/ss);\n"
         "    let dom='Other',dc=0;for(const [k,v] of b.cats.entries()){if(v>dc){dc=v;dom=k;}}\n"
         "    const h=b.count?Math.max(16,Math.round(b.count*100/maxC)):0;\n"
-        "    return `<div class=\"hcell\" data-i=\"${i}\" data-s0=\"${s0}\" data-s1=\"${s1}\" title=\"Sectors ${s0}-${s1}: ${b.count} files (${fmtB(b.bytes)})\"><i style=\"height:${h}%;background:${COLORS[dom]||'#718096'}\"></i></div>`;\n"
+        "    const lbl=`Sectors ${s0}-${s1}: ${b.count} files (${fmtB(b.bytes)})`;\n"
+        "    return `<button type=\"button\" class=\"hcell\" aria-pressed=\"false\" aria-label=\"${esc(lbl)}\" title=\"${esc(lbl)}\" data-i=\"${i}\" data-s0=\"${s0}\" data-s1=\"${s1}\"><i style=\"height:${h}%;background:${COLORS[dom]||'#718096'}\"></i></button>`;\n"
         "  }).join('');\n"
         "  hm.onclick=e=>{\n"
         "    const c=e.target.closest('.hcell');if(!c)return;\n"
         "    const s0=+c.dataset.s0,s1=+c.dataset.s1,bi=+c.dataset.i;\n"
         "    if(secRange&&secRange[0]===s0&&secRange[1]===s1){secRange=null;secLast=false;}\n"
         "    else{secRange=[s0,s1];secLast=(bi===N-1);}\n"
-        "    hm.querySelectorAll('.hcell').forEach(el=>el.classList.toggle('active',!!secRange&&+el.dataset.i===bi));\n"
-        "    page=0;rebuild();\n"
+        "    hm.querySelectorAll('.hcell').forEach(el=>{const on=!!secRange&&+el.dataset.i===bi;el.classList.toggle('active',on);el.setAttribute('aria-pressed',on?'true':'false');});\n"
+        "    page=0;dupPage=0;rebuild();\n"
         "  };\n"
         "})();\n"
         "const chips=document.getElementById('chips');\n"
         "const cats=[['ALL','All ('+MANIFEST.files.length+')'],...Object.entries(MANIFEST.by_category).filter(([,v])=>v.count>0).map(([k,v])=>[k,v.label+' ('+v.count+')'])];\n"
-        "function drawChips(){chips.innerHTML=cats.map(([k,l])=>`<button type=\"button\" class=\"chip${cat===k?' active':''}\" data-c=\"${k}\">${esc(l)}</button>`).join('');}\n"
-        "chips.onclick=e=>{const b=e.target.closest('[data-c]');if(!b)return;cat=b.dataset.c;page=0;drawChips();rebuild();};\n"
-        "document.getElementById('status-chips').onclick=e=>{const b=e.target.closest('[data-st]');if(!b)return;stFilter=b.dataset.st;document.querySelectorAll('#status-chips .chip').forEach(x=>x.classList.toggle('active',x===b));page=0;rebuild();};\n"
-        "let qTimer=0;document.getElementById('q').oninput=e=>{const val=e.target.value.trim().toLowerCase();clearTimeout(qTimer);qTimer=setTimeout(()=>{q=val;page=0;rebuild();},120);};\n"
+        "function drawChips(){chips.innerHTML=cats.map(([k,l])=>`<button type=\"button\" class=\"chip${cat===k?' active':''}\" aria-pressed=\"${cat===k?'true':'false'}\" data-c=\"${k}\">${esc(l)}</button>`).join('');}\n"
+        "chips.onclick=e=>{const b=e.target.closest('[data-c]');if(!b)return;cat=b.dataset.c;page=0;dupPage=0;drawChips();rebuild();};\n"
+        "document.getElementById('status-chips').onclick=e=>{const b=e.target.closest('[data-st]');if(!b)return;stFilter=b.dataset.st;document.querySelectorAll('#status-chips .chip').forEach(x=>{const on=x===b;x.classList.toggle('active',on);x.setAttribute('aria-pressed',on?'true':'false');});page=0;dupPage=0;rebuild();};\n"
+        "let qTimer=0;document.getElementById('q').oninput=e=>{const val=e.target.value.trim().toLowerCase();clearTimeout(qTimer);qTimer=setTimeout(()=>{q=val;page=0;dupPage=0;rebuild();},120);};\n"
         "document.getElementById('view-table').onclick=()=>{view='table';page=0;toggleV();rebuild();};\n"
         "document.getElementById('view-gallery').onclick=()=>{view='gallery';page=0;toggleV();rebuild();};\n"
-        "document.getElementById('view-dups').onclick=()=>{view='dups';dupPage=0;toggleV();renderPage();};\n"
-        "function toggleV(){['table','gallery','dups'].forEach(v=>document.getElementById('view-'+v).classList.toggle('active',view===v));}\n"
-        "let curList=[],dupClusters=null;\n"
-        "function getDupClusters(){\n"
-        "  if(dupClusters)return dupClusters;\n"
-        "  const byHash=new Map();\n"
-        "  for(const f of MANIFEST.files){if(!byHash.has(f.sha256))byHash.set(f.sha256,[]);byHash.get(f.sha256).push(f);}\n"
-        "  dupClusters=[...byHash.entries()].filter(([,a])=>a.length>1).map(([sha256,files])=>({sha256,files,wasted:(files.length-1)*(files[0].size||0)})).sort((a,b)=>b.wasted-a.wasted);\n"
-        "  return dupClusters;\n"
-        "}\n"
-        "function rebuild(){\n"
-        "  let list=MANIFEST.files.filter(f=>{\n"
-        "    if(cat!=='ALL'&&f.cat!==cat)return false;\n"
-        "    if(camFilter!=='ALL'&&f.camera!==camFilter)return false;\n"
+        "document.getElementById('view-dups').onclick=()=>{view='dups';dupPage=0;toggleV();rebuild();};\n"
+        "function toggleV(){['table','gallery','dups'].forEach(v=>{const el=document.getElementById('view-'+v);const on=view===v;el.classList.toggle('active',on);el.setAttribute('aria-pressed',on?'true':'false');});}\n"
+        "let curList=[];\n"
+        "const COLS=[['path','File','text'],['cat','Category','text'],['ext','Ext','text'],['size','Size','number'],['w','Dimensions','number'],['camera','Camera','text'],['sector','Sector','number'],['time','Timestamp','text'],['status','Status','text'],['sha256','SHA-256','text']];\n"
+        "function matchFilters(f,ignoreStatus){\n"
+        "  if(cat!=='ALL'&&f.cat!==cat)return false;\n"
+        "  if(camFilter!=='ALL'&&f.camera!==camFilter)return false;\n"
+        "  if(!ignoreStatus){\n"
         "    if(stFilter==='unique'&&f.dup)return false;\n"
         "    if(stFilter==='dup'&&!f.dup)return false;\n"
         "    if(stFilter==='partial'&&f.status!=='partial')return false;\n"
-        "    if(secRange&&(f.sector<secRange[0]||(secLast?f.sector>secRange[1]:f.sector>=secRange[1])))return false;\n"
-        "    if(q&&!f._s.includes(q))return false;\n"
-        "    return true;\n"
-        "  });\n"
+        "  }\n"
+        "  if(secRange&&(f.sector<secRange[0]||(secLast?f.sector>secRange[1]:f.sector>=secRange[1])))return false;\n"
+        "  if(q&&!f._s.includes(q))return false;\n"
+        "  return true;\n"
+        "}\n"
+        "function getDupClusters(){\n"
+        "  const byHash=new Map();\n"
+        "  for(const f of MANIFEST.files){if(!byHash.has(f.sha256))byHash.set(f.sha256,[]);byHash.get(f.sha256).push(f);}\n"
+        "  return [...byHash.entries()].filter(([,a])=>a.length>1&&a.some(f=>matchFilters(f,true))).map(([sha256,files])=>({sha256,files,wasted:(files.length-1)*(files[0].size||0)})).sort((a,b)=>b.wasted-a.wasted);\n"
+        "}\n"
+        "function sortVal(f,k){\n"
+        "  if(k==='w')return (f.w||0)*(f.h||0);\n"
+        "  if(k==='size'||k==='sector')return f[k]||0;\n"
+        "  return f[k]==null?'':String(f[k]);\n"
+        "}\n"
+        "function rebuild(){\n"
+        "  let list=MANIFEST.files.filter(f=>matchFilters(f,false));\n"
         "  if(view==='gallery')list=list.filter(f=>IMG_EXT.has(f.ext)||VID_EXT.has(f.ext)||AUD_EXT.has(f.ext));\n"
-        "  list.sort((a,b)=>{const av=(a[sortKey]==null?'':a[sortKey]),bv=(b[sortKey]==null?'':b[sortKey]);return (av<bv?-1:av>bv?1:0)*sortDir;});\n"
+        "  const isNum=(sortKey==='size'||sortKey==='sector'||sortKey==='w');\n"
+        "  list.sort((a,b)=>{const av=sortVal(a,sortKey),bv=sortVal(b,sortKey);return (isNum?(av-bv):COLL.compare(av,bv))*sortDir;});\n"
         "  curList=list;\n"
         "  renderPage();\n"
         "}\n"
-        "function copyHash(el,h){if(navigator.clipboard)navigator.clipboard.writeText(h);const old=el.textContent;el.textContent='Copied';setTimeout(()=>el.textContent=old,900);}\n"
+        "function fallbackCopy(text){\n"
+        "  try{const ta=document.createElement('textarea');ta.value=text;ta.setAttribute('readonly','');ta.style.cssText='position:fixed;left:-9999px;top:0;opacity:0';document.body.appendChild(ta);ta.select();const ok=document.execCommand('copy');ta.remove();return ok;}catch{return false;}\n"
+        "}\n"
+        "async function copyHash(btn,h){\n"
+        "  let ok=false;\n"
+        "  if(navigator.clipboard&&navigator.clipboard.writeText){try{await navigator.clipboard.writeText(h);ok=true;}catch{ok=false;}}\n"
+        "  if(!ok)ok=fallbackCopy(h);\n"
+        "  const old=btn.dataset.short||btn.textContent;\n"
+        "  btn.dataset.short=old;\n"
+        "  btn.textContent=ok?'Copied':'Copy failed';\n"
+        "  announce(ok?'SHA-256 hash copied to clipboard':'Could not copy SHA-256 hash');\n"
+        "  setTimeout(()=>{btn.textContent=old;},1000);\n"
+        "}\n"
         "const shQuote=s=>\"'\"+String(s).replace(/\\0/g,'').replace(/'/g,\"'\\\\''\")+\"'\";\n"
         "const shComment=s=>String(s).replace(/[\\r\\n\\0]/g,' ');\n"
+        "const isSafeScriptPath=p=>{if(!p||p[0]==='/'||/[\\0\\r\\n\\\\]/.test(p))return false;const segs=p.split('/');let i=0;if(segs[0]==='..'&&segs.length>=3&&/^[A-Za-z0-9._-]+\\.[0-9]+$/.test(segs[1]))i=2;for(;i<segs.length;i++){if(!segs[i]||segs[i]==='.'||segs[i]==='..')return false;}return true;};\n"
         "function downloadDedupScript(clusters){\n"
-        "  const lines=['#!/bin/sh','set -e','# Remove exact SHA-256 duplicate copies recovered by PhotoRec-NG',"
+        "  const lines=['#!/bin/sh','set -eu','# Safely remove exact SHA-256 duplicate copies recovered by PhotoRec-NG',"
         "    '# Run from the recovery directory containing recovery_manifest.json and SHA256SUMS.txt.',"
-        "    '[ -f ./recovery_manifest.json ] && [ -f ./SHA256SUMS.txt ] || { echo \"Error: run this script inside the PhotoRec-NG recovery folder.\" >&2; exit 1; }',''];\n"
+        "    '[ -f ./recovery_manifest.json ] && [ -f ./SHA256SUMS.txt ] || { echo \"Error: run this script inside the PhotoRec-NG recovery folder.\" >&2; exit 1; }',"
+        "    'if command -v shasum >/dev/null 2>&1; then hash_of() { shasum -a 256 -- \"$1\" | cut -c1-64; };',"
+        "    'elif command -v sha256sum >/dev/null 2>&1; then hash_of() { sha256sum -- \"$1\" | cut -c1-64; };',"
+        "    'else echo \"Error: neither shasum nor sha256sum is installed.\" >&2; exit 1; fi',"
+        "    'rm_dup() { keep=\"$1\"; dup=\"$2\"; sha=\"$3\"; [ -f \"$keep\" ] && [ ! -L \"$keep\" ] || return 0; [ -f \"$dup\" ] && [ ! -L \"$dup\" ] || return 0; [ ! \"$dup\" -ef \"$keep\" ] || return 0; [ \"$(hash_of \"$keep\")\" = \"$sha\" ] && [ \"$(hash_of \"$dup\")\" = \"$sha\" ] && rm -f -- \"$dup\"; }',''];\n"
         "  for(const g of clusters){\n"
         "    const keep=g.files[0].path;\n"
+        "    if(!isSafeScriptPath(keep)||!/^[0-9a-f]{64}$/.test(g.sha256))continue;\n"
         "    lines.push('# Keep: '+shComment(keep)+' ('+g.sha256.slice(0,16)+')');\n"
         "    for(let i=1;i<g.files.length;i++){\n"
-        "      lines.push('[ -f '+shQuote(keep)+' ] && rm -f -- '+shQuote(g.files[i].path));\n"
+        "      const dp=g.files[i].path;\n"
+        "      if(!isSafeScriptPath(dp)||dp===keep)continue;\n"
+        "      lines.push('rm_dup '+shQuote(keep)+' '+shQuote(dp)+' '+shQuote(g.sha256));\n"
         "    }\n"
         "  }\n"
         "  const url=URL.createObjectURL(new Blob([lines.join('\\n')+'\\n'],{type:'text/x-shellscript'}));\n"
         "  const a=document.createElement('a');a.href=url;a.download='remove_duplicates.sh';a.click();\n"
         "  setTimeout(()=>URL.revokeObjectURL(url),60000);\n"
         "}\n"
+        "function sortByBtn(btn){\n"
+        "  const k=btn.dataset.s;\n"
+        "  if(sortKey===k)sortDir=-sortDir;else{sortKey=k;sortDir=1;}\n"
+        "  rebuild();\n"
+        "  const dir=sortDir>0?'ascending':'descending';\n"
+        "  announce(`Sorted by ${btn.textContent.trim()}, ${dir}, ${curList.length} files`);\n"
+        "}\n"
+        "function ensureTable(res){\n"
+        "  let tbl=document.getElementById('files-tbl');\n"
+        "  if(tbl)return tbl;\n"
+        "  res.innerHTML='<div class=\"table-wrap\" role=\"region\" aria-labelledby=\"tbl-cap\" tabindex=\"0\"><table id=\"files-tbl\"><caption id=\"tbl-cap\" class=\"visually-hidden\">Recovered files</caption><thead><tr>'+\n"
+        "    COLS.map(([k,l,t])=>`<th scope=\"col\" data-s=\"${k}\" data-type=\"${t}\"><button type=\"button\" commandfor=\"files-tbl\" command=\"--sort\" data-s=\"${k}\" aria-description=\"Sortable\">${l}<span class=\"sort-ind\" aria-hidden=\"true\"></span></button></th>`).join('')+\n"
+        "    '</tr></thead><tbody></tbody></table></div>';\n"
+        "  tbl=document.getElementById('files-tbl');\n"
+        "  tbl.addEventListener('command',e=>{if(e.command==='--sort'&&e.source)sortByBtn(e.source);});\n"
+        "  if(!('commandForElement' in HTMLButtonElement.prototype)){\n"
+        "    tbl.tHead.querySelectorAll('button[command=\"--sort\"]').forEach(b=>b.addEventListener('click',()=>sortByBtn(b)));\n"
+        "  }\n"
+        "  return tbl;\n"
+        "}\n"
         "function renderPage(){\n"
         "  const sp=document.getElementById('sector-pill');\n"
-        "  sp.innerHTML=secRange?`<button type=\"button\" class=\"chip active\" onclick=\"secRange=null;secLast=false;document.querySelectorAll('.hcell').forEach(x=>x.classList.remove('active'));page=0;rebuild()\">Sectors ${secRange[0]}&ndash;${secRange[1]} &times;</button>`:'';\n"
+        "  sp.innerHTML=secRange?`<button type=\"button\" class=\"chip active\" id=\"clear-sec\">Sectors ${secRange[0]}&ndash;${secRange[1]} &times;</button>`:'';\n"
+        "  const cs=document.getElementById('clear-sec');\n"
+        "  if(cs)cs.onclick=()=>{secRange=null;secLast=false;document.querySelectorAll('.hcell').forEach(x=>{x.classList.remove('active');x.setAttribute('aria-pressed','false');});page=0;dupPage=0;rebuild();};\n"
         "  const res=document.getElementById('results'),pg=document.getElementById('pager');\n"
         "  if(view==='dups'){\n"
         "    const clusters=getDupClusters();\n"
-        "    if(!clusters.length){res.innerHTML='<p style=\"color:var(--muted);padding:12px 0\">No duplicate clusters found in recovered files.</p>';pg.innerHTML='';return;}\n"
+        "    if(!clusters.length){res.innerHTML='<p style=\"color:var(--muted);padding:12px 0\">No matching duplicate clusters found.</p>';pg.innerHTML='';return;}\n"
         "    const totW=clusters.reduce((s,c)=>s+c.wasted,0);\n"
         "    const dPages=Math.max(1,Math.ceil(clusters.length/DUP_PAGE));if(dupPage>=dPages)dupPage=dPages-1;\n"
         "    const dSlice=clusters.slice(dupPage*DUP_PAGE,(dupPage+1)*DUP_PAGE);\n"
@@ -2903,7 +3823,9 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         "      g.files.map((f,idx)=>`<li>${idx===0?'<span class=\"tag\">keep</span> ':'<span class=\"tag tag-warn\">dup</span> '}${safeLink(f,'file-link')} (sector ${f.sector})</li>`).join('')+'</ul></div>').join('');\n"
         "    document.getElementById('btn-dedup-sh').onclick=()=>downloadDedupScript(clusters);\n"
         "    pg.innerHTML=`<span>Showing clusters ${dupPage*DUP_PAGE+1}&ndash;${Math.min(clusters.length,(dupPage+1)*DUP_PAGE)} of ${clusters.length}</span>`+\n"
-        "      `<div><button type=\"button\" ${dupPage<=0?'disabled':''} onclick=\"dupPage--;renderPage()\">Prev</button> <button type=\"button\" ${dupPage+1>=dPages?'disabled':''} onclick=\"dupPage++;renderPage()\">Next</button></div>`;\n"
+        "      `<div><button type=\"button\" id=\"pg-prev\" ${dupPage<=0?'disabled':''}>Prev</button> <button type=\"button\" id=\"pg-next\" ${dupPage+1>=dPages?'disabled':''}>Next</button></div>`;\n"
+        "    document.getElementById('pg-prev').onclick=()=>{dupPage--;renderPage();};\n"
+        "    document.getElementById('pg-next').onclick=()=>{dupPage++;renderPage();};\n"
         "    return;\n"
         "  }\n"
         "  const list=curList;\n"
@@ -2915,41 +3837,56 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         "      const gi=page*PAGE+idx;\n"
         "      const dims=(f.w&&f.h)?(f.w+'x'+f.h):'';\n"
         "      const sub=[fmtB(f.size),dims,f.camera||''].filter(Boolean).join(' · ');\n"
-        "      const media=IMG_EXT.has(f.ext)?`<img loading=\"lazy\" src=\"${esc(encPath(f.path))}\" alt=\"${esc(f.name)}\" onclick=\"openLb(${gi})\">`:`<div class=\"thumb-media\" onclick=\"openLb(${gi})\"><span>${esc(f.ext.toUpperCase())}</span><span style=\"font-size:11px;color:var(--muted)\">Preview</span></div>`;\n"
-        "      return `<div class=\"thumb\">${media}<div class=\"thumb-cap\" title=\"${esc(f.path)}\">${esc(f.name)}</div><div class=\"thumb-sub\" title=\"${esc(sub)}\">${esc(sub)}</div></div>`;\n"
+        "      const inner=IMG_EXT.has(f.ext)?`<img loading=\"lazy\" src=\"${esc(encPath(f.path))}\" alt=\"${esc(f.name)}\">`:`<div class=\"thumb-media\"><span>${esc(f.ext.toUpperCase())}</span><span style=\"font-size:11px;color:var(--muted)\">Preview</span></div>`;\n"
+        "      return `<div class=\"thumb\"><button type=\"button\" class=\"thumb-btn\" data-lb=\"${gi}\" aria-label=\"Preview ${esc(f.name)}\">${inner}</button><div class=\"thumb-cap\" title=\"${esc(f.path)}\">${esc(f.name)}</div><div class=\"thumb-sub\" title=\"${esc(sub)}\">${esc(sub)}</div></div>`;\n"
         "    }).join('')+'</div>';\n"
+        "    res.querySelectorAll('[data-lb]').forEach(b=>b.onclick=()=>openLb(+b.dataset.lb));\n"
         "  }else{\n"
-        "    res.innerHTML='<div class=\"table-wrap\"><table><thead><tr>'+\n"
-        "      [['path','File'],['cat','Category'],['ext','Ext'],['size','Size'],['w','Dimensions'],['camera','Camera'],['sector','Sector'],['time','Timestamp'],['status','Status'],['sha256','SHA-256']].map(([k,l])=>`<th data-s=\"${k}\">${l}${sortKey===k?(sortDir>0?' &#9650;':' &#9660;'):''}</th>`).join('')+\n"
-        "      '</tr></thead><tbody>'+slice.map((f,idx)=>{\n"
-        "        const gi=page*PAGE+idx;\n"
-        "        const dims=(f.w&&f.h)?(f.w+'&times;'+f.h):'-';\n"
-        "        const prev=canPreview(f)?`<button type=\"button\" class=\"prev-btn\" onclick=\"openLb(${gi})\">View</button>`:'';\n"
-        "        return `<tr><td>${safeLink(f,'file-link')}${prev}</td><td>${esc(f.cat)}</td><td>${esc(f.ext)}</td><td>${fmtB(f.size)}</td><td>${dims}</td><td>${esc(f.camera||'-')}</td><td>${f.sector}</td><td>${esc(f.time||'-')}</td><td><span class=\"tag${f.status==='partial'||f.dup?' tag-warn':''}\">${f.dup?'duplicate':f.status}</span></td><td><span class=\"hash\" title=\"Click to copy full SHA-256\" onclick=\"copyHash(this,'${f.sha256}')\">${f.sha256.slice(0,12)}&hellip;</span></td></tr>`;\n"
-        "      }).join('')+'</tbody></table></div>';\n"
-        "    res.querySelectorAll('th[data-s]').forEach(th=>th.onclick=()=>{const k=th.dataset.s;if(sortKey===k)sortDir=-sortDir;else{sortKey=k;sortDir=1;}rebuild();});\n"
+        "    const tbl=ensureTable(res);\n"
+        "    for(const th of tbl.tHead.rows[0].cells){\n"
+        "      if(th.dataset.s===sortKey)th.setAttribute('aria-sort',sortDir>0?'ascending':'descending');\n"
+        "      else th.removeAttribute('aria-sort');\n"
+        "    }\n"
+        "    tbl.tBodies[0].innerHTML=slice.map((f,idx)=>{\n"
+        "      const gi=page*PAGE+idx;\n"
+        "      const dims=(f.w&&f.h)?(f.w+'&times;'+f.h):'-';\n"
+        "      const prev=canPreview(f)?`<button type=\"button\" class=\"prev-btn\" data-lb=\"${gi}\">View</button>`:'';\n"
+        "      return `<tr><td>${safeLink(f,'file-link')}${prev}</td><td>${esc(f.cat)}</td><td>${esc(f.ext)}</td><td>${fmtB(f.size)}</td><td>${dims}</td><td>${esc(f.camera||'-')}</td><td>${f.sector}</td><td>${esc(f.time||'-')}</td><td><span class=\"tag${f.status==='partial'||f.dup?' tag-warn':''}\">${f.dup?'duplicate':f.status}</span></td><td><button type=\"button\" class=\"hash\" data-copy=\"${f.sha256}\" aria-description=\"Copy full SHA-256 hash\" title=\"Copy full SHA-256\">${f.sha256.slice(0,12)}&hellip;</button></td></tr>`;\n"
+        "    }).join('');\n"
+        "    tbl.tBodies[0].querySelectorAll('[data-lb]').forEach(b=>b.onclick=()=>openLb(+b.dataset.lb));\n"
+        "    tbl.tBodies[0].querySelectorAll('[data-copy]').forEach(b=>b.onclick=()=>copyHash(b,b.dataset.copy));\n"
         "  }\n"
         "  pg.innerHTML=`<span>Showing ${page*PAGE+1}&ndash;${Math.min(list.length,(page+1)*PAGE)} of ${list.length}</span>`+\n"
-        "    `<div><button type=\"button\" ${page<=0?'disabled':''} onclick=\"page--;renderPage()\">Prev</button> <button type=\"button\" ${page+1>=pages?'disabled':''} onclick=\"page++;renderPage()\">Next</button></div>`;\n"
+        "    `<div><button type=\"button\" id=\"pg-prev\" ${page<=0?'disabled':''}>Prev</button> <button type=\"button\" id=\"pg-next\" ${page+1>=pages?'disabled':''}>Next</button></div>`;\n"
+        "  document.getElementById('pg-prev').onclick=()=>{page--;renderPage();};\n"
+        "  document.getElementById('pg-next').onclick=()=>{page++;renderPage();};\n"
         "}\n"
+        "const lb=document.getElementById('lb'),lbBody=document.getElementById('lb-body'),lbMeta=document.getElementById('lb-meta'),lbTitle=document.getElementById('lb-title');\n"
         "let lbIdx=-1;\n"
         "function openLb(idx){\n"
         "  const f=curList[idx];if(!f||!canPreview(f))return;lbIdx=idx;\n"
-        "  const b=document.getElementById('lb-body'),m=document.getElementById('lb-meta');\n"
-        "  const u=esc(encPath(f.path));\n"
-        "  if(IMG_EXT.has(f.ext))b.innerHTML=`<img src=\"${u}\" alt=\"${esc(f.name)}\">`;\n"
-        "  else if(VID_EXT.has(f.ext))b.innerHTML=`<video controls autoplay src=\"${u}\"></video>`;\n"
-        "  else if(AUD_EXT.has(f.ext))b.innerHTML=`<audio controls autoplay src=\"${u}\"></audio>`;\n"
-        "  else if(f.ext==='pdf')b.innerHTML=`<embed type=\"application/pdf\" src=\"${u}\" style=\"width:min(960px,90vw);height:76vh;border-radius:6px;background:#fff\">`;\n"
-        "  else b.innerHTML=`<iframe src=\"${u}\" sandbox=\"\"></iframe>`;\n"
+        "  lbTitle.textContent=f.name;\n"
+        "  lbBody.replaceChildren();\n"
+        "  const u=encPath(f.path);\n"
+        "  if(IMG_EXT.has(f.ext)){const el=document.createElement('img');el.src=u;el.alt=f.name;lbBody.appendChild(el);}\n"
+        "  else if(VID_EXT.has(f.ext)){const el=document.createElement('video');el.controls=true;el.autoplay=true;el.src=u;lbBody.appendChild(el);}\n"
+        "  else if(AUD_EXT.has(f.ext)){const el=document.createElement('audio');el.controls=true;el.autoplay=true;el.src=u;lbBody.appendChild(el);}\n"
+        "  else{const el=document.createElement('iframe');el.src=u;el.sandbox='';el.title='Preview of '+f.name;lbBody.appendChild(el);}\n"
         "  const dims=(f.w&&f.h)?(f.w+'x'+f.h):'';\n"
-        "  m.textContent=[f.path,fmtB(f.size),dims,f.camera||'',f.time||'','sector '+f.sector,'SHA-256 '+f.sha256].filter(Boolean).join('  |  ');\n"
-        "  document.getElementById('lb').classList.add('open');\n"
+        "  lbMeta.textContent=[f.path,fmtB(f.size),dims,f.camera||'',f.time||'','sector '+f.sector,'SHA-256 '+f.sha256].filter(Boolean).join('  |  ');\n"
+        "  if(!lb.open)lb.showModal();\n"
         "}\n"
         "function stepLb(dir){let i=lbIdx+dir;while(i>=0&&i<curList.length){if(canPreview(curList[i])){openLb(i);return;}i+=dir;}}\n"
-        "function closeLb(){document.getElementById('lb').classList.remove('open');document.getElementById('lb-body').innerHTML='';lbIdx=-1;}\n"
-        "document.getElementById('lb').onclick=e=>{if(e.target.id==='lb')closeLb();};\n"
-        "document.addEventListener('keydown',e=>{if(lbIdx<0)return;if(e.key==='Escape')closeLb();else if(e.key==='ArrowRight')stepLb(1);else if(e.key==='ArrowLeft')stepLb(-1);});\n"
+        "document.getElementById('lb-prev').onclick=()=>stepLb(-1);\n"
+        "document.getElementById('lb-next').onclick=()=>stepLb(1);\n"
+        "lb.addEventListener('close',()=>{lb.returnValue='';lbBody.replaceChildren();lbIdx=-1;});\n"
+        "if(!('closedBy' in HTMLDialogElement.prototype)){\n"
+        "  const outside=(e,d)=>{const r=d.getBoundingClientRect();return e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom;};\n"
+        "  let pressedOutside=false;\n"
+        "  lb.addEventListener('pointerdown',e=>{pressedOutside=outside(e,lb);});\n"
+        "  lb.addEventListener('pointerup',e=>{if(pressedOutside&&outside(e,lb))lb.close();});\n"
+        "}\n"
+        "lb.addEventListener('keydown',e=>{if(!lb.open)return;if(e.key==='ArrowRight')stepLb(1);else if(e.key==='ArrowLeft')stepLb(-1);});\n"
         "const csvCell=v=>{let s=String(v==null?'':v);if(/^[=+\\-@\\t\\r]/.test(s))s=\"'\"+s;return '\"'+s.replace(/\"/g,'\"\"')+'\"';};\n"
         "document.getElementById('btn-csv').onclick=()=>{\n"
         "  const rows=[['path','category','extension','bytes','width','height','camera','offset','sector','timestamp','status','duplicate','sha256'],"
@@ -2962,12 +3899,7 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         "drawChips();rebuild();\n"
         "</script>\n</body>\n</html>\n", fp);
 
-  {
-    const int err = ferror(fp);
-    if(fclose(fp) != 0 || err)
-      return -1;
-  }
-  return 0;
+  return ph_commit_atomic_tmp(fp, tmp_path, ctx->html_path);
 }
 
 int ph_report_finalize(ph_report_ctx_t *ctx,
@@ -3090,6 +4022,10 @@ int ph_report_write_by_extension(FILE *fp, const ph_report_ctx_t *ctx)
           free(tbl);
           tbl = ntbl;
           cap = ncap;
+        }
+        else if(used + 1u >= cap)
+        {
+          break;
         }
       }
       for(p = (const unsigned char *)e; *p != '\0'; p++)

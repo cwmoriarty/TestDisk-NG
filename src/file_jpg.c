@@ -48,6 +48,7 @@
 #endif
 #ifdef HAVE_JPEGLIB_H
 #include <jpeglib.h>
+#include <jerror.h>
 #include "suspend.h"
 #endif
 #include <ctype.h>      /* isprint */
@@ -1058,10 +1059,11 @@ static int header_check_jpg(const unsigned char *buffer, const unsigned int buff
       header_ignored(file_recovery_new);
       return 0;
     }
-    /* Don't extract jpg inside MOV */
+    /* Don't split active MOV/MP4/HEIC/CR3 containers on embedded JPEG thumbnails/previews */
     if( file_recovery->file_stat->file_hint==&file_hint_mov &&
-	(memcmp(buffer,  jpg_header_app0_jfif11_null, sizeof(jpg_header_app0_jfif11_null))==0 ||
-	memcmp(buffer,  jpg_header_app0_jfif11_com, sizeof(jpg_header_app0_jfif11_com))==0))
+	(file_recovery->file_size < file_recovery->calculated_file_size ||
+	 memcmp(buffer,  jpg_header_app0_jfif11_null, sizeof(jpg_header_app0_jfif11_null))==0 ||
+	 memcmp(buffer,  jpg_header_app0_jfif11_com, sizeof(jpg_header_app0_jfif11_com))==0))
     {
       header_ignored(file_recovery_new);
       return 0;
@@ -1120,6 +1122,7 @@ struct my_error_mgr {
   struct jpeg_error_mgr pub;	/* "public" fields, must be the first field */
 
   jmp_buf setjmp_buffer;	/* for return to caller */
+  int strict_warnings;		/* 1 in brute-force mode, 0 in normal carving */
 };
 
 typedef struct {
@@ -1172,8 +1175,16 @@ static void my_emit_message (j_common_ptr cinfo, int msg_level)
       (*err->output_message) (cinfo);
     /* Always count warnings in num_warnings. */
     err->num_warnings++;
-    /* Return control to the setjmp point */
-    longjmp(myerr->setjmp_buffer, 1);
+    /* Only treat real bitstream-corruption warnings as fatal during normal carving;
+     * benign camera metadata warnings (e.g. JWRN_ADOBE_XFORM, JWRN_EXTRANEOUS_DATA,
+     * JWRN_HIT_MARKER, JWRN_JFIF_MAJOR) must not delete intact photos. */
+    if (myerr->strict_warnings ||
+        err->msg_code == JWRN_JPEG_EOF ||
+        err->msg_code == JWRN_HUFF_BAD_CODE ||
+        err->msg_code == JWRN_MUST_RESYNC ||
+        err->msg_code == JWRN_NOT_SEQUENTIAL) {
+      longjmp(myerr->setjmp_buffer, 1);
+    }
   } else {
     /* It's a trace message.  Show it if trace_level >= msg_level. */
     if (err->trace_level >= msg_level)
@@ -1762,6 +1773,7 @@ static uint64_t jpg_check_thumb(FILE *infile, const uint64_t offset, const unsig
   jerr.pub.output_message = &my_output_message;
   jerr.pub.error_exit = &my_error_exit;
   jerr.pub.emit_message= &my_emit_message;
+  jerr.strict_warnings = (flags != 0) ? 1 : 0;
 #ifdef DEBUG_JPEG
   jerr.pub.trace_level= 3;
 #endif
@@ -1829,6 +1841,7 @@ static void jpg_check_picture(file_recovery_t *file_recovery)
   jerr.pub.output_message = &my_output_message;
   jerr.pub.error_exit = &my_error_exit;
   jerr.pub.emit_message= &my_emit_message;
+  jerr.strict_warnings = (jpeg_session.flags != 0) ? 1 : 0;
 #ifdef DEBUG_JPEG
   jerr.pub.trace_level= 3;
 #endif
@@ -1907,12 +1920,12 @@ static void jpg_check_picture(file_recovery_t *file_recovery)
       row_pointer[0] = (unsigned char *)jpeg_session.frame + jpeg_session.cinfo.output_scanline * jpeg_session.row_stride;
     (void)jpeg_read_scanlines(&jpeg_session.cinfo, row_pointer, 1);
   }
+  (void) jpeg_finish_decompress(&jpeg_session.cinfo);
   {
     my_source_mgr * src;
     src = (my_source_mgr *) jpeg_session.cinfo.src;
     jpeg_size=src->file_size - src->pub.bytes_in_buffer;
   }
-  (void) jpeg_finish_decompress(&jpeg_session.cinfo);
   jpeg_session_delete(&jpeg_session);
   jpeg_session_initialised=0;
   file_recovery->checkpoint_status=0;
@@ -2394,19 +2407,6 @@ static uint64_t jpg_check_structure(file_recovery_t *file_recovery, const unsign
     return 0;
   /*@ assert nbytes > 0; */
   file_recovery->offset_error=0;
-  /*@
-    @ loop assigns offset, file_recovery->offset_error;
-    @ loop variant nbytes - (offset + 30);
-    @*/
-  for(offset=file_recovery->blocksize; offset + 30 < nbytes && file_recovery->offset_error==0; offset+=file_recovery->blocksize)
-  {
-    if(buffer[offset]==0xff && buffer[offset+1]==0xd8 && buffer[offset+2]==0xff &&
-	((buffer[offset+3]==0xe1 && memcmp(&buffer[offset+6], "http://ns.adobe.com/xap/", 24)!=0)
-	 || buffer[offset+3]==0xec))
-    {
-      file_recovery->offset_error=offset;
-    }
-  }
   offset=2;
   /*@
     @ loop assigns errno;
@@ -2471,7 +2471,7 @@ static uint64_t jpg_check_structure(file_recovery_t *file_recovery, const unsign
       file_recovery->offset_error=offset+1;
     return thumb_offset;
   }
-  if(offset > nbytes && nbytes < sizeof(buffer))
+  if(offset > nbytes && nbytes < sizeof(sbuffer))
   {
     file_recovery->offset_error=nbytes;
     return thumb_offset;
@@ -2496,12 +2496,11 @@ static uint64_t jpg_check_structure(file_recovery_t *file_recovery, const unsign
   @*/
 static void file_check_jpg(file_recovery_t *file_recovery)
 {
+  const uint64_t orig_size = file_recovery->file_size;
   uint64_t thumb_offset;
-  static uint64_t thumb_error=0;
+  uint64_t thumb_error=0;
   if(file_recovery->calculated_file_size<=2)
     file_recovery->calculated_file_size=0;
-  /* FIXME REMOVE ME */
-  file_recovery->flags=1;
   file_recovery->file_size=0;
   if(file_recovery->calculated_file_size==0)
     file_recovery->offset_error=0;
@@ -2517,8 +2516,10 @@ static void file_check_jpg(file_recovery_t *file_recovery)
   log_info("jpg_check_structure error at %llu\n", (long long unsigned)file_recovery->offset_error);
 #endif
 #if defined(HAVE_LIBJPEG) && defined(HAVE_JPEGLIB_H)
-  if(thumb_offset!=0 &&
-      (file_recovery->checkpoint_status==0 || thumb_error!=0) &&
+  /* Only use thumbnail decoding to pinpoint fragmentation offset in brute-force mode (flags != 0);
+   * never let a damaged EXIF thumbnail delete an intact full-resolution main image. */
+  if(file_recovery->flags != 0 && thumb_offset!=0 &&
+      file_recovery->checkpoint_status==0 &&
       (file_recovery->offset_error==0 || thumb_offset < file_recovery->offset_error))
   {
 #ifdef DEBUG_JPEG
@@ -2527,26 +2528,18 @@ static void file_check_jpg(file_recovery_t *file_recovery)
     thumb_error=jpg_check_thumb(file_recovery->handle, thumb_offset, file_recovery->blocksize, file_recovery->checkpoint_offset, file_recovery->flags);
     if(thumb_error!=0)
     {
-#ifdef DEBUG_JPEG
-      log_info("%s thumb corrupted at %llu, previous error at %llu\n",
-	  file_recovery->filename, (long long unsigned)thumb_error,
-	  (long long unsigned)file_recovery->offset_error);
-#endif
       if(file_recovery->offset_error==0 || file_recovery->offset_error > thumb_error)
-      {
-#ifdef DEBUG_JPEG
-	log_info("Thumb usefull, error at %llu\n", (long long unsigned)thumb_error);
-#endif
 	file_recovery->offset_error = thumb_error;
-      }
     }
   }
 #endif
   if(file_recovery->offset_error!=0)
     return ;
 #if defined(HAVE_LIBJPEG) && defined(HAVE_JPEGLIB_H)
+  file_recovery->file_size = orig_size;
   jpg_check_picture(file_recovery);
 #else
+  (void)orig_size;
   file_recovery->file_size=file_recovery->calculated_file_size;
 #endif
 #if 0
@@ -2605,6 +2598,12 @@ static data_check_t data_check_jpg2(const unsigned char *buffer, const unsigned 
     /*@ assert file_recovery->data_check == &data_check_jpg2; */
     if(buffer[i]==0xFF)
     {
+      if(buffer[i+1]==0xFF)
+      {
+        /* Legal 0xFF fill bytes before a marker (ITU-T T.81 B.1.1.2) */
+        file_recovery->calculated_file_size++;
+        continue;
+      }
       if(buffer[i+1]==0xd9)
       {
 	/* JPEG_EOI */
@@ -2617,24 +2616,13 @@ static data_check_t data_check_jpg2(const unsigned char *buffer, const unsigned 
       else if(buffer[i+1] >= 0xd0 && buffer[i+1] <= 0xd7)
       {
 	/* JPEG_RST0 .. JPEG_RST7 markers */
-#if 0
-	if((buffer[i+1]==0xd0 && old_marker!=0 && old_marker!=0xd7) ||
-	    (buffer[i+1]!=0xd0 && old_marker+1 != buffer[i+1]))
-	{
-#ifdef DEBUG_JPEG
-	  log_info("Rejected due to JPEG_RST marker\n");
-#endif
-	  file_recovery->calculated_file_size++;
-	  return DC_STOP;
-	}
-	/* TODO: store old_marker in file_recovery */
-	old_marker=buffer[i+1];
-#endif
 	/*@ assert file_recovery->data_check == &data_check_jpg2; */
       }
-      else if(buffer[i+1] == 0xda || buffer[i+1] == 0xc4)
+      else if(buffer[i+1] == 0xda || buffer[i+1] == 0xc4 ||
+              buffer[i+1] == 0xdd || buffer[i+1] == 0xdb ||
+              buffer[i+1] == 0xfe || (buffer[i+1] >= 0xe0 && buffer[i+1] <= 0xef))
       {
-	/* SOS and DHT may be embedded by progressive jpg */
+	/* Inter-scan markers (SOS, DHT, DRI, DQT, COM, APPn) in progressive/multi-scan JPEGs */
 #if defined(HAVE_LIBJPEG) && defined(HAVE_JPEGLIB_H)
 	file_recovery->data_check=NULL;
 	file_recovery->calculated_file_size=0;

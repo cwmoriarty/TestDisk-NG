@@ -231,28 +231,46 @@ static void draw_media_inspector(WINDOW *win, int top_y, int left_x, int box_h, 
   /* Privilege & Status */
   if(cur_y < max_y)
   {
-#if defined(HAVE_GETEUID) && !defined(__CYGWIN__) && !defined(__MINGW32__) && !defined(DJGPP)
-    if(geteuid() != 0)
+    const int is_dev = (disk->device != NULL && strncmp(disk->device, "/dev/", 5) == 0);
+    mvwprintw(win, cur_y, left_x + 2, "Access Mode:   ");
+    if(!is_dev)
     {
-      mvwprintw(win, cur_y, left_x + 2, "Privileges:    ");
-      if(has_colors())
-        wattron(win, COLOR_PAIR(1) | A_BOLD);
-      wprintw(win, "%.*s", val_w, "NON-ROOT (Run sudo for full access)");
-      if(has_colors())
-        wattroff(win, COLOR_PAIR(1) | A_BOLD);
-      cur_y++;
-    }
-    else
-#endif
-    {
-      mvwprintw(win, cur_y, left_x + 2, "Privileges:    ");
       if(has_colors())
         wattron(win, COLOR_PAIR(2));
-      wprintw(win, "%.*s", val_w, "Root Access (Raw device verified)");
+      wprintw(win, "%.*s", val_w,
+              ((disk->access_mode & TESTDISK_O_RDWR) == TESTDISK_O_RDWR)
+              ? "Disk image file (Read/Write)"
+              : "Disk image file (Read-Only)");
       if(has_colors())
         wattroff(win, COLOR_PAIR(2));
-      cur_y++;
     }
+#if defined(HAVE_GETEUID) && !defined(__CYGWIN__) && !defined(__MINGW32__) && !defined(DJGPP)
+    else if(geteuid() != 0)
+    {
+      if(has_colors())
+        wattron(win, COLOR_PAIR(1) | A_BOLD);
+      wprintw(win, "%.*s", val_w, "NON-ROOT (Run sudo for raw access)");
+      if(has_colors())
+        wattroff(win, COLOR_PAIR(1) | A_BOLD);
+    }
+#endif
+    else if((disk->access_mode & TESTDISK_O_RDWR) == TESTDISK_O_RDWR)
+    {
+      if(has_colors())
+        wattron(win, COLOR_PAIR(2));
+      wprintw(win, "%.*s", val_w, "Root Access (Read/Write)");
+      if(has_colors())
+        wattroff(win, COLOR_PAIR(2));
+    }
+    else
+    {
+      if(has_colors())
+        wattron(win, COLOR_PAIR(4));
+      wprintw(win, "%.*s", val_w, "Root Access (Read-Only; unmount for RW)");
+      if(has_colors())
+        wattroff(win, COLOR_PAIR(4));
+    }
+    cur_y++;
   }
 
   /* Partition Architecture */

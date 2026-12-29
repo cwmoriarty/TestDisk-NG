@@ -156,7 +156,8 @@ static int f2fs_probe_checkpoint(
     if (pack_blks < 2U || pack_blks > max_blks) return -EINVAL;
 
     uint8_t tail[F2FS_BLKSIZE];
-    if (f2fs_read_blk(fs, cp_start + pack_blks - 1U, tail) != 0) return -EIO;
+    uint64_t tail_blk = (uint64_t)cp_start + (uint64_t)pack_blks - 1ULL;
+    if (tail_blk > UINT32_MAX || f2fs_read_blk(fs, (uint32_t)tail_blk, tail) != 0) return -EIO;
     uint64_t ver2 = lfs_le64(tail + 0);
     if (ver1 != ver2) return -EINVAL;
 
@@ -220,8 +221,9 @@ static int f2fs_mount(legacyfs_t *fs) {
     uint64_t ver1 = 0, ver2 = 0;
     int ok1 = (f2fs_probe_checkpoint(fs, cp_blkaddr, p->blocks_per_seg, cp1, &ver1) == 0);
     int ok2 = 0;
-    uint32_t cp2_blkaddr = cp_blkaddr + p->blocks_per_seg;
-    if (seg_count_ckpt >= 2U && (uint64_t)cp2_blkaddr < block_count) {
+    uint64_t cp2_blk64 = (uint64_t)cp_blkaddr + (uint64_t)p->blocks_per_seg;
+    uint32_t cp2_blkaddr = (cp2_blk64 <= UINT32_MAX) ? (uint32_t)cp2_blk64 : 0U;
+    if (seg_count_ckpt >= 2U && cp2_blk64 < block_count && cp2_blk64 <= UINT32_MAX) {
         ok2 = (f2fs_probe_checkpoint(fs, cp2_blkaddr, p->blocks_per_seg, cp2, &ver2) == 0);
     }
 
@@ -273,7 +275,8 @@ static int f2fs_mount(legacyfs_t *fs) {
 
     if (start_sum >= 1U && start_sum < pack_total && start_sum < p->blocks_per_seg) {
         uint8_t sum_blk[F2FS_BLKSIZE];
-        if (f2fs_read_blk(fs, active_cp_blk + start_sum, sum_blk) == 0) {
+        uint64_t sum_blk64 = (uint64_t)active_cp_blk + (uint64_t)start_sum;
+        if (sum_blk64 < block_count && sum_blk64 <= UINT32_MAX && f2fs_read_blk(fs, (uint32_t)sum_blk64, sum_blk) == 0) {
             if (ckpt_flags & F2FS_CP_COMPACT_SUM_FLAG) {
                 f2fs_parse_nat_journal(p, sum_blk, 507U);
             } else if (ckpt_flags & F2FS_CP_UMOUNT_FLAG) {
@@ -440,7 +443,10 @@ static int f2fs_map_logical_blk(
     *out_blk = 0;
     if (ii->ext_len > 0 && ii->ext_blk != 0 &&
         lblk >= (uint64_t)ii->ext_fofs && lblk - (uint64_t)ii->ext_fofs < (uint64_t)ii->ext_len) {
-        *out_blk = ii->ext_blk + (uint32_t)(lblk - (uint64_t)ii->ext_fofs);
+        uint64_t mapped = (uint64_t)ii->ext_blk + (lblk - (uint64_t)ii->ext_fofs);
+        if (mapped >= ((const f2fs_priv_t *)fs->priv)->block_count || mapped > UINT32_MAX)
+            return -EIO;
+        *out_blk = (uint32_t)mapped;
         return 0;
     }
 

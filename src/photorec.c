@@ -693,15 +693,38 @@ static void file_finish_aux(file_recovery_t *file_recovery, struct ph_param *par
     unlink(file_recovery->filename);
     return;
   }
-#if defined(HAVE_FTRUNCATE)
-  fflush(file_recovery->handle);
-  if(ftruncate(fileno(file_recovery->handle), file_recovery->file_size)<0)
   {
-    log_critical("ftruncate failed.\n");
-  }
+    int write_err = ferror(file_recovery->handle) ? EIO : 0;
+#if defined(HAVE_FTRUNCATE)
+    if(fflush(file_recovery->handle) != 0)
+      write_err = (errno != 0) ? errno : EIO;
+    else if(ftruncate(fileno(file_recovery->handle), file_recovery->file_size)<0)
+    {
+      write_err = (errno != 0) ? errno : EIO;
+      log_critical("ftruncate failed: %s\n", strerror(write_err));
+    }
+#else
+    if(fflush(file_recovery->handle) != 0)
+      write_err = (errno != 0) ? errno : EIO;
 #endif
-  fclose(file_recovery->handle);
-  file_recovery->handle=NULL;
+    if(fclose(file_recovery->handle) != 0 && write_err == 0)
+      write_err = (errno != 0) ? errno : EIO;
+    file_recovery->handle=NULL;
+    if(write_err != 0)
+    {
+      log_critical("Failed finalizing recovered file %s: %s\n", file_recovery->filename, strerror(write_err));
+      unlink(file_recovery->filename);
+      file_recovery->file_size = 0;
+      file_recovery->filename[0] = '\0';
+      if(write_err == ENOSPC
+#ifdef EDQUOT
+         || write_err == EDQUOT
+#endif
+        )
+        params->enospc_hit = 1;
+      return;
+    }
+  }
   if(file_recovery->time!=0 && file_recovery->time!=(time_t)-1)
     set_date(file_recovery->filename, file_recovery->time, file_recovery->time);
   /*@ assert valid_file_recovery(file_recovery); */

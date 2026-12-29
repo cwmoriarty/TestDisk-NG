@@ -913,16 +913,19 @@ typedef int (*btrfs_item_cb)(
     void *ctx
 );
 
-static int btrfs_walk_range(
+static int btrfs_walk_range_impl(
     legacyfs_t *fs,
     uint64_t node_logical,
     int depth,
+    int expected_level,
+    uint32_t *visits,
     const btrfs_key_t *min_key,
     const btrfs_key_t *max_key,
     btrfs_item_cb cb,
     void *ctx
 ) {
-    if (depth > 8 || node_logical == 0) return -EIO;
+    if (depth > 8 || node_logical == 0 || *visits >= 65536U) return -EIO;
+    (*visits)++;
     btrfs_priv_t *p = (btrfs_priv_t *)fs->priv;
     const uint8_t *node = NULL;
     int slot = -1;
@@ -932,7 +935,7 @@ static int btrfs_walk_range(
 
     uint32_t nritems = lfs_le32(node + 96);
     uint8_t level = node[100];
-    if (level > 7) {
+    if (level > 7 || (expected_level >= 0 && (int)level != expected_level)) {
         btrfs_node_put(p, node, slot);
         return -EIO;
     }
@@ -1005,7 +1008,11 @@ static int btrfs_walk_range(
         if (btrfs_key_cmp(&k, max_key) > 0) break;
 
         uint64_t child_logical = lfs_le64(kp + 17);
-        rc = btrfs_walk_range(fs, child_logical, depth + 1, min_key, max_key, cb, ctx);
+        if (child_logical == 0 || child_logical == node_logical) {
+            btrfs_node_put(p, node, slot);
+            return -EIO;
+        }
+        rc = btrfs_walk_range_impl(fs, child_logical, depth + 1, (int)level - 1, visits, min_key, max_key, cb, ctx);
         if (rc != 0) {
             btrfs_node_put(p, node, slot);
             return rc;
@@ -1014,6 +1021,19 @@ static int btrfs_walk_range(
 
     btrfs_node_put(p, node, slot);
     return 0;
+}
+
+static int btrfs_walk_range(
+    legacyfs_t *fs,
+    uint64_t node_logical,
+    int depth,
+    const btrfs_key_t *min_key,
+    const btrfs_key_t *max_key,
+    btrfs_item_cb cb,
+    void *ctx
+) {
+    uint32_t visits = 0;
+    return btrfs_walk_range_impl(fs, node_logical, depth, -1, &visits, min_key, max_key, cb, ctx);
 }
 
 /* Seek the largest EXTENT_DATA key offset <= `target_off` for `ino` in O(log N) time.

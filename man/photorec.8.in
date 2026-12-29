@@ -77,11 +77,18 @@ add debug information
 .B \-\-cmd \fIdevice\fP \fIcommands\fP
 run scripted non-interactive carving commands
 .TP
-.B \-\-version, /version
+.B \-\-version, \-V, /version
 print version and compiled library details
 .TP
 .B \-\-help, \-h
 print usage summary
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+When set and non-empty, disables ANSI terminal colors in the TUI.
+.TP
+.B TESTDISK_UNLIMITED_LOG
+When set to \fB1\fP, removes the default 64 MiB log-file cap.
 .SH SEE ALSO
 .BR testdisk-ng (8),
 .BR fidentify (8),

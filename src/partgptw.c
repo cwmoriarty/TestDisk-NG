@@ -210,9 +210,11 @@ static int write_part_gpt_i386(disk_t *disk_car, const list_part_t *list_part)
     if(insert_error>0)
       free(new_partition);
   }
-  arch_i386.write_part(disk_car, list_part_i386, 0, 0);
-  part_free_list(list_part_i386);
-  return 0;
+  {
+    const int res = arch_i386.write_part(disk_car, list_part_i386, 0, 0);
+    part_free_list(list_part_i386);
+    return res;
+  }
 }
 
 int write_part_gpt(disk_t *disk_car, const list_part_t *list_part, const int ro, const int verbose)
@@ -226,8 +228,16 @@ int write_part_gpt(disk_t *disk_car, const list_part_t *list_part, const int ro,
   const unsigned int gpt_entries_size=hdr_entries*sizeof(struct gpt_ent);
   if(ro>0)
     return 0;
+  if(disk_car->sector_size == 0 ||
+     disk_car->disk_size <= (uint64_t)gpt_entries_size * 2ULL + (uint64_t)disk_car->sector_size * 4ULL)
+  {
+    log_error("write_part_gpt: disk too small for GPT partition table (%llu bytes)\n",
+              (unsigned long long)disk_car->disk_size);
+    return 1;
+  }
   gpt_entries_org=(struct gpt_ent*)MALLOC(gpt_entries_size);
-  disk_car->pread(disk_car, gpt_entries_org, gpt_entries_size, 2 * disk_car->sector_size);
+  if((unsigned)disk_car->pread(disk_car, gpt_entries_org, gpt_entries_size, 2 * disk_car->sector_size) != gpt_entries_size)
+    memset(gpt_entries_org, 0, gpt_entries_size);
 
   gpt_entries=(struct gpt_ent*)MALLOC(gpt_entries_size);
   for(element=list_part;element!=NULL;element=element->next)
@@ -306,8 +316,10 @@ int write_part_gpt(disk_t *disk_car, const list_part_t *list_part, const int ro,
   free(gpt_entries_org);
   free(gpt);
   free(gpt_entries);
-  write_part_gpt_i386(disk_car, list_part);
-  disk_car->sync(disk_car);
+  if(write_part_gpt_i386(disk_car, list_part) != 0)
+    return 1;
+  if(disk_car->sync(disk_car) != 0)
+    return 1;
   return 0;
 }
 #endif

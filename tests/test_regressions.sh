@@ -998,7 +998,198 @@ td_asd = json.loads(subprocess.check_output([TD, "--allow-same-device", "--json"
 assert td_asd["tool"] == "testdisk-ng" and "trim_likely" in td_asd["disks"][0], td_asd
 doc_pr = json.loads(subprocess.check_output([PR, "--doctor", "--json"], text=True))
 assert "jpeg_validation" in doc_pr and doc_pr["jpeg_validation"] == ("libjpeg: none" not in pr_ver), doc_pr
+assert "ext2fs_browse" in doc_pr and "ntfs_browse" in doc_pr and "ewf_support" in doc_pr, doc_pr
 print("  PASS (libjpeg MCU check, TRIM/LUKS/BitLocker/Entropy diagnosis, session resume + traversal guard, CLI)")
+
+# ========================================================================
+# 10. v7.13.0-ng Carving, Metadata, Dossier Security & CLI Regressions
+# ========================================================================
+print("[Reg 10/10] v7.13.0-ng carving (MOV/JPEG, 6-page TIFF, DNG, macOS ZIP64, PDF, EOF moov, CLI)...", flush=True)
+
+def be32(v): return struct.pack(">I", v)
+def box(t, payload): return be32(8 + len(payload)) + t + payload
+
+# 10a. -o <existing_dir> without trailing slash must write inside <existing_dir>/recup_dir.1
+exist_dir = os.path.join(TMP, "existing_out_dir")
+os.makedirs(exist_dir)
+j_exist = json.loads(subprocess.check_output(
+    [PR, "--json", "--no-report", "-o", exist_dir, "/cmd", res_img, "partition_none,search"], text=True
+))
+assert os.path.isdir(os.path.join(exist_dir, "recup_dir.1")), "Expected recup_dir.1 inside existing -o dir"
+assert not os.path.exists(exist_dir + ".1"), "Should not create sibling existing_out_dir.1"
+
+# 10b. MP4 with embedded JPEG inside mdat (>600 KiB) + trailing moov (mvhd + tkhd + QuickTime meta/keys+ilst)
+mini_jpg_embed = (
+    b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    b"\xff\xdb\x00\x43\x00" + bytes([16] * 64) +
+    b"\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x01\x01\x11\x00"
+    b"\xff\xc4\x00\x15\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x7f\xff\xd9"
+)
+ftyp_msnv = box(b"ftyp", b"MSNV" + be32(0) + b"MSNVmp42isom")
+# Place embedded JPEG on a 4096-byte boundary inside a 600 KiB mdat to prove JPEG carver does NOT split the MP4!
+mdat_payload = bytearray(600 * 1024)
+mdat_payload[4096 - 8 - len(ftyp_msnv) : 4096 - 8 - len(ftyp_msnv) + len(mini_jpg_embed)] = mini_jpg_embed
+mdat_box = box(b"mdat", bytes(mdat_payload))
+# mvhd v0 with Mac epoch timestamp for 2026-06-15 12:00:00 UTC (unix 1781524800 + 2082844800 = 3864369600)
+mvhd_body = bytearray(100)
+struct.pack_into(">I", mvhd_body, 4, 3864369600)
+struct.pack_into(">I", mvhd_body, 12, 1000)
+mvhd_box = box(b"mvhd", bytes(mvhd_body))
+# tkhd v0 with 1920x1080 (16.16 fixed point at offset 76, 80)
+tkhd_body = bytearray(84)
+struct.pack_into(">II", tkhd_body, 76, 1920 << 16, 1080 << 16)
+trak_box = box(b"trak", box(b"tkhd", bytes(tkhd_body)))
+# QuickTime meta -> keys + ilst for make="Apple", model="iPhone 16 Pro"
+k1 = be32(8 + len(b"com.apple.quicktime.make")) + b"mdta" + b"com.apple.quicktime.make"
+k2 = be32(8 + len(b"com.apple.quicktime.model")) + b"mdta" + b"com.apple.quicktime.model"
+keys_box = box(b"keys", be32(0) + be32(2) + k1 + k2)
+i1 = box(be32(1), box(b"data", be32(1) + be32(0) + b"Apple"))
+i2 = box(be32(2), box(b"data", be32(1) + be32(0) + b"iPhone 16 Pro"))
+ilst_box = box(b"ilst", i1 + i2)
+meta_box = box(b"meta", be32(0) + keys_box + ilst_box)
+moov_box = box(b"moov", mvhd_box + trak_box + meta_box)
+eof_moov_mp4 = ftyp_msnv + mdat_box + moov_box
+
+# 10c. 6-page TIFF (would have been deleted before v7.13.0 due to depth+1 > 4) + unsorted-tag DNG with Nikon make dedup
+def make_6page_tiff():
+    out = bytearray(b"II\x2a\x00" + struct.pack("<I", 8))
+    # 6 chained IFDs each with 4 sorted tags (Width, Height, StripOffsets, StripByteCounts) + 64-byte strip
+    for p in range(6):
+        ifd_off = len(out)
+        strip_off = ifd_off + 2 + 4 * 12 + 4
+        next_ifd = (strip_off + 64) if p < 5 else 0
+        out += struct.pack("<H", 4)
+        out += struct.pack("<HHII", 0x0100, 4, 1, 16)
+        out += struct.pack("<HHII", 0x0101, 4, 1, 16)
+        out += struct.pack("<HHII", 0x0111, 4, 1, strip_off)
+        out += struct.pack("<HHII", 0x0117, 4, 1, 64)
+        out += struct.pack("<I", next_ifd)
+        out += bytes([0x33 + p] * 64)
+    return bytes(out)
+
+def make_unsorted_nikon_dng():
+    # Intentionally unsorted tags + DNGVersion (0xC612) + Make="NIKON CORPORATION" + Model="NIKON Z 8"
+    make_s = b"NIKON CORPORATION\x00"
+    model_s = b"NIKON Z 8\x00"
+    out = bytearray(b"II\x2a\x00" + struct.pack("<I", 8))
+    # 7 entries (unsorted order: 0x0110 before 0x010F, 0x0101 before 0x0100)
+    data_start = 8 + 2 + 7 * 12 + 4
+    make_off = data_start
+    model_off = make_off + len(make_s)
+    strip_off = (model_off + len(model_s) + 3) & ~3
+    out += struct.pack("<H", 7)
+    out += struct.pack("<HHII", 0x0110, 2, len(model_s), model_off)
+    out += struct.pack("<HHII", 0x010F, 2, len(make_s), make_off)
+    out += struct.pack("<HHII", 0x0101, 4, 1, 5504)
+    out += struct.pack("<HHII", 0x0100, 4, 1, 8256)
+    out += struct.pack("<HHII", 0x0111, 4, 1, strip_off)
+    out += struct.pack("<HHII", 0x0117, 4, 1, 128)
+    out += struct.pack("<HHII", 0xC612, 1, 4, 0x00000401)
+    out += struct.pack("<I", 0)
+    out += make_s + model_s
+    while len(out) < strip_off:
+        out.append(0)
+    out += b"\x77" * 128
+    return bytes(out)
+
+# 10d. macOS-style ZIP64 where 0x5455 (Extended Timestamp) precedes 0x0001 (ZIP64) in extra field
+def make_macos_zip64():
+    payload = b"macOS zip64 extra-field TLV walk regression test payload!"
+    crc = zlib.crc32(payload) & 0xFFFFFFFF
+    fname = b"macos_z64.txt"
+    extra_ts = struct.pack("<HHBI", 0x5455, 5, 1, 1735000000)
+    extra_z64 = struct.pack("<HHQQ", 0x0001, 16, len(payload), len(payload))
+    extra = extra_ts + extra_z64
+    lfh = struct.pack("<IHHHHHIIIHH", 0x04034b50, 45, 0, 0, 0, 0, crc, 0xFFFFFFFF, 0xFFFFFFFF, len(fname), len(extra)) + fname + extra
+    cd_off = len(lfh) + len(payload)
+    cdh = struct.pack("<IHHHHHHIIIHHHHHII", 0x02014b50, 45, 45, 0, 0, 0, 0, crc, len(payload), len(payload), len(fname), 0, 0, 0, 0, 0, 0) + fname
+    eocd = struct.pack("<IHHHHIIH", 0x06054b50, 0, 0, 1, 1, len(cdh), cd_off, 0)
+    return lfh + payload + cdh + eocd
+
+# 10e. Linearized PDF with /L followed by incremental update and second %%EOF
+lin_pdf_base = (
+    b"%PDF-1.7\n"
+    b"1 0 obj\n<< /Linearized 1 /L 160 /H [ 90 20 ] /O 3 /E 140 /N 1 /T 130 >>\nendobj\n"
+    b"2 0 obj\n<< /Type /Catalog >>\nendobj\n"
+    b"%%EOF\n"
+)
+lin_pdf_full = lin_pdf_base + b"3 0 obj\n<< /Title (Incremental Update Signature) >>\nendobj\nstartxref\n10\n%%EOF\n"
+
+tiff6_blob = make_6page_tiff()
+nikon_dng_blob = make_unsorted_nikon_dng()
+macos_z64_blob = make_macos_zip64()
+
+v713_img = os.path.join(TMP, "v713_reg.img")
+with open(v713_img, "wb") as f:
+    f.truncate(3 * 1024 * 1024)
+    f.seek(0x010000); f.write(eof_moov_mp4)
+    f.seek(0x100000); f.write(tiff6_blob)
+    f.seek(0x120000); f.write(nikon_dng_blob)
+    f.seek(0x140000); f.write(macos_z64_blob)
+    f.seek(0x160000); f.write(lin_pdf_full)
+
+rec_v713 = os.path.join(TMP, "rec_v713")
+j_v713 = json.loads(subprocess.check_output(
+    [PR, "--json", "-o", rec_v713, "/cmd", v713_img, "partition_none,options,mode_ext2,search"], text=True
+))
+mf_v713 = json.loads(open(j_v713["manifest_json"]).read())
+by_ext13 = {}
+for ent in mf_v713["files"]:
+    by_ext13.setdefault(ent["ext"], []).append(ent)
+
+assert "mp4" in by_ext13 and "jpg" not in by_ext13, f"Embedded JPEG inside MP4 mdat split video or MP4 missed: {by_ext13}"
+mp4_ent = by_ext13["mp4"][0]
+assert mp4_ent["size"] == len(eof_moov_mp4), f"MP4 size mismatch: {mp4_ent['size']} vs {len(eof_moov_mp4)}"
+assert mp4_ent.get("w") == 1920 and mp4_ent.get("h") == 1080, f"EOF moov tkhd dims missed: {mp4_ent}"
+assert mp4_ent.get("camera") == "Apple iPhone 16 Pro", f"EOF moov QuickTime camera missed: {mp4_ent}"
+assert mp4_ent.get("time", "").startswith("2026-06-15"), f"EOF moov mvhd date missed: {mp4_ent}"
+
+assert "tif" in by_ext13, f"6-page TIFF was dropped: {by_ext13}"
+assert by_ext13["tif"][0]["size"] == len(tiff6_blob), f"6-page TIFF size mismatch: {by_ext13['tif'][0]['size']} vs {len(tiff6_blob)}"
+
+assert "dng" in by_ext13, f"Unsorted-tag Nikon DNG was dropped: {by_ext13}"
+dng_ent = by_ext13["dng"][0]
+assert dng_ent["size"] == len(nikon_dng_blob), f"Nikon DNG not truncated to exact size: {dng_ent['size']} vs {len(nikon_dng_blob)}"
+assert dng_ent.get("camera") == "NIKON Z 8", f"Nikon make dedup failed: {dng_ent}"
+
+assert "zip" in by_ext13 and by_ext13["zip"][0]["size"] == len(macos_z64_blob), f"macOS ZIP64 TLV walk failed: {by_ext13}"
+assert "pdf" in by_ext13 and by_ext13["pdf"][0]["size"] == len(lin_pdf_full), f"Linearized PDF incremental update truncated: {by_ext13}"
+
+# 10f. Dossier HTML security, CSP, native <dialog>, sortable table, and JS syntax check
+html13 = open(j_v713["report_html"], "r", encoding="utf-8").read()
+assert 'http-equiv="Content-Security-Policy"' in html13 and "object-src 'none'" in html13, "Missing CSP in dossier HTML"
+assert '<dialog id="lb" closedby="any"' in html13, "Missing native <dialog> lightbox"
+assert '<main>' in html13 and 'aria-label="Filter by camera model"' in html13, "Missing a11y landmarks/labels"
+assert '<embed ' not in html13, "Unsafe <embed> still present in dossier HTML"
+assert 'cut -c1-64' in html13 and 'fallbackCopy' in html13, "Missing hardened dedup hash check or clipboard fallback"
+if subprocess.run(["which", "node"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+    js_s = html13.rindex("<script>") + len("<script>")
+    js_e = html13.rindex("</script>")
+    js13 = os.path.join(TMP, "dossier13_check.js")
+    open(js13, "w", encoding="utf-8").write(html13[js_s:js_e])
+    subprocess.check_call(["node", "--check", js13])
+    # Also syntax-check docs/sample-dossier.html if present
+    sample_html_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(TD))), "docs", "sample-dossier.html")
+    if os.path.isfile(sample_html_path):
+        sh_txt = open(sample_html_path, "r", encoding="utf-8").read()
+        s_s = sh_txt.rindex("<script>") + len("<script>")
+        s_e = sh_txt.rindex("</script>")
+        js_sample = os.path.join(TMP, "sample_dossier_check.js")
+        open(js_sample, "w", encoding="utf-8").write(sh_txt[s_s:s_e])
+        subprocess.check_call(["node", "--check", js_sample])
+
+# 10g. CLI consistency: -V, fidentify nonexistent file exit 1, photorec-ng --list partitions
+for b in (TD, PR, FI):
+    v_out = subprocess.check_output([b, "-V"], text=True)
+    assert "7.13.0" in v_out, f"-V failed on {b}: {v_out}"
+p_fi_miss = subprocess.run([FI, os.path.join(TMP, "definitely_does_not_exist_999.bin")],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+assert p_fi_miss.returncode == 1 and "cannot access" in p_fi_miss.stderr, f"fidentify missing file didn't fail: {p_fi_miss}"
+pr_list_out = subprocess.check_output([PR, "--list", gpt_img], text=True)
+assert "EFI GPT" in pr_list_out and "Disk " in pr_list_out, f"photorec-ng --list missing partition info: {pr_list_out}"
+
+print("  PASS (v7.13.0-ng: -o dir, EOF moov/QT meta, MOV+JPEG, 6-page TIFF, DNG, macOS ZIP64, linearized PDF, CSP/<dialog>, CLI)")
 PY
 
 # ========================================================================

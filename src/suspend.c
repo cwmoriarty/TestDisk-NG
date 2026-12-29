@@ -278,6 +278,27 @@ int resume_memory(j_common_ptr cinfo)
   return 0;
 };
 
+METHODDEF(JBLOCKARRAY) alloc_barray (j_common_ptr cinfo, int pool_id,
+                                     JDIMENSION blocksperrow, JDIMENSION numrows) {
+  return (JBLOCKARRAY)alloc_sarray(cinfo, pool_id, blocksperrow, numrows);
+}
+
+METHODDEF(jvirt_barray_ptr) request_virt_barray (j_common_ptr cinfo, int pool_id,
+                                                 boolean pre_zero,
+                                                 JDIMENSION blocksperrow,
+                                                 JDIMENSION numrows,
+                                                 JDIMENSION maxaccess) {
+  return (jvirt_barray_ptr)request_virt_sarray(cinfo, pool_id, pre_zero,
+                                               blocksperrow, numrows, maxaccess);
+}
+
+METHODDEF(JBLOCKARRAY) access_virt_barray (j_common_ptr cinfo, jvirt_barray_ptr ptr,
+                                           JDIMENSION start_row, JDIMENSION num_rows,
+                                           boolean writable) {
+  return (JBLOCKARRAY)access_virt_sarray(cinfo, (jvirt_sarray_ptr)ptr,
+                                         start_row, num_rows, writable);
+}
+
 GLOBAL(void) jinit_memory_mgr (j_common_ptr cinfo);
 GLOBAL(void) jinit_memory_mgr (j_common_ptr cinfo)
 {
@@ -308,13 +329,13 @@ GLOBAL(void) jinit_memory_mgr (j_common_ptr cinfo)
   mem->pub.alloc_small = alloc_small;
   mem->pub.alloc_large = alloc_small;
   mem->pub.alloc_sarray = alloc_sarray;
-  mem->pub.alloc_barray = alloc_sarray;
+  mem->pub.alloc_barray = alloc_barray;
 
   mem->pub.request_virt_sarray = request_virt_sarray;
-  mem->pub.request_virt_barray = request_virt_sarray;
+  mem->pub.request_virt_barray = request_virt_barray;
   mem->pub.realize_virt_arrays = realize_virt_arrays;
   mem->pub.access_virt_sarray = access_virt_sarray;
-  mem->pub.access_virt_barray = access_virt_sarray;
+  mem->pub.access_virt_barray = access_virt_barray;
   mem->pub.free_pool = free_pool;
   mem->pub.self_destruct = self_destruct;
 

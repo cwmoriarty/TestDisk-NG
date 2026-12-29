@@ -186,7 +186,52 @@ static void file_rename_mov(file_recovery_t *file_recovery)
 
   if(!mov_scan_mvhd_date(buffer, n, date_str, sizeof(date_str), &mvhd_time))
   {
-    if(file_recovery->file_size > (uint64_t)buf_sz)
+    /* Walk top-level ISO BMFF boxes directly to moov (handles >64 KiB moov after mdat) */
+    uint64_t pos = 0;
+    unsigned int steps = 0;
+    while(pos + 8ULL <= file_recovery->file_size && steps < 64U)
+    {
+      unsigned char hdr[16];
+      uint64_t sz;
+      if(my_fseek(file, pos, SEEK_SET) != 0 || fread(hdr, 1, 8, file) != 8)
+        break;
+      sz = ((uint64_t)hdr[0] << 24) | ((uint64_t)hdr[1] << 16) |
+           ((uint64_t)hdr[2] << 8) | (uint64_t)hdr[3];
+      if(sz == 1ULL)
+      {
+        if(pos + 16ULL > file_recovery->file_size || fread(hdr + 8, 1, 8, file) != 8)
+          break;
+        sz = ((uint64_t)hdr[8] << 56) | ((uint64_t)hdr[9] << 48) |
+             ((uint64_t)hdr[10] << 40) | ((uint64_t)hdr[11] << 32) |
+             ((uint64_t)hdr[12] << 24) | ((uint64_t)hdr[13] << 16) |
+             ((uint64_t)hdr[14] << 8) | (uint64_t)hdr[15];
+        if(sz < 16ULL)
+          break;
+      }
+      else if(sz == 0ULL)
+      {
+        sz = file_recovery->file_size - pos;
+      }
+      else if(sz < 8ULL)
+      {
+        break;
+      }
+      if(hdr[4]=='m' && hdr[5]=='o' && hdr[6]=='o' && hdr[7]=='v')
+      {
+        size_t to_read = (sz > (uint64_t)buf_sz) ? buf_sz : (size_t)sz;
+        if(my_fseek(file, pos, SEEK_SET) == 0)
+        {
+          n = fread(buffer, 1, to_read, file);
+          if(mov_scan_mvhd_date(buffer, n, date_str, sizeof(date_str), &mvhd_time))
+            break;
+        }
+      }
+      if(sz > file_recovery->file_size - pos)
+        break;
+      pos += sz;
+      steps++;
+    }
+    if(date_str[0] == '\0' && file_recovery->file_size > (uint64_t)buf_sz)
     {
       const uint64_t tail_off = file_recovery->file_size - (uint64_t)buf_sz;
       if(my_fseek(file, tail_off, SEEK_SET) == 0)
@@ -226,45 +271,84 @@ static void file_rename_mov(file_recovery_t *file_recovery)
   @*/
 static inline int is_known_atom(const unsigned char *atom)
 {
-  if( (atom[0]=='b' && atom[1]=='r' && atom[2]=='o' && atom[3]=='b') ||
+  if( (atom[0]=='a' && atom[1]=='s' && atom[2]=='o' && atom[3]=='c') ||
+      (atom[0]=='b' && atom[1]=='e' && atom[2]=='a' && atom[3]=='m') ||
+      (atom[0]=='b' && atom[1]=='r' && atom[2]=='o' && atom[3]=='b') ||
       (atom[0]=='b' && atom[1]=='x' && atom[2]=='m' && atom[3]=='l') ||
+      (atom[0]=='B' && atom[1]=='C' && atom[2]=='I' && atom[3]=='D') ||
+      (atom[0]=='C' && atom[1]=='A' && atom[2]=='M' && atom[3]=='E') ||
+      (atom[0]=='c' && atom[1]=='h' && atom[2]=='p' && atom[3]=='l') ||
+      (atom[0]=='C' && atom[1]=='M' && atom[2]=='T' && atom[3]>='1' && atom[3]<='4') ||
       (atom[0]=='c' && atom[1]=='m' && atom[2]=='o' && atom[3]=='v') ||
       (atom[0]=='c' && atom[1]=='m' && atom[2]=='v' && atom[3]=='d') ||
+      (atom[0]=='C' && atom[1]=='N' && atom[2]=='C' && atom[3]=='V') ||
+      (atom[0]=='C' && atom[1]=='N' && atom[2]=='D' && atom[3]=='A') ||
+      (atom[0]=='C' && atom[1]=='N' && atom[2]=='O' && atom[3]=='P') ||
+      (atom[0]=='C' && atom[1]=='N' && atom[2]=='T' && atom[3]=='H') ||
+      (atom[0]=='c' && atom[1]=='o' && atom[2]=='l' && atom[3]=='r') ||
+      (atom[0]=='c' && atom[1]=='p' && atom[2]=='r' && atom[3]=='t') ||
+      (atom[0]=='c' && atom[1]=='t' && atom[2]=='b' && atom[3]=='o') ||
+      (atom[0]=='d' && atom[1]=='b' && atom[2]=='g' && atom[3]=='i') ||
       (atom[0]=='d' && atom[1]=='c' && atom[2]=='o' && atom[3]=='m') ||
+      (atom[0]=='d' && atom[1]=='j' && atom[2]=='m' && atom[3]=='d') ||
+      (atom[0]=='e' && atom[1]=='d' && atom[2]=='t' && atom[3]=='s') ||
       (atom[0]=='e' && atom[1]=='m' && atom[2]=='s' && atom[3]=='g') ||
       (atom[0]=='E' && atom[1]=='x' && atom[2]=='i' && atom[3]=='f') ||
+      (atom[0]=='F' && atom[1]=='I' && atom[2]=='R' && atom[3]=='M') ||
       (atom[0]=='f' && atom[1]=='r' && atom[2]=='e' && atom[3]=='a') ||
       (atom[0]=='f' && atom[1]=='r' && atom[2]=='e' && atom[3]=='e') ||
       (atom[0]=='f' && atom[1]=='t' && atom[2]=='y' && atom[3]=='p') ||
+      (atom[0]=='G' && atom[1]=='o' && atom[2]=='P' && atom[3]=='r') ||
+      (atom[0]=='G' && atom[1]=='P' && atom[2]=='M' && atom[3]=='F') ||
+      (atom[0]=='g' && atom[1]=='p' && atom[2]=='m' && atom[3]=='f') ||
+      (atom[0]=='G' && atom[1]=='U' && atom[2]=='M' && atom[3]=='I') ||
+      (atom[0]=='H' && atom[1]=='M' && atom[2]=='M' && atom[3]=='T') ||
       (atom[0]=='h' && atom[1]=='r' && atom[2]=='g' && atom[3]=='m') ||
+      (atom[0]=='i' && atom[1]=='l' && atom[2]=='s' && atom[3]=='t') ||
+      (atom[0]=='i' && atom[1]=='o' && atom[2]=='d' && atom[3]=='s') ||
       (atom[0]=='j' && atom[1]=='b' && atom[2]=='r' && atom[3]=='d') ||
+      (atom[0]=='j' && atom[1]=='p' && atom[2]=='2' && atom[3]=='c') ||
       (atom[0]=='j' && atom[1]=='p' && atom[2]=='2' && atom[3]=='h') ||
       (atom[0]=='j' && atom[1]=='u' && atom[2]=='m' && atom[3]=='b') ||
+      (atom[0]=='j' && atom[1]=='u' && atom[2]=='n' && atom[3]=='k') ||
       (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='c') ||
       (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='i') ||
       (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='l') ||
       (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='p') ||
       (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='r') ||
+      (atom[0]=='k' && atom[1]=='e' && atom[2]=='y' && atom[3]=='s') ||
+      (atom[0]=='L' && atom[1]=='E' && atom[2]=='N' && atom[3]=='S') ||
+      (atom[0]=='l' && atom[1]=='o' && atom[2]=='c' && atom[3]=='i') ||
       (atom[0]=='m' && atom[1]=='d' && atom[2]=='i' && atom[3]=='a') ||
       (atom[0]=='m' && atom[1]=='e' && atom[2]=='c' && atom[3]=='o') ||
       (atom[0]=='m' && atom[1]=='e' && atom[2]=='t' && atom[3]=='a') ||
       (atom[0]=='m' && atom[1]=='f' && atom[2]=='r' && atom[3]=='a') ||
       (atom[0]=='m' && atom[1]=='o' && atom[2]=='o' && atom[3]=='f') ||
       (atom[0]=='m' && atom[1]=='o' && atom[2]=='o' && atom[3]=='v') ||
+      (atom[0]=='M' && atom[1]=='T' && atom[2]=='R' && atom[3]=='X') ||
+      (atom[0]=='M' && atom[1]=='U' && atom[2]=='I' && atom[3]=='D') ||
+      (atom[0]=='m' && atom[1]=='v' && atom[2]=='e' && atom[3]=='x') ||
+      (atom[0]=='P' && atom[1]=='A' && atom[2]=='N' && atom[3]=='A') ||
       (atom[0]=='p' && atom[1]=='d' && atom[2]=='i' && atom[3]=='n') ||
       (atom[0]=='P' && atom[1]=='I' && atom[2]=='C' && atom[3]=='T') ||
       (atom[0]=='p' && atom[1]=='n' && atom[2]=='o' && atom[3]=='t') ||
       (atom[0]=='p' && atom[1]=='r' && atom[2]=='f' && atom[3]=='t') ||
+      (atom[0]=='P' && atom[1]=='R' && atom[2]=='V' && atom[3]=='W') ||
+      (atom[0]=='r' && atom[1]=='r' && atom[2]=='e' && atom[3]=='q') ||
+      (atom[0]=='S' && atom[1]=='E' && atom[2]=='T' && atom[3]=='T') ||
       (atom[0]=='s' && atom[1]=='i' && atom[2]=='d' && atom[3]=='x') ||
       (atom[0]=='s' && atom[1]=='k' && atom[2]=='i' && atom[3]=='p') ||
       (atom[0]=='s' && atom[1]=='s' && atom[2]=='i' && atom[3]=='x') ||
       (atom[0]=='s' && atom[1]=='t' && atom[2]=='b' && atom[3]=='l') ||
       (atom[0]=='s' && atom[1]=='t' && atom[2]=='y' && atom[3]=='p') ||
+      (atom[0]=='t' && atom[1]=='a' && atom[2]=='p' && atom[3]=='t') ||
+      (atom[0]=='T' && atom[1]=='H' && atom[2]=='M' && atom[3]=='B') ||
       (atom[0]=='t' && atom[1]=='h' && atom[2]=='u' && atom[3]=='m') ||
       (atom[0]=='t' && atom[1]=='r' && atom[2]=='a' && atom[3]=='k') ||
       (atom[0]=='u' && atom[1]=='d' && atom[2]=='t' && atom[3]=='a') ||
       (atom[0]=='u' && atom[1]=='u' && atom[2]=='i' && atom[3]=='d') ||
       (atom[0]=='w' && atom[1]=='i' && atom[2]=='d' && atom[3]=='e') ||
+      (atom[0]=='X' && atom[1]=='M' && atom[2]=='P' && atom[3]=='_') ||
       (atom[0]=='x' && atom[1]=='m' && atom[2]=='l' && atom[3]==' ') )
     return 1;
   return 0;
@@ -460,9 +544,9 @@ static int header_check_mov_aux(const unsigned char *buffer, const unsigned int 
     }
     if(buffer[i+4]=='m' && buffer[i+5]=='o' && buffer[i+6]=='o' && buffer[i+7]=='v')
     {
-      if(atom_size > 256*256*256)
+      if(atom_size > 128ULL * 1024ULL * 1024ULL)
 	return 0;
-      /*@ assert atom_size <= 256*256*256; */
+      /*@ assert atom_size <= 128ULL * 1024ULL * 1024ULL; */
       reset_file_recovery(file_recovery_new);
       file_recovery_new->extension=file_hint_mov.extension;
       file_recovery_new->file_rename=&file_rename_mov;
@@ -495,10 +579,20 @@ static int header_check_mov_aux(const unsigned char *buffer, const unsigned int 
         const unsigned char *major = &buffer[i + 8];
         const int major_is_video =
             (memcmp(major, "isom", 4)==0 || memcmp(major, "iso2", 4)==0 ||
+             memcmp(major, "iso3", 4)==0 || memcmp(major, "iso4", 4)==0 ||
              memcmp(major, "iso5", 4)==0 || memcmp(major, "iso6", 4)==0 ||
-             memcmp(major, "mp41", 4)==0 || memcmp(major, "mp42", 4)==0 ||
-             memcmp(major, "mmp4", 4)==0 || memcmp(major, "dash", 4)==0 ||
-             memcmp(major, "avc1", 4)==0 || memcmp(major, "f4v ", 4)==0 ||
+             memcmp(major, "iso7", 4)==0 || memcmp(major, "iso8", 4)==0 ||
+             memcmp(major, "iso9", 4)==0 || memcmp(major, "isob", 4)==0 ||
+             memcmp(major, "isoc", 4)==0 || memcmp(major, "mp41", 4)==0 ||
+             memcmp(major, "mp42", 4)==0 || memcmp(major, "mmp4", 4)==0 ||
+             memcmp(major, "mp71", 4)==0 || memcmp(major, "dash", 4)==0 ||
+             memcmp(major, "cmfc", 4)==0 || memcmp(major, "cmf2", 4)==0 ||
+             memcmp(major, "piff", 4)==0 || memcmp(major, "avc1", 4)==0 ||
+             memcmp(major, "hev1", 4)==0 || memcmp(major, "hvc1", 4)==0 ||
+             memcmp(major, "av01", 4)==0 || memcmp(major, "dby1", 4)==0 ||
+             memcmp(major, "MSNV", 4)==0 || memcmp(major, "SNY1", 4)==0 ||
+             memcmp(major, "CAEP", 4)==0 || memcmp(major, "pana", 4)==0 ||
+             memcmp(major, "niko", 4)==0 || memcmp(major, "f4v ", 4)==0 ||
              memcmp(major, "qt  ", 4)==0 || memcmp(major, "M4V ", 4)==0);
         if(memcmp(major, "avif", 4)==0 || memcmp(major, "avis", 4)==0)
           ext = extension_avif;
@@ -506,7 +600,10 @@ static int header_check_mov_aux(const unsigned char *buffer, const unsigned int 
                 memcmp(major, "heim", 4)==0 || memcmp(major, "heis", 4)==0 ||
                 memcmp(major, "hevc", 4)==0 || memcmp(major, "hevm", 4)==0 ||
                 memcmp(major, "hevs", 4)==0 || memcmp(major, "heif", 4)==0)
+        {
           ext = extension_heic;
+          want_rename = 1;
+        }
         else if(memcmp(major, "jxl ", 4)==0)
           ext = extension_jxl;
         else if(memcmp(major, "jp2 ", 4)==0)
@@ -518,10 +615,13 @@ static int header_check_mov_aux(const unsigned char *buffer, const unsigned int 
           return 1;
         }
         else if(memcmp(major, "crx ", 4)==0 || memcmp(major, "cr3 ", 4)==0)
+        {
           ext = extension_cr3;
+          want_rename = 1;
+        }
         else if(memcmp(major, "braw", 4)==0)
           ext = extension_braw;
-        else if(memcmp(major, "M4A ", 4)==0)
+        else if(memcmp(major, "M4A ", 4)==0 || memcmp(major, "m4a ", 4)==0 || memcmp(major, "mp4a", 4)==0)
         {
           ext = extension_m4a;
           want_rename = 1;
@@ -532,9 +632,15 @@ static int header_check_mov_aux(const unsigned char *buffer, const unsigned int 
           want_rename = 1;
         }
         else if(memcmp(major, "3gp", 3)==0)
+        {
           ext = extension_3gp;
+          want_rename = 1;
+        }
         else if(memcmp(major, "3g2", 3)==0)
+        {
           ext = extension_3g2;
+          want_rename = 1;
+        }
         else if(memcmp(major, "M4B", 3)==0 || memcmp(major, "M4P", 3)==0 ||
                 memcmp(major, "XAVC", 4)==0)
         {
@@ -544,10 +650,11 @@ static int header_check_mov_aux(const unsigned char *buffer, const unsigned int 
         else
         {
           /* Scan compatible brands before falling back to generic container major brands
-           * (e.g. mif1+avif, qt  +braw, isom+crx , isom+M4A ). Avoid misclassifying
+           * (e.g. mif1+avif, qt  +braw, isom+crx , isom+M4A , MSNV+mp42). Avoid misclassifying
            * Android Motion Photos (mp42+mif1) as HEIC. */
           uint64_t b;
           const char *compat_heic = NULL;
+          const char *compat_video = NULL;
           for(b = i + 16; b + 4 <= i + atom_size && b + 4 <= buffer_size; b += 4)
           {
             if(memcmp(&buffer[b], "avif", 4)==0 || memcmp(&buffer[b], "avis", 4)==0)
@@ -558,6 +665,7 @@ static int header_check_mov_aux(const unsigned char *buffer, const unsigned int 
             else if(memcmp(&buffer[b], "crx ", 4)==0 || memcmp(&buffer[b], "cr3 ", 4)==0)
             {
               ext = extension_cr3;
+              want_rename = 1;
               break;
             }
             else if(memcmp(&buffer[b], "braw", 4)==0)
@@ -565,7 +673,7 @@ static int header_check_mov_aux(const unsigned char *buffer, const unsigned int 
               ext = extension_braw;
               break;
             }
-            else if(memcmp(&buffer[b], "M4A ", 4)==0)
+            else if(memcmp(&buffer[b], "M4A ", 4)==0 || memcmp(&buffer[b], "m4a ", 4)==0)
             {
               ext = extension_m4a;
               want_rename = 1;
@@ -582,13 +690,34 @@ static int header_check_mov_aux(const unsigned char *buffer, const unsigned int 
             {
               compat_heic = extension_heic;
             }
+            else if(compat_video == NULL)
+            {
+              if(memcmp(&buffer[b], "qt  ", 4)==0)
+                compat_video = file_hint_mov.extension;
+              else if(memcmp(&buffer[b], "3gp", 3)==0)
+                compat_video = extension_3gp;
+              else if(memcmp(&buffer[b], "3g2", 3)==0)
+                compat_video = extension_3g2;
+              else if(memcmp(&buffer[b], "isom", 4)==0 ||
+                      (memcmp(&buffer[b], "iso", 3)==0 && buffer[b+3]>='2' && buffer[b+3]<='9') ||
+                      memcmp(&buffer[b], "mp41", 4)==0 || memcmp(&buffer[b], "mp42", 4)==0 ||
+                      memcmp(&buffer[b], "avc1", 4)==0 || memcmp(&buffer[b], "hvc1", 4)==0 ||
+                      memcmp(&buffer[b], "hev1", 4)==0)
+                compat_video = extension_mp4;
+            }
           }
           if(ext == NULL)
           {
             if(compat_heic != NULL)
+            {
               ext = compat_heic;
+              want_rename = 1;
+            }
             else if(memcmp(major, "mif1", 4)==0 || memcmp(major, "mif2", 4)==0 || memcmp(major, "msf1", 4)==0)
+            {
               ext = extension_heic;
+              want_rename = 1;
+            }
             else if(memcmp(major, "qt  ", 4)==0)
             {
               ext = file_hint_mov.extension;
@@ -597,6 +726,11 @@ static int header_check_mov_aux(const unsigned char *buffer, const unsigned int 
             else if(major_is_video)
             {
               ext = extension_mp4;
+              want_rename = 1;
+            }
+            else if(compat_video != NULL)
+            {
+              ext = compat_video;
               want_rename = 1;
             }
           }
@@ -678,8 +812,8 @@ static int header_check_mov(const unsigned char *buffer, const unsigned int buff
   if(file_recovery->file_stat!=NULL &&
       file_recovery->file_check!=NULL &&
       file_recovery->file_stat->file_hint==&file_hint_mov &&
-      file_recovery->calculated_file_size == file_recovery->file_size)
-  { /* PhotoRec is already trying to recover this mov file */
+      file_recovery->file_size <= file_recovery->calculated_file_size)
+  { /* PhotoRec is already inside or at a box boundary of this ISO BMFF / MOV file */
     header_ignored(file_recovery_new);
     return 0;
   }
@@ -704,7 +838,7 @@ static void register_header_check_mov(file_stat_t *file_stat)
   register_header_check(4, (const unsigned char*)"cmvd",4, &header_check_mov, file_stat);
   register_header_check(4, (const unsigned char*)"dcom",4, &header_check_mov, file_stat);
   register_header_check(4, (const unsigned char*)"free",4, &header_check_mov, file_stat);
-  register_header_check(4, (const unsigned char*)"ftyp",4, &header_check_mov_aux, file_stat);
+  register_header_check(4, (const unsigned char*)"ftyp",4, &header_check_mov, file_stat);
   register_header_check(4, (const unsigned char*)"jp2h",4, &header_check_mov, file_stat);
   register_header_check(4, (const unsigned char*)"mdat",4, &header_check_mov, file_stat);
   register_header_check(4, (const unsigned char*)"mdia",4, &header_check_mov, file_stat);

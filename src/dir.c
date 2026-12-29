@@ -48,6 +48,9 @@
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
 #endif
+#ifdef HAVE_FCNTL_H
+#include <fcntl.h>
+#endif
 #include "common.h"
 #include "dir.h"
 #include "log.h"
@@ -395,10 +398,20 @@ static int dir_whole_partition_copy_aux(disk_t *disk, const partition_t *partiti
       }
       else if(LINUX_S_ISREG(current_file->st_mode)!=0)
       {
-	if(dir_data->copy_file(disk, partition, dir_data, current_file) == 0)
+	const copy_file_t cres = dir_data->copy_file(disk, partition, dir_data, current_file);
+	if(cres == CP_OK)
 	  (*copy_ok)++;
 	else
+	{
 	  (*copy_bad)++;
+	  if(cres == CP_NOSPACE)
+	  {
+	    dir_data->current_directory[current_directory_namelength]='\0';
+	    delete_list_file(&dir_list);
+	    dir_nbr--;
+	    return -1;
+	  }
+	}
       }
     }
     /* restore current_directory name */
@@ -735,11 +748,67 @@ static unsigned int filename_convert(char *dst, const char*src, const unsigned i
     @ loop invariant n - i;
     @*/
   for(i=0;i<n && src[i]!='\0';i++)
-    dst[i]=src[i];
+  {
+    const unsigned char c = (unsigned char)src[i];
+    if(c < 0x20U || c == 0x7FU || c == '\\')
+      dst[i] = '_';
+    else
+      dst[i] = src[i];
+  }
   dst[i]='\0';
   return i;
 }
 #endif
+
+static int path_has_traversal(const char *rel)
+{
+  const char *p = rel;
+  if(p == NULL)
+    return 1;
+  while(*p != '\0')
+  {
+    const char *seg;
+    size_t slen = 0;
+    while(*p == '/' || *p == '\\')
+      p++;
+    if(*p == '\0')
+      break;
+    seg = p;
+    while(*p != '\0' && *p != '/' && *p != '\\')
+    {
+      const unsigned char c = (unsigned char)*p;
+      if(c < 0x20U || c == 0x7FU)
+        return 1;
+      p++;
+      slen++;
+    }
+    if((slen == 2U && seg[0] == '.' && seg[1] == '.') ||
+       (slen == 1U && seg[0] == '.'))
+      return 1;
+  }
+  return 0;
+}
+
+static FILE *fopen_wb_nofollow(const char *path)
+{
+#if defined(HAVE_FCNTL_H) && defined(O_NOFOLLOW) && !defined(__MINGW32__) && !defined(__CYGWIN__) && !defined(DJGPP)
+  const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+  if(fd < 0)
+    return NULL;
+  {
+    FILE *fp = fdopen(fd, "wb");
+    if(fp == NULL)
+    {
+      const int saved = errno;
+      close(fd);
+      errno = saved;
+    }
+    return fp;
+  }
+#else
+  return fopen(path, "wb");
+#endif
+}
 
 char *gen_local_filename(const char *filename)
 {
@@ -760,9 +829,16 @@ char *mkdir_local(const char *localroot, const char *pathname)
 #else
   const int l1=(localroot==NULL?0:strlen(localroot));
   const int l2=strlen(pathname);
-  char *localdir=(char *)MALLOC(l1+l2+1);
+  char *localdir;
   const char *src;
   char *dst;
+  if(localroot != NULL && path_has_traversal(pathname))
+  {
+    log_error("mkdir_local: refused unsafe path '%s'\n", pathname);
+    errno = EPERM;
+    return NULL;
+  }
+  localdir=(char *)MALLOC(l1+l2+1);
   if(localroot!=NULL)
     memcpy(localdir, localroot, l1);
   memcpy(localdir+l1, pathname, l2+1);
@@ -846,17 +922,32 @@ FILE *fopen_local(char **localfilename, const char *localroot, const char *filen
   const int l1=strlen(localroot);
   const int l2=strlen(filename);
   const char *src;
-  char *dst=(char *)MALLOC(l1+l2+1);
+  char *dst;
   const char *src_org=filename;
-  char *dst_org=dst;
+  char *dst_org;
   FILE *f_out;
+  if(path_has_traversal(filename))
+  {
+    log_error("fopen_local: refused unsafe path traversal '%s'\n", filename);
+    *localfilename = NULL;
+    errno = EPERM;
+    return NULL;
+  }
+  dst=(char *)MALLOC(l1+l2+1);
+  dst_org=dst;
   memcpy(dst, localroot, l1);
   memcpy(dst+l1, filename, l2+1);
   *localfilename=dst;
   strip_fn(dst);
-  f_out=fopen(dst,"wb");
+  f_out=fopen_wb_nofollow(dst);
   if(f_out)
     return f_out;
+  if(errno == ELOOP || errno == ENOSPC
+#ifdef EDQUOT
+     || errno == EDQUOT
+#endif
+    )
+    return NULL;
   /* Need to create the parent and maybe convert the pathname */
   src=filename;
   memcpy(dst, localroot, l1+1);
@@ -902,10 +993,16 @@ FILE *fopen_local(char **localfilename, const char *localroot, const char *filen
 #endif
     }
   }
-  f_out=fopen(*localfilename,"wb");
+  f_out=fopen_wb_nofollow(*localfilename);
   if(f_out)
     return f_out;
+  if(errno == ELOOP || errno == ENOSPC
+#ifdef EDQUOT
+     || errno == EDQUOT
+#endif
+    )
+    return NULL;
   filename_convert(dst_org, src_org, l2);
-  return fopen(*localfilename,"wb");
+  return fopen_wb_nofollow(*localfilename);
 #endif
 }

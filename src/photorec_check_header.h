@@ -144,10 +144,17 @@ static pstatus_t photorec_header_found(const file_recovery_t *file_recovery_new,
 #endif
     if(!file_recovery->handle)
     {
+      const int open_err = errno;
 #ifndef __FRAMAC__
-      log_critical("Cannot create file %s: %s\n", file_recovery->filename, strerror(errno));
+      log_critical("Cannot create file %s: %s\n", file_recovery->filename, strerror(open_err));
 #endif
       params->offset=offset;
+      if(open_err == ENOSPC
+#ifdef EDQUOT
+         || open_err == EDQUOT
+#endif
+        )
+        return PSTATUS_ENOSPC;
       return PSTATUS_EACCES;
     }
   }

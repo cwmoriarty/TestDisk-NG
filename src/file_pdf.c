@@ -266,72 +266,96 @@ static void file_rename_pdf(file_recovery_t *file_recovery)
   @ assigns errno;
   @ assigns Frama_C_entropy_source;
   @*/
+static int pdf_parse_date_buf(const unsigned char *buf, size_t len, time_t *out_time)
+{
+  static const char *const xmp_keys[2] = { "xmp:CreateDate", "xap:CreateDate" };
+  size_t k;
+  for(k = 0; k < 2U; k++)
+  {
+    const size_t klen = 14U;
+    const unsigned char *p = (const unsigned char *)td_memmem(buf, len, xmp_keys[k], klen);
+    if(p != NULL)
+    {
+      const size_t off = (size_t)(p - buf) + klen;
+      if(off + 22U <= len)
+      {
+        if(buf[off] == '=' && (buf[off + 1U] == '\'' || buf[off + 1U] == '"'))
+        {
+          const time_t t = get_time_from_YYYY_MM_DD_HH_MM_SS(buf + off + 2U);
+          if(t != (time_t)0 && t != (time_t)-1) { *out_time = t; return 1; }
+        }
+        else if(buf[off] == '>')
+        {
+          const time_t t = get_time_from_YYYY_MM_DD_HH_MM_SS(buf + off + 1U);
+          if(t != (time_t)0 && t != (time_t)-1) { *out_time = t; return 1; }
+        }
+      }
+    }
+  }
+  {
+    /* Standard PDF /CreationDate (D:YYYYMMDDHHmmSS...) */
+    const unsigned char *p = (const unsigned char *)td_memmem(buf, len, "/CreationDate", 13U);
+    if(p != NULL)
+    {
+      size_t off = (size_t)(p - buf) + 13U;
+      while(off < len && (buf[off] == ' ' || buf[off] == '\t' || buf[off] == '('))
+        off++;
+      if(off + 16U <= len && buf[off] == 'D' && buf[off + 1U] == ':')
+      {
+        const unsigned char *d = buf + off + 2U;
+        char iso[20];
+        if(isdigit(d[0]) && isdigit(d[1]) && isdigit(d[2]) && isdigit(d[3]) &&
+           isdigit(d[4]) && isdigit(d[5]) && isdigit(d[6]) && isdigit(d[7]) &&
+           isdigit(d[8]) && isdigit(d[9]) && isdigit(d[10]) && isdigit(d[11]) &&
+           isdigit(d[12]) && isdigit(d[13]))
+        {
+          snprintf(iso, sizeof(iso), "%c%c%c%c-%c%c-%c%c %c%c:%c%c:%c%c",
+                   d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+                   d[8], d[9], d[10], d[11], d[12], d[13]);
+          {
+            const time_t t = get_time_from_YYYY_MM_DD_HH_MM_SS((const unsigned char *)iso);
+            if(t != (time_t)0 && t != (time_t)-1) { *out_time = t; return 1; }
+          }
+        }
+      }
+    }
+  }
+  return 0;
+}
+
 static void file_date_pdf(file_recovery_t *file_recovery)
 {
-  const unsigned char pattern[14]={'x', 'a', 'p', ':', 'C', 'r', 'e', 'a', 't', 'e', 'D', 'a', 't', 'e'};
-  uint64_t offset=0;
-  unsigned int j=0;
-  char buffer[4096];
-  if(file_recovery->file_size > PHOTOREC_MAX_FILE_SIZE)
-    return ;
-  /*@ assert file_recovery->file_size <= PHOTOREC_MAX_FILE_SIZE; */
-  if(my_fseek(file_recovery->handle, 0, SEEK_SET)<0)
+  /* Bound date scan to first 256 KiB + last 256 KiB so 200 MB PDFs don't re-read the entire file */
+  const size_t win = 262144U;
+  unsigned char *buf;
+  size_t n;
+  time_t found = (time_t)0;
+  if(file_recovery->file_size > PHOTOREC_MAX_FILE_SIZE || file_recovery->file_size < 32ULL)
+    return;
+  buf = (unsigned char *)malloc(win);
+  if(buf == NULL)
+    return;
+  if(my_fseek(file_recovery->handle, 0, SEEK_SET) == 0)
   {
-    return ;
+    n = fread(buf, 1, win, file_recovery->handle);
+    if(n > 0 && pdf_parse_date_buf(buf, n, &found))
+    {
+      file_recovery->time = found;
+      free(buf);
+      return;
+    }
   }
-  /*@
-    @ loop invariant \separated(file_recovery, file_recovery->handle, file_recovery->extension, &errno, buffer + (..));
-    @ loop assigns offset, j, *file_recovery->handle, file_recovery->time, buffer[0..4095];
-    @ loop assigns errno;
-    @ loop assigns Frama_C_entropy_source;
-    @ loop variant file_recovery->file_size - offset;
-    @*/
-  while(offset < file_recovery->file_size)
+  if(file_recovery->file_size > (uint64_t)win)
   {
-    int i;
-    const int bsize=fread(buffer, 1, 4096, file_recovery->handle);
-    if(bsize<=0)
+    const uint64_t tail_off = file_recovery->file_size - (uint64_t)win;
+    if(my_fseek(file_recovery->handle, (off_t)tail_off, SEEK_SET) == 0)
     {
-      return ;
+      n = fread(buf, 1, win, file_recovery->handle);
+      if(n > 0 && pdf_parse_date_buf(buf, n, &found))
+        file_recovery->time = found;
     }
-#if defined(__FRAMAC__)
-    Frama_C_make_unknown(buffer, bsize);
-#endif
-    /*@
-      @ loop invariant \initialized(buffer + (0 .. bsize-1));
-      @ loop invariant \separated(file_recovery, file_recovery->handle, file_recovery->extension, &errno, buffer + (..));
-      @ loop invariant 0 <= i <= bsize;
-      @ loop assigns i, j, *file_recovery->handle, file_recovery->time, buffer[0..21];
-      @ loop assigns errno;
-      @ loop variant bsize - i;
-      @*/
-    for(i=0; i<bsize; i++)
-    {
-      if(buffer[i]==pattern[j])
-      {
-	if(++j==sizeof(pattern))
-	{
-	  if(my_fseek(file_recovery->handle, offset+i+1, SEEK_SET)>=0 &&
-	      fread(buffer, 1, 22, file_recovery->handle) == 22)
-	  {
-	    /*@ assert \initialized( buffer+ (0 .. 22-1)); */
-	    if(buffer[0]=='=' && (buffer[1]=='\'' || buffer[1]=='"'))
-	    {
-	      file_recovery->time=get_time_from_YYYY_MM_DD_HH_MM_SS((const unsigned char *)&buffer[2]);
-	    }
-	    else if(buffer[0]=='>')
-	    {
-	      file_recovery->time=get_time_from_YYYY_MM_DD_HH_MM_SS((const unsigned char *)&buffer[1]);
-	    }
-	  }
-	  return ;
-	}
-      }
-      else
-	j=0;
-    }
-    offset+=bsize;
   }
+  free(buf);
 }
 
 
@@ -481,9 +505,11 @@ static int header_check_pdf(const unsigned char *buffer, const unsigned int buff
     file_recovery_new->file_check=&file_check_pdf;
     return 1;
   }
-  file_recovery_new->calculated_file_size=file_size;
-  file_recovery_new->data_check=&data_check_size;
-  file_recovery_new->file_check=&file_check_pdf_and_size;
+  /* Don't stop carving at linearized /L via data_check_size so incremental updates
+   * (signatures, annotations, form edits appended after /L) are preserved; file_check_pdf
+   * locates the final %%EOF. */
+  file_recovery_new->min_filesize=file_size;
+  file_recovery_new->file_check=&file_check_pdf;
   return 1;
 }
 

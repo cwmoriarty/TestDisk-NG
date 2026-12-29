@@ -220,11 +220,16 @@ static void *fast_scan_worker(void *varg)
     nworkers = s->nworkers;
     pthread_mutex_unlock(&s->mu);
 
-    chunk_blk = ((nblocks + nworkers - 1U) / nworkers + 63U) & ~63U;
-    start_blk = id * chunk_blk;
-    end_blk = start_blk + chunk_blk;
-    if(end_blk > nblocks)
-      end_blk = nblocks;
+    {
+      const unsigned int total_slices = nworkers + 1U;
+      chunk_blk = ((nblocks + total_slices - 1U) / total_slices + 63U) & ~63U;
+      start_blk = (id + 1U) * chunk_blk;
+      end_blk = start_blk + chunk_blk;
+      if(start_blk > nblocks)
+        start_blk = nblocks;
+      if(end_blk > nblocks)
+        end_blk = nblocks;
+    }
     for(i = start_blk; i < end_blk; i++)
       flags[i] = (uint8_t)fast_sig_precheck(data + (size_t)i * (size_t)blocksize, read_size, safe_only);
 
@@ -249,7 +254,10 @@ static void fast_scan_pool_init(void)
     return;
   if(ncpu > FAST_SCAN_MAX_WORKERS)
     ncpu = FAST_SCAN_MAX_WORKERS;
-  want = (unsigned int)ncpu;
+  /* Caller thread processes slice 0, so spawn ncpu - 1 background workers */
+  want = (unsigned int)(ncpu - 1);
+  if(want < 1U)
+    return;
   memset(&g_scan_pool, 0, sizeof(g_scan_pool));
   if(pthread_mutex_init(&g_scan_pool.mu, NULL) != 0)
     return;
@@ -272,18 +280,8 @@ static void fast_scan_pool_init(void)
       break;
     g_scan_pool.nworkers++;
   }
-  if(g_scan_pool.nworkers < 2)
+  if(g_scan_pool.nworkers < 1)
   {
-    if(g_scan_pool.nworkers > 0)
-    {
-      pthread_mutex_lock(&g_scan_pool.mu);
-      g_scan_pool.shutdown = 1;
-      pthread_cond_broadcast(&g_scan_pool.cv_work);
-      pthread_mutex_unlock(&g_scan_pool.mu);
-      for(i = 0; i < g_scan_pool.nworkers; i++)
-        pthread_join(g_scan_pool.threads[i], NULL);
-      g_scan_pool.nworkers = 0;
-    }
     pthread_cond_destroy(&g_scan_pool.cv_done);
     pthread_cond_destroy(&g_scan_pool.cv_work);
     pthread_mutex_destroy(&g_scan_pool.mu);
@@ -793,18 +791,17 @@ int fast_sig_precheck(const unsigned char *buffer, const unsigned int buffer_siz
         {
           if(fast_sig_entry_match_pre(&entries[i], buffer, buffer_size))
           {
-            mask |= FAST_CAND_OFF0;
+            mask |= FAST_CAND_OFF0 | FAST_CAND_B2;
             break;
           }
         }
       }
-      if((mask & FAST_CAND_OFF0) == 0)
-      {
-        if((g_fast_sig.has_txt_sig && fast_txt_plausible(buffer, buffer_size, safe_header_only)) ||
-           (g_fast_sig.has_ecryptfs_sig && fast_ecryptfs_plausible(buffer, buffer_size)) ||
-           (g_fast_sig.has_gpg_sig && fast_gpg_plausible(buffer, buffer_size)))
-          mask |= FAST_CAND_OFF0;
-      }
+      if(g_fast_sig.has_txt_sig && fast_txt_plausible(buffer, buffer_size, safe_header_only))
+        mask |= FAST_CAND_OFF0 | FAST_CAND_TXT;
+      if(g_fast_sig.has_ecryptfs_sig && fast_ecryptfs_plausible(buffer, buffer_size))
+        mask |= FAST_CAND_OFF0 | FAST_CAND_ECR;
+      if(g_fast_sig.has_gpg_sig && fast_gpg_plausible(buffer, buffer_size))
+        mask |= FAST_CAND_OFF0 | FAST_CAND_GPG;
     }
     g = 1;
   }
@@ -860,8 +857,11 @@ int fast_sig_scan_blocks_mt(const unsigned char *data, const unsigned int io_rea
   {
     if(!g_scan_pool_inited)
       fast_scan_pool_init();
-    if(g_scan_pool_inited && g_scan_pool.nworkers >= 2)
+    if(g_scan_pool_inited && g_scan_pool.nworkers >= 1)
     {
+      const unsigned int total_slices = g_scan_pool.nworkers + 1U;
+      const unsigned int chunk_blk = ((nblocks + total_slices - 1U) / total_slices + 63U) & ~63U;
+      const unsigned int self_end = (chunk_blk < nblocks) ? chunk_blk : nblocks;
       pthread_mutex_lock(&g_scan_pool.mu);
       g_scan_pool.data = data;
       g_scan_pool.cand_flags = cand_flags;
@@ -872,6 +872,13 @@ int fast_sig_scan_blocks_mt(const unsigned char *data, const unsigned int io_rea
       g_scan_pool.pending = g_scan_pool.nworkers;
       g_scan_pool.gen++;
       pthread_cond_broadcast(&g_scan_pool.cv_work);
+      pthread_mutex_unlock(&g_scan_pool.mu);
+
+      /* Caller thread processes slice 0 while workers handle slices 1..nworkers */
+      for(i = 0; i < self_end; i++)
+        cand_flags[i] = (uint8_t)fast_sig_precheck(data + (size_t)i * (size_t)blocksize, read_size, safe_header_only);
+
+      pthread_mutex_lock(&g_scan_pool.mu);
       while(g_scan_pool.pending > 0)
         pthread_cond_wait(&g_scan_pool.cv_done, &g_scan_pool.mu);
       pthread_mutex_unlock(&g_scan_pool.mu);
@@ -919,11 +926,22 @@ file_stat_t *fast_sig_check_header_hint(const unsigned char *buffer, const unsig
   {
     if((hint_mask & FAST_CAND_OFF0) != 0)
     {
-      const unsigned int key = (unsigned int)buffer[0] | ((unsigned int)buffer[1] << 8);
-      const int b2_hit = ((g_fast_sig.off0_b2_mask[key >> 6] & (1ULL << (key & 63U))) != 0);
-      const int txt_ok = (g_fast_sig.has_txt_sig && fast_txt_plausible(buffer, buffer_size, safe_header_only));
-      const int ecr_ok = (g_fast_sig.has_ecryptfs_sig && fast_ecryptfs_plausible(buffer, buffer_size));
-      const int gpg_ok = (g_fast_sig.has_gpg_sig && fast_gpg_plausible(buffer, buffer_size));
+      int b2_hit, txt_ok, ecr_ok, gpg_ok;
+      if((hint_mask & FAST_CAND_RAW) != 0)
+      {
+        const unsigned int key = (unsigned int)buffer[0] | ((unsigned int)buffer[1] << 8);
+        b2_hit = ((g_fast_sig.off0_b2_mask[key >> 6] & (1ULL << (key & 63U))) != 0);
+        txt_ok = (g_fast_sig.has_txt_sig && fast_txt_plausible(buffer, buffer_size, safe_header_only));
+        ecr_ok = (g_fast_sig.has_ecryptfs_sig && fast_ecryptfs_plausible(buffer, buffer_size));
+        gpg_ok = (g_fast_sig.has_gpg_sig && fast_gpg_plausible(buffer, buffer_size));
+      }
+      else
+      {
+        b2_hit = ((hint_mask & FAST_CAND_B2) != 0);
+        txt_ok = ((hint_mask & FAST_CAND_TXT) != 0);
+        ecr_ok = ((hint_mask & FAST_CAND_ECR) != 0);
+        gpg_ok = ((hint_mask & FAST_CAND_GPG) != 0);
+      }
       if(b2_hit || txt_ok || ecr_ok || gpg_ok)
       {
         const unsigned int b0 = buffer[0];
@@ -933,6 +951,8 @@ file_stat_t *fast_sig_check_header_hint(const unsigned char *buffer, const unsig
         for(i = start; i < end; i++)
         {
           const fast_sig_entry_t *e = &entries[i];
+          if((e->special == 0 || e->special == 4) && !b2_hit)
+            continue;
           if(e->special == 1 && !txt_ok)
             continue;
           if(e->special == 2 && !ecr_ok)

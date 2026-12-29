@@ -59,6 +59,9 @@
 
 static FILE *log_handle=NULL;
 static int f_status=0;
+static uint64_t log_bytes_written=0;
+static uint64_t log_max_bytes=64ULL * 1024ULL * 1024ULL;
+static int log_cap_reached=0;
 #if defined(HAVE_PTHREAD) && !defined(DISABLED_FOR_FRAMAC)
 static pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
 #endif
@@ -118,6 +121,14 @@ int log_open(const char*default_filename, const int mode, int *errsv)
 #endif
   if(log_handle==NULL)
     return 0;
+  f_status=0;
+  log_bytes_written=0;
+  log_cap_reached=0;
+  {
+    const char *unlim = getenv("TESTDISK_UNLIMITED_LOG");
+    log_max_bytes = (unlim != NULL && unlim[0] != '\0' && strcmp(unlim, "0") != 0)
+        ? 0ULL : (64ULL * 1024ULL * 1024ULL);
+  }
 #if defined(HAVE_DUP2)
   dup2(fileno(log_handle),2);
 #endif
@@ -209,10 +220,23 @@ static int log_handler(const char *_format, va_list ap) __attribute__((format(pr
 static int log_handler(const char *_format, va_list ap)
 {
   int res;
+  if(f_status != 0 || log_cap_reached != 0)
+    return 0;
+  if(log_max_bytes > 0ULL && log_bytes_written >= log_max_bytes)
+  {
+    log_cap_reached = 1;
+    (void)fputs("\n[LOG CAP REACHED: 64 MiB limit exceeded; further log output suppressed. Set TESTDISK_UNLIMITED_LOG=1 to disable.]\n", log_handle);
+    (void)fflush(log_handle);
+    return 0;
+  }
   res=vfprintf(log_handle,_format,ap);
   if(res<0)
   {
     f_status=1;
+  }
+  else
+  {
+    log_bytes_written += (uint64_t)res;
   }
   return res;
 }

@@ -89,13 +89,24 @@ void run_sudo(const int argc, char **argv, const int create_log)
   char *extra_arg = NULL;
   if(argc <= 1)
   {
-    extra_arg = strdup(create_log==TD_LOG_NONE?"/nolog":"/log");
-    argv2 = (char **)MALLOC(sizeof(char *) * 5);
-    argv2[0] = strdup(SUDO_BIN);
-    argv2[1] = strdup("--");
-    argv2[2] = strdup(self_path);
-    argv2[3] = extra_arg;
-    argv2[4] = NULL;
+    if(create_log < 0)
+    {
+      argv2 = (char **)MALLOC(sizeof(char *) * 4);
+      argv2[0] = strdup(SUDO_BIN);
+      argv2[1] = strdup("--");
+      argv2[2] = strdup(self_path);
+      argv2[3] = NULL;
+    }
+    else
+    {
+      extra_arg = strdup(create_log==TD_LOG_NONE?"/nolog":"/log");
+      argv2 = (char **)MALLOC(sizeof(char *) * 5);
+      argv2[0] = strdup(SUDO_BIN);
+      argv2[1] = strdup("--");
+      argv2[2] = strdup(self_path);
+      argv2[3] = extra_arg;
+      argv2[4] = NULL;
+    }
   }
   else
   {

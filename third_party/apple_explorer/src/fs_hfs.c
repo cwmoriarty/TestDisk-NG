@@ -211,22 +211,22 @@ static int read_fork_bytes(
         uint64_t fblk = cur / hp->block_size;
         uint64_t boff = cur % hp->block_size;
 
-        uint32_t accum = 0;
+        uint64_t accum = 0;
         int found = 0;
-        uint32_t phys_blk = 0;
+        uint64_t phys_blk = 0;
         uint32_t rem_blks = 0;
 
         for (int i = 0; i < max_ext; i++) {
             uint32_t cnt = fk->extents[i].block_count;
             if (cnt == 0) break;
-            if (fblk >= accum && fblk < (uint64_t)accum + cnt) {
-                uint32_t delta = (uint32_t)(fblk - accum);
-                phys_blk = fk->extents[i].start_block + delta;
-                rem_blks = cnt - delta;
+            if (fblk >= accum && fblk - accum < (uint64_t)cnt) {
+                uint64_t delta = fblk - accum;
+                phys_blk = (uint64_t)fk->extents[i].start_block + delta;
+                rem_blks = (uint32_t)((uint64_t)cnt - delta);
                 found = 1;
                 break;
             }
-            accum += cnt;
+            accum += (uint64_t)cnt;
         }
 
         /* CNID 3 is the Extents Overflow file itself; all other forks (including CNID 4 Catalog
@@ -235,19 +235,19 @@ static int read_fork_bytes(
             uint32_t ov_start = 0;
             hfs_extent_t ov[8];
             if (lookup_overflow_extents(hp, file_cnid, fork_type, (uint32_t)fblk, &ov_start, ov) == 0 &&
-                ov_start >= accum) {
-                uint32_t ov_acc = ov_start;
+                (uint64_t)ov_start >= accum) {
+                uint64_t ov_acc = (uint64_t)ov_start;
                 for (int i = 0; i < max_ext; i++) {
                     uint32_t cnt = ov[i].block_count;
                     if (cnt == 0) break;
-                    if (fblk >= ov_acc && fblk < (uint64_t)ov_acc + cnt) {
-                        uint32_t delta = (uint32_t)(fblk - ov_acc);
-                        phys_blk = ov[i].start_block + delta;
-                        rem_blks = cnt - delta;
+                    if (fblk >= ov_acc && fblk - ov_acc < (uint64_t)cnt) {
+                        uint64_t delta = fblk - ov_acc;
+                        phys_blk = (uint64_t)ov[i].start_block + delta;
+                        rem_blks = (uint32_t)((uint64_t)cnt - delta);
                         found = 1;
                         break;
                     }
-                    ov_acc += cnt;
+                    ov_acc += (uint64_t)cnt;
                 }
             }
         }
@@ -259,9 +259,18 @@ static int read_fork_bytes(
             break;
         }
 
-        uint64_t max_contig = (uint64_t)rem_blks * hp->block_size - boff;
+        if (hp->block_size == 0 || (hp->total_blocks > 0 && phys_blk >= hp->total_blocks) ||
+            phys_blk > UINT64_MAX / (uint64_t)hp->block_size) {
+            return -EIO;
+        }
+        uint64_t blk_off = phys_blk * (uint64_t)hp->block_size;
+        if (blk_off > UINT64_MAX - hp->alloc_base_off ||
+            hp->alloc_base_off + blk_off > UINT64_MAX - boff) {
+            return -EIO;
+        }
+        uint64_t max_contig = (uint64_t)rem_blks * (uint64_t)hp->block_size - boff;
         if (want > max_contig) want = (size_t)max_contig;
-        uint64_t disk_off = hp->alloc_base_off + (uint64_t)phys_blk * hp->block_size + boff;
+        uint64_t disk_off = hp->alloc_base_off + blk_off + boff;
         int rc = aex_slice_read(&hp->vol_slice, disk_off, want, dst + done);
         if (rc != 0) return rc;
         done += want;
@@ -785,10 +794,22 @@ static int load_catalog_leaves(hfs_priv_t *hp, char *vol_name_out, size_t vol_na
     if (!nbuf) return -ENOMEM;
 
     uint32_t node = hp->cat_first_leaf;
-    uint32_t max_nodes = (uint32_t)((hp->catalog_file.logical_size / hp->cat_node_size) + 2U);
+    uint64_t max_nodes64 = (hp->cat_node_size > 0) ? ((hp->catalog_file.logical_size / hp->cat_node_size) + 2ULL) : 0ULL;
+    if (hp->cat_total_nodes > 0U && max_nodes64 > (uint64_t)hp->cat_total_nodes)
+        max_nodes64 = (uint64_t)hp->cat_total_nodes;
+    if (max_nodes64 > 2097152ULL)
+        max_nodes64 = 2097152ULL;
+    uint32_t max_nodes = (uint32_t)max_nodes64;
     uint32_t visited = 0;
+    size_t bm_nodes = (hp->cat_total_nodes > 0U && hp->cat_total_nodes <= 2097152U) ? hp->cat_total_nodes : max_nodes;
+    uint8_t *seen_bm = (bm_nodes > 0U) ? (uint8_t *)calloc((bm_nodes + 7U) >> 3, 1U) : NULL;
 
     while (node != 0 && visited++ < max_nodes) {
+        if (seen_bm != NULL && node < bm_nodes) {
+            if (seen_bm[node >> 3] & (uint8_t)(1U << (node & 7U)))
+                break; /* fLink cycle detected */
+            seen_bm[node >> 3] |= (uint8_t)(1U << (node & 7U));
+        }
         size_t got = 0;
         if (read_fork_bytes(hp, 4U, 0, &hp->catalog_file, (uint64_t)node * hp->cat_node_size, hp->cat_node_size, nbuf, &got) != 0 ||
             got != hp->cat_node_size) break;
@@ -929,6 +950,7 @@ static int load_catalog_leaves(hfs_priv_t *hp, char *vol_name_out, size_t vol_na
         }
         node = aex_be32(nbuf);
     }
+    free(seen_bm);
     free(nbuf);
     if (hp->item_count == 0) return -EINVAL;
     return hfs_rebuild_index(hp);

@@ -199,63 +199,46 @@ typedef struct zip64_extra_entry zip64_extra_entry_t;
   @ assigns *f,errno;
   @ assigns Frama_C_entropy_source;
   @*/
+static int expected_desc_is_zip64 = 0;
+
 static int64_t file_get_pos(FILE *f, const void* needle, const unsigned int size)
 {
-  char     buffer[4096];
-  int64_t  total   = 0;
+  unsigned char buffer[65536];
+  size_t carry = 0;
+  int64_t total = 0;
+  const unsigned char first = *(const unsigned char *)needle;
 #ifdef DEBUG_ZIP
   log_trace("zip: file_get_pos(f, needle, %u)\n", size);
 #endif
-
-  /*@
-    @ loop assigns total, *f, errno, buffer[0..4096-1];
-    @ loop assigns Frama_C_entropy_source;
-    @*/
-  while (!feof(f))
+  if(size == 0 || size > 4096U)
+    return -1;
+  while(!feof(f))
   {
-    const size_t read_size=fread(&buffer, 1, 4096, f);
-    if(read_size <= 0 || total > (0x7fffffffffffffff - 4096))
-    {
+    const size_t space = sizeof(buffer) - carry;
+    const size_t read_size = fread(buffer + carry, 1, space, f);
+    const size_t avail = carry + read_size;
+    if(read_size == 0 || total > (0x7fffffffffffffffLL - (int64_t)sizeof(buffer)))
       return -1;
-    }
-    /*@ assert 0 < read_size <= 4096; */
-    /*@ assert total <= 0x8000000000000000 - 4096; */
-#if defined(__FRAMAC__)
-    Frama_C_make_unknown(&buffer, 4096);
-#endif
-    if(read_size >= size)
+    if(avail >= size)
     {
-      /*@ assert read_size >= size; */
-      const unsigned int count_max=read_size - size;
-      unsigned int count = 0;
-      // TODO loop invariant 0 <= count <= count_max + 1;
-      /*@
-	@ loop assigns count, *f, errno;
-	@ loop variant count_max - count;
-	@*/
-      for(count=0; count <= count_max; count++)
+      const size_t count_max = avail - size;
+      size_t count;
+      for(count = 0; count <= count_max; count++)
       {
-	/*@ assert count <= count_max; */
-	if (buffer[count]==*(const char *)needle && memcmp(buffer+count, needle, size)==0)
-	{
-	  if(my_fseek(f, (off_t)count-(off_t)read_size, SEEK_CUR)<0)
-	  {
-#if !defined(DISABLED_FOR_FRAMAC)
-	    log_trace("zip: file_get_pos count-read failed\n");
-#endif
-	    return -1;
-	  }
-	  return total+count;
-	}
+        if(buffer[count] == first && memcmp(buffer + count, needle, size) == 0)
+        {
+          if(my_fseek(f, (off_t)((int64_t)count - (int64_t)avail), SEEK_CUR) < 0)
+            return -1;
+          return total + (int64_t)count;
+        }
       }
-      total+=count_max+1;
+      total += (int64_t)(count_max + 1U);
+      carry = size - 1U;
+      memmove(buffer, buffer + count_max + 1U, carry);
     }
-    if(feof(f) || my_fseek(f, (off_t)1-size, SEEK_CUR)<0)
+    else
     {
-#if !defined(DISABLED_FOR_FRAMAC)
-      log_trace("zip: file_get_pos 1-size failed\n");
-#endif
-      return -1;
+      carry = avail;
     }
   }
   return -1;
@@ -656,45 +639,76 @@ static int zip_parse_file_entry(file_recovery_t *fr, const char **ext, const uns
 #endif
   len = le16(file->extra_length);
   memset(&b_extra, 0, sizeof(zip64_extra_entry_t));
-  if (len>0)
   {
-    /*@ assert 0 < len <= 65535; */
-    if(fr->file_size + 65535 >= 0x8000000000000000)
+    int have_zip64_comp = 0;
+    uint64_t zip64_comp = 0;
+    if (len>0)
     {
-      return -1;
-    }
-    /*@ assert fr->file_size < 0x8000000000000000 - 65535; */
-    if (fread(&b_extra, sizeof(zip64_extra_entry_t), 1, fr->handle) != 1)
-    {
+      /*@ assert 0 < len <= 65535; */
+      if(fr->file_size + 65535 >= 0x8000000000000000)
+      {
+        return -1;
+      }
+      {
+        unsigned char *ebuf = (unsigned char *)malloc((size_t)len);
+        if(ebuf != NULL)
+        {
+          if(fread(ebuf, 1, (size_t)len, fr->handle) == (size_t)len)
+          {
+            /* Walk TLV extra subfields to locate ZIP64 (0x0001) even after 0x5455/0x7875 */
+            size_t epos = 0;
+            while(epos + 4U <= (size_t)len)
+            {
+              const uint16_t etag = td_read_le16(ebuf + epos);
+              const uint16_t esz  = td_read_le16(ebuf + epos + 2U);
+              epos += 4U;
+              if(esz > (size_t)len - epos)
+                break;
+              if(etag == 0x0001U)
+              {
+                size_t zoff = 0;
+                if(le32(file->uncompressed_size) == 0xffffffffU)
+                  zoff += 8U;
+                if(le32(file->compressed_size) == 0xffffffffU && zoff + 8U <= (size_t)esz)
+                {
+                  zip64_comp = td_read_le64(ebuf + epos + zoff);
+                  have_zip64_comp = 1;
+                }
+                else if(esz >= 16U)
+                {
+                  zip64_comp = td_read_le64(ebuf + epos + 8U);
+                  have_zip64_comp = 1;
+                }
+                break;
+              }
+              epos += (size_t)esz;
+            }
+          }
+          free(ebuf);
+        }
+      }
+      if (my_fseek(fr->handle, fr->file_size, SEEK_SET) == -1 ||
+          my_fseek(fr->handle, len, SEEK_CUR) == -1)
+      {
 #ifdef DEBUG_ZIP
-      log_trace("zip: Unexpected EOF in file_entry header: %lu bytes expected\n", len);
+        log_trace("zip: Unexpected EOF in file_entry header: %lu bytes expected\n", len);
 #endif
+        return -1;
+      }
+      fr->file_size += len;
+      /*@ assert fr->file_size < 0x8000000000000000; */
     }
-#if defined(__FRAMAC__)
-    Frama_C_make_unknown(&b_extra, sizeof(zip64_extra_entry_t));
-#endif
-    if (my_fseek(fr->handle, fr->file_size, SEEK_SET) == -1 ||
-	my_fseek(fr->handle, len, SEEK_CUR) == -1)
-    {
-#ifdef DEBUG_ZIP
-      log_trace("zip: Unexpected EOF in file_entry header: %lu bytes expected\n", len);
-#endif
-      return -1;
-    }
-    fr->file_size += len;
     /*@ assert fr->file_size < 0x8000000000000000; */
-  }
-  /*@ assert fr->file_size < 0x8000000000000000; */
-  len = le32(file->compressed_size);
-  if(len==0xffffffff && le16(extra->tag)==1)
-  {
-    len = le64(extra->compressed_size);
-    if(len >= 0x8000000000000000)
-      return -1;
-    /*@ assert len < 0x8000000000000000; */
-    /* Avoid endless loop */
-    if( fr->file_size + len < fr->file_size)
-      return -1;
+    (void)extra;
+    len = le32(file->compressed_size);
+    if(len==0xffffffffU && have_zip64_comp)
+    {
+      len = zip64_comp;
+      if(len >= 0x8000000000000000ULL)
+        return -1;
+      if(fr->file_size + len < fr->file_size)
+        return -1;
+    }
   }
   /*@ assert len < 0x8000000000000000; */
   if(*ext == extension_kra && len==0x5a495343 && le32(file->uncompressed_size) == 0x5a495355)
@@ -725,30 +739,64 @@ static int zip_parse_file_entry(file_recovery_t *fr, const char **ext, const uns
   }
   /*@ assert fr->file_size < 0x8000000000000000; */
   expected_compressed_size=len;
-  if (file->has_descriptor && (le16(file->compression)==8 || le16(file->compression)==9))
+  expected_desc_is_zip64=0;
+  if (file->has_descriptor)
   {
-    /* The fields crc-32, compressed size and uncompressed size
-       are set to zero in the local header.  The correct values
-       are put in the data descriptor immediately following the
-       compressed data.
-       Typically used in OOO documents
-       Search ZIP_DATA_DESCRIPTOR */
+    /* Scan for ZIP_DATA_DESCRIPTOR (PK\x07\x08), retrying if a random 4-byte match
+     * occurs inside a large compressed payload whose descriptor size doesn't match. */
     static const unsigned char zip_data_desc_header[4]= {0x50, 0x4B, 0x07, 0x08};
-    const int64_t pos = file_get_pos(fr->handle, zip_data_desc_header, 4);
-#ifdef DEBUG_ZIP
-    log_trace("Searched footer, got length %lli\n", (long long int)pos);
-#endif
-    if (pos < 0)
-      return -1;
-    if (pos > 0)
+    uint64_t scanned = 0;
+    unsigned int retries = 0;
+    const uint64_t start_off = fr->file_size;
+    int matched = 0;
+    while(retries < 64U)
     {
-      if(fr->file_size + pos > 0x7fffffffffffffff)
-	return -1;
-      /*@ assert fr->file_size + pos < 0x8000000000000000; */
-      fr->file_size += pos;
-      /*@ assert fr->file_size < 0x8000000000000000; */
-      expected_compressed_size=pos;
+      const int64_t pos = file_get_pos(fr->handle, zip_data_desc_header, 4);
+      unsigned char peek[24];
+      size_t got;
+      uint64_t cand_total;
+      if(pos < 0)
+        break;
+      if(scanned > 0x7fffffffffffffffULL - (uint64_t)pos)
+        return -1;
+      cand_total = scanned + (uint64_t)pos;
+      if(start_off > 0x7fffffffffffffffULL - cand_total)
+        return -1;
+      got = fread(peek, 1, sizeof(peek), fr->handle);
+      if(got >= 16U)
+      {
+        const uint32_t c32 = td_read_le32(peek + 8U);
+        const uint64_t c64 = (got >= 24U) ? td_read_le64(peek + 8U) : 0ULL;
+        const uint64_t want = (len > 0ULL) ? len : cand_total;
+        if((uint64_t)c32 == want)
+        {
+          if(my_fseek(fr->handle, (off_t)(start_off + cand_total), SEEK_SET) != 0)
+            return -1;
+          fr->file_size = start_off + cand_total;
+          expected_compressed_size = want;
+          expected_desc_is_zip64 = 0;
+          matched = 1;
+          break;
+        }
+        if(got >= 24U && c64 == want)
+        {
+          if(my_fseek(fr->handle, (off_t)(start_off + cand_total), SEEK_SET) != 0)
+            return -1;
+          fr->file_size = start_off + cand_total;
+          expected_compressed_size = want;
+          expected_desc_is_zip64 = 1;
+          matched = 1;
+          break;
+        }
+      }
+      /* False PK\x07\x08 inside compressed stream: advance past the 4-byte signature and keep scanning */
+      scanned = cand_total + 4ULL;
+      if(my_fseek(fr->handle, (off_t)(start_off + scanned), SEEK_SET) != 0)
+        return -1;
+      retries++;
     }
+    if(!matched)
+      return -1;
   }
   /*@ assert fr->file_size < 0x8000000000000000; */
   return 0;
@@ -936,29 +984,44 @@ static int zip_parse_end_central_dir(file_recovery_t *fr)
   @*/
 static int zip_parse_data_desc(file_recovery_t *fr)
 {
-  char buffer[sizeof(struct zip_desc)];
-  const struct zip_desc *desc=(const struct zip_desc *)&buffer;
-  if (fread(&buffer, sizeof(buffer), 1, fr->handle) != 1)
+  if(expected_desc_is_zip64)
   {
-#ifdef DEBUG_ZIP
-    log_trace("zip: Unexpected EOF reading header of data_desc\n");
-#endif
-    return -1;
+    unsigned char buf64[20];
+    uint64_t comp64;
+    if(fread(buf64, sizeof(buf64), 1, fr->handle) != 1)
+      return -1;
+    fr->file_size += sizeof(buf64);
+    comp64 = td_read_le64(buf64 + 4U);
+    if(comp64 != expected_compressed_size)
+      return -1;
+    expected_desc_is_zip64 = 0;
+    return 0;
   }
-#if defined(__FRAMAC__)
-  Frama_C_make_unknown(buffer, sizeof(buffer));
-#endif
-  fr->file_size += sizeof(struct zip_desc);
+  {
+    char buffer[sizeof(struct zip_desc)];
+    const struct zip_desc *desc=(const struct zip_desc *)&buffer;
+    if (fread(&buffer, sizeof(buffer), 1, fr->handle) != 1)
+    {
 #ifdef DEBUG_ZIP
-  log_info("compressed_size=%u/%lu uncompressed_size=%u CRC32=0x%08X\n",
-      le32(desc->compressed_size),
-      expected_compressed_size,
-      le32(desc->uncompressed_size),
-      le32(desc->crc32));
+      log_trace("zip: Unexpected EOF reading header of data_desc\n");
 #endif
-  if(le32(desc->compressed_size)!=expected_compressed_size)
-    return -1;
-  return 0;
+      return -1;
+    }
+#if defined(__FRAMAC__)
+    Frama_C_make_unknown(buffer, sizeof(buffer));
+#endif
+    fr->file_size += sizeof(struct zip_desc);
+#ifdef DEBUG_ZIP
+    log_info("compressed_size=%u/%lu uncompressed_size=%u CRC32=0x%08X\n",
+        le32(desc->compressed_size),
+        expected_compressed_size,
+        le32(desc->uncompressed_size),
+        le32(desc->crc32));
+#endif
+    if(le32(desc->compressed_size)!=expected_compressed_size)
+      return -1;
+    return 0;
+  }
 }
 
 /*@

@@ -182,7 +182,7 @@ void prompt_full_disk_access_ncurses(const char *prog_name)
   wprintw(stdscr, "  2. Scroll down and click on 'Full Disk Access'.\n");
   wprintw(stdscr, "  3. Click the '+' button or toggle switch to enable your Terminal app\n");
   wprintw(stdscr, "     (Terminal, iTerm2, etc.).\n");
-  wprintw(stdscr, "  4. Quit and relaunch %s.\n", pname);
+  wprintw(stdscr, "  4. Fully quit and reopen your Terminal app (Cmd+Q), then relaunch %s.\n", pname);
   wmove(stdscr, 17, 0);
   wattrset(stdscr, A_REVERSE);
   waddstr(stdscr, "[ Press any key to continue ]");

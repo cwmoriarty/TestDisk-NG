@@ -239,12 +239,14 @@ static FILE_NAME_ATTR* verify_parent(const struct filename* name, MFT_RECORD* re
 
 	attr30 = find_attribute(AT_FILE_NAME, ctx);
 	if (!attr30) {
+		ntfs_attr_put_search_ctx(ctx);
 		return NULL;
 	}
 
 	filename_attr = (FILE_NAME_ATTR*)((char*)attr30 + le16_to_cpu(attr30->value_offset));
 	/* if name is older than this dir -> can't determine */
 	if (td_ntfs2utc(filename_attr->creation_time) > name->date_c) {
+		ntfs_attr_put_search_ctx(ctx);
 		return NULL;
 	}
 	if (filename_attr->file_name_type != name->name_space) {
@@ -295,13 +297,30 @@ static void get_parent_name(struct filename* name, ntfs_volume* vol)
 
   {
     uint64_t inode_num;
+    uint64_t visited[128];
+    unsigned int depth = 0;
     int ok;
     inode_num = MREF(name->parent_mref);
     name->parent_name = NULL;
     do
     {
       FILE_NAME_ATTR* filename_attr;
+      unsigned int vi;
+      int seen = 0;
       ok=0;
+      if(depth >= 128U)
+        break;
+      for(vi = 0; vi < depth; vi++)
+      {
+        if(visited[vi] == inode_num)
+        {
+          seen = 1;
+          break;
+        }
+      }
+      if(seen)
+        break;
+      visited[depth++] = inode_num;
       if (ntfs_attr_pread(mft_data, vol->mft_record_size * inode_num, vol->mft_record_size, rec) < 1)
       {
 	log_error("ERROR: Couldn't read MFT Record %llu.\n", (long long unsigned)inode_num);
@@ -338,7 +357,7 @@ static void get_parent_name(struct filename* name, ntfs_volume* vol)
 	    name->parent_name=npn;
 	    free(parent_name);
 	  }
-	  if((unsigned)inode_num!=MREF(filename_attr->parent_directory))
+	  if(inode_num != MREF(filename_attr->parent_directory))
 	  {
 	    inode_num=MREF(filename_attr->parent_directory);
 	    ok=1;
@@ -724,55 +743,82 @@ static unsigned int calc_percentage(struct ufile *file, ntfs_volume *vol)
  * Return:  -1  Error, something went wrong
  *	     0  Success, all the data was written
  */
-static unsigned int write_data(int fd, const char *buffer,
+static ssize_t write_data(int fd, const char *buffer,
 	unsigned int bufsize)
 {
-	ssize_t result1, result2;
+	size_t total = 0;
 
 	if (!buffer) {
 		errno = EINVAL;
 		return -1;
 	}
 
-	result1 = write(fd, buffer, bufsize);
-	if ((result1 == (ssize_t) bufsize) || (result1 < 0))
-		return result1;
+	while (total < (size_t)bufsize) {
+		ssize_t n = write(fd, buffer + total, (size_t)bufsize - total);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			return -1;
+		}
+		if (n == 0) {
+			errno = EIO;
+			return -1;
+		}
+		total += (size_t)n;
+	}
 
-	/* Try again with the rest of the buffer */
-	buffer  += result1;
-	bufsize -= result1;
-
-	result2 = write(fd, buffer, bufsize);
-	if (result2 < 0)
-		return result1;
-
-	return result1 + result2;
+	return (ssize_t)total;
 }
 
-/**
- * create_pathname - Create a path/file from some components
- * @dir:      Directory in which to create the file
- * @dir2:     Pathname to give the file (optional)
- * @name:     Filename to give the file (optional)
- * @stream:   Name of the stream (optional)
- * @buffer:   Store the result here
- * @bufsize:  Size of buffer
- *
- * Create a filename from various pieces.  The output will be of the form:
- *	dir/file
- *	dir/file:stream
- *	file
- *	file:stream
- *
- * All the components are optional.  If the name is missing, "unknown" will be
- * used.  If the directory is missing the file will be created in the current
- * directory.  If the stream name is present it will be appended to the
- * filename, delimited by a colon.
- *
- * N.B. If the buffer isn't large enough the name will be truncated.
- *
- * Return:  n  Length of the allocated name
- */
+static void ntfs_sanitize_single_component(char *s)
+{
+  char *p;
+  if(s == NULL)
+    return;
+  for(p = s; *p != '\0'; p++)
+  {
+    const unsigned char c = (unsigned char)*p;
+    if(*p == '/' || *p == '\\' || c < 0x20U || c == 0x7FU)
+      *p = '_';
+  }
+  if(strcmp(s, ".") == 0 || strcmp(s, "..") == 0)
+    s[0] = '_';
+}
+
+static void ntfs_sanitize_rel_dir(char *s)
+{
+  char *p;
+  if(s == NULL)
+    return;
+  for(p = s; *p != '\0'; p++)
+  {
+    const unsigned char c = (unsigned char)*p;
+    if(*p == '\\' || c < 0x20U || c == 0x7FU)
+      *p = '_';
+  }
+  /* Neutralize any ".." segment */
+  p = s;
+  while(*p != '\0')
+  {
+    char *seg;
+    size_t slen = 0;
+    while(*p == '/')
+      p++;
+    seg = p;
+    while(*p != '\0' && *p != '/')
+    {
+      p++;
+      slen++;
+    }
+    if((slen == 2U && seg[0] == '.' && seg[1] == '.') ||
+       (slen == 1U && seg[0] == '.'))
+    {
+      seg[0] = '_';
+      if(slen == 2U) seg[1] = '_';
+    }
+  }
+}
+
 static int create_pathname(const char *dir, const char *dir2, const char *name,
 	const char *stream, char *buffer, int bufsize)
 {
@@ -780,17 +826,29 @@ static int create_pathname(const char *dir, const char *dir2, const char *name,
   if (name==NULL)
     name = UNKNOWN;
   namel=gen_local_filename(name);
+  ntfs_sanitize_single_component(namel);
   if(dir2)
   {
     char *dir2l=gen_local_filename(dir2);
+    const char *dir2p;
+    ntfs_sanitize_rel_dir(dir2l);
+    dir2p = dir2l;
+    while(*dir2p == '/')
+      dir2p++;
     if (stream)
     {
       char *streaml=gen_local_filename(stream);
-      snprintf(buffer, bufsize, "%s/%s/%s:%s", dir, dir2l, namel, streaml);
+      ntfs_sanitize_single_component(streaml);
+      if(*dir2p != '\0')
+        snprintf(buffer, bufsize, "%s/%s/%s:%s", dir, dir2p, namel, streaml);
+      else
+        snprintf(buffer, bufsize, "%s/%s:%s", dir, namel, streaml);
       free(streaml);
     }
+    else if(*dir2p != '\0')
+      snprintf(buffer, bufsize, "%s/%s/%s", dir, dir2p, namel);
     else
-      snprintf(buffer, bufsize, "%s/%s/%s", dir, dir2l, namel);
+      snprintf(buffer, bufsize, "%s/%s", dir, namel);
     free(dir2l);
   }
   else
@@ -798,6 +856,7 @@ static int create_pathname(const char *dir, const char *dir2, const char *name,
     if (stream)
     {
       char *streaml=gen_local_filename(stream);
+      ntfs_sanitize_single_component(streaml);
       snprintf(buffer, bufsize, "%s/%s:%s", dir, namel, streaml);
       free(streaml);
     }
@@ -808,25 +867,18 @@ static int create_pathname(const char *dir, const char *dir2, const char *name,
   return strlen(buffer);
 }
 
-/**
- * open_file - Open a file to write to
- * @pathname:  Path, name and stream of the file to open
- *
- * Create a file and return the file descriptor.
- *
- * Existing file will be overwritten.
- *
- * Return:  -1  Error, failed to create the file
- *	     n  Success, this is the file descriptor
- */
 static int open_file(const char *pathname)
 {
   int fh;
-  fh=open(pathname, O_RDWR | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
+  int flags = O_RDWR | O_CREAT | O_TRUNC;
+#ifdef O_NOFOLLOW
+  flags |= O_NOFOLLOW;
+#endif
+  fh=open(pathname, flags, S_IRUSR | S_IWUSR);
   if(fh != -1 || errno!=ENOENT)
     return fh;
   mkdir_local_for_file(pathname);
-  return open(pathname, O_RDWR | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
+  return open(pathname, flags, S_IRUSR | S_IWUSR);
 }
 
 /**
@@ -919,14 +971,21 @@ static int undelete_file(ntfs_volume *vol, uint64_t inode)
       }
 
       log_verbose("File has resident data.\n");
-      if (write_data(fd, (const char *)d->data, d->size_data) < d->size_data) {
-	log_error("Write failed\n");
+      if (write_data(fd, (const char *)d->data, d->size_data) != (ssize_t)d->size_data) {
+	int saved_errno = errno;
+	log_error("Write failed: %s\n", strerror(saved_errno));
 	close(fd);
+	unlink(pathname);
+	errno = saved_errno;
 	goto free;
       }
 
       if (close(fd) < 0) {
-	log_error("Close failed\n");
+	int saved_errno = errno;
+	log_error("Close failed: %s\n", strerror(saved_errno));
+	unlink(pathname);
+	errno = saved_errno;
+	goto free;
       }
     } else {
       int i;
@@ -957,9 +1016,12 @@ static int undelete_file(ntfs_volume *vol, uint64_t inode)
 	    (long long)rl[0].length);
 	memset(buffer, 0, bufsize);
 	for (k = 0; k < (uint64_t)rl[0].length * vol->cluster_size; k += bufsize) {
-	  if (write_data(fd, buffer, bufsize) < bufsize) {
-	    log_error("Write failed\n");
+	  if (write_data(fd, buffer, bufsize) != (ssize_t)bufsize) {
+	    int saved_errno = errno;
+	    log_error("Write failed: %s\n", strerror(saved_errno));
 	    close(fd);
+	    unlink(pathname);
+	    errno = saved_errno;
 	    goto free;
 	  }
 	}
@@ -977,9 +1039,12 @@ static int undelete_file(ntfs_volume *vol, uint64_t inode)
 	      (long long)rl[i].length);
 	  memset(buffer, 0, bufsize);
 	  for (k = 0; k < (uint64_t)rl[i].length * vol->cluster_size; k += bufsize) {
-	    if (write_data(fd, buffer, bufsize) < bufsize) {
-	      log_error("Write failed\n");
+	    if (write_data(fd, buffer, bufsize) != (ssize_t)bufsize) {
+	      int saved_errno = errno;
+	      log_error("Write failed: %s\n", strerror(saved_errno));
 	      close(fd);
+	      unlink(pathname);
+	      errno = saved_errno;
 	      goto free;
 	    }
 	    cluster_count++;
@@ -992,9 +1057,12 @@ static int undelete_file(ntfs_volume *vol, uint64_t inode)
 	  log_verbose("File has a sparse section.\n");
 	  memset(buffer, 0, bufsize);
 	  for (k = 0; k < (uint64_t)rl[i].length * vol->cluster_size; k += bufsize) {
-	    if (write_data(fd, buffer, bufsize) < bufsize) {
-	      log_error("Write failed\n");
+	    if (write_data(fd, buffer, bufsize) != (ssize_t)bufsize) {
+	      int saved_errno = errno;
+	      log_error("Write failed: %s\n", strerror(saved_errno));
 	      close(fd);
+	      unlink(pathname);
+	      errno = saved_errno;
 	      goto free;
 	    }
 	  }
@@ -1011,7 +1079,7 @@ static int undelete_file(ntfs_volume *vol, uint64_t inode)
 	  if (utils_cluster_in_use(vol, j) && !opts.optimistic)
 	  {
 	    memset(buffer, 0, bufsize);
-	    if (write_data(fd, buffer, bufsize) < bufsize)
+	    if (write_data(fd, buffer, bufsize) != (ssize_t)bufsize)
 	    {
 	      log_error("Write failed\n");
 	      close(fd);
@@ -1024,11 +1092,15 @@ static int undelete_file(ntfs_volume *vol, uint64_t inode)
 	    if (ntfs_cluster_read(vol, j, 1, buffer) < 1) {
 	      log_error("Read failed\n");
 	      close(fd);
+	      unlink(pathname);
 	      goto free;
 	    }
-	    if (write_data(fd, buffer, bufsize) < bufsize) {
-	      log_error("Write failed\n");
+	    if (write_data(fd, buffer, bufsize) != (ssize_t)bufsize) {
+	      int saved_errno = errno;
+	      log_error("Write failed: %s\n", strerror(saved_errno));
 	      close(fd);
+	      unlink(pathname);
+	      errno = saved_errno;
 	      goto free;
 	    }
 	    cluster_count++;
@@ -1637,7 +1709,15 @@ static void ntfs_undelete_menu_ncurses(const disk_t *disk_car, const partition_t
 	      if((file_info->status&FILE_STATUS_MARKED)!=0)
 	      {
 		if(undelete_file(ls->vol, file_info->st_ino) < 0)
+		{
 		  file_bad++;
+		  if(errno == ENOSPC
+#ifdef EDQUOT
+		     || errno == EDQUOT
+#endif
+		    )
+		    break;
+		}
 		else
 		{
 		  file_info->status^=FILE_STATUS_MARKED;
@@ -1693,7 +1773,15 @@ static void ntfs_undelete_cli(dir_data_t *dir_data, const file_info_t *dir_list)
   {
     const file_info_t *file_info=td_list_entry_const(file_walker, const file_info_t, list);
     if(undelete_file(ls->vol, file_info->st_ino) < 0)
+    {
       file_bad++;
+      if(errno == ENOSPC
+#ifdef EDQUOT
+         || errno == EDQUOT
+#endif
+        )
+        break;
+    }
     else
       file_ok++;
   }

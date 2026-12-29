@@ -91,6 +91,8 @@
 #include "nodisk.h"
 #include "dfxml.h"
 #include "json_out.h"
+#include "guardrails.h"
+#include "partauto.h"
 
 volatile sig_atomic_t need_to_stop=0;
 extern file_enable_t array_file_enable[];
@@ -433,7 +435,7 @@ int main( int argc, char **argv )
       disk_t *disk_car=file_test_availability(argv[i], options.verbose, testdisk_mode);
       if(disk_car==NULL)
       {
-        fprintf(stderr, "\nUnable to open file or device %s: %s\n", argv[i], strerror(errno));
+        td_print_open_error(stderr, argv[i], errno, "photorec-ng");
         delete_list_disk(list_disk);
         free(params.recup_dir);
         return 1;
@@ -491,7 +493,20 @@ int main( int argc, char **argv )
         }
         else if(len>0)
         {
-          params.recup_dir=strdup(argv[i+1]);
+#ifdef HAVE_SYS_STAT_H
+          struct stat out_st;
+          if(stat(argv[i+1], &out_st)==0 && S_ISDIR(out_st.st_mode))
+          {
+            params.recup_dir=(char *)MALLOC(len + 1 + strlen(DEFAULT_RECUP_DIR) + 1);
+            strcpy(params.recup_dir, argv[i+1]);
+            strcat(params.recup_dir, "/");
+            strcat(params.recup_dir, DEFAULT_RECUP_DIR);
+          }
+          else
+#endif
+          {
+            params.recup_dir=strdup(argv[i+1]);
+          }
         }
       }
       i++;
@@ -510,7 +525,7 @@ int main( int argc, char **argv )
       return 0;
     }
     else if((strcmp(argv[i],"/version")==0) || (strcmp(argv[i],"-version")==0) || (strcmp(argv[i],"--version")==0) ||
-      (strcmp(argv[i],"/v")==0) || (strcmp(argv[i],"-v")==0))
+      (strcmp(argv[i],"/v")==0) || (strcmp(argv[i],"-v")==0) || (strcmp(argv[i],"-V")==0))
     {
       display_version();
       delete_list_disk(list_disk);
@@ -631,7 +646,7 @@ int main( int argc, char **argv )
 	/*@ assert disk_car == \null || valid_disk(disk_car); */
         if(disk_car==NULL)
         {
-          fprintf(stderr, "\nUnable to open file or device %s: %s\n", params.cmd_device, strerror(errno));
+          td_print_open_error(stderr, params.cmd_device, errno, "photorec-ng");
 	  delete_list_disk(list_disk);
 	  free(params.recup_dir);
 	  return 1;
@@ -653,7 +668,7 @@ int main( int argc, char **argv )
       /*@ assert  valid_disk(disk_car); */
       if(disk_car==NULL)
       {
-        fprintf(stderr, "\nUnable to open file or device %s: %s\n", argv[i], strerror(errno));
+        td_print_open_error(stderr, argv[i], errno, "photorec-ng");
 	delete_list_disk(list_disk);
 	free(params.recup_dir);
 	return 1;
@@ -718,13 +733,63 @@ int main( int argc, char **argv )
     {
       if(list_disk==NULL)
         list_disk=hd_parse(list_disk, options.verbose, testdisk_mode);
-      hd_update_all_geometry(list_disk, options.verbose);
-      for(element_disk=list_disk; element_disk!=NULL; element_disk=element_disk->next)
+      if(list_disk==NULL)
       {
-        if(element_disk->disk->description!=NULL)
-          printf("%s\n", element_disk->disk->description(element_disk->disk));
+        printf("No disk detected.\n");
+#if defined(HAVE_GETEUID) && !defined(__CYGWIN__) && !defined(__MINGW32__) && !defined(DJGPP)
+        if(geteuid()!=0)
+          printf("You need to be root to list physical disks (try: sudo photorec-ng --list).\n");
+#if defined(__APPLE__)
+        else
+          printf("macOS Full Disk Access may be blocking raw disks.\n"
+                 "Enable your Terminal app in System Settings -> Privacy & Security -> Full Disk Access,\n"
+                 "quit (Cmd+Q) and reopen Terminal, then run 'sudo photorec-ng --doctor'.\n");
+#endif
+#endif
+        res = 1;
       }
-      delete_list_disk(list_disk);
+      else
+      {
+        for(element_disk=list_disk; element_disk!=NULL; element_disk=element_disk->next)
+          element_disk->disk=new_diskcache(element_disk->disk, testdisk_mode);
+        hd_update_all_geometry(list_disk, options.verbose);
+        for(element_disk=list_disk; element_disk!=NULL; element_disk=element_disk->next)
+        {
+          disk_t *disk = element_disk->disk;
+          list_part_t *list_part = NULL;
+          list_part_t *el_part;
+          const unsigned int ss = (disk->sector_size > 0) ? disk->sector_size : DEFAULT_SECTOR_SIZE;
+          if(disk->description!=NULL)
+            printf("%s\n", disk->description(disk));
+          autodetect_arch(disk, NULL);
+          if(disk->arch != NULL)
+          {
+            printf("Partition table type: %s\n", disk->arch->part_name ? disk->arch->part_name : "Unknown");
+            if(disk->arch->read_part != NULL)
+              list_part = disk->arch->read_part(disk, options.verbose, 0);
+          }
+          for(el_part = list_part; el_part != NULL; el_part = el_part->next)
+          {
+            const partition_t *p = el_part->part;
+            const char *tname = (p->arch != NULL && p->arch->get_partition_typename != NULL)
+                                ? p->arch->get_partition_typename(p) : NULL;
+            printf("  %2u %-16s %10llu %10llu %10llu",
+                   p->order,
+                   tname ? tname : "Unknown",
+                   (unsigned long long)(p->part_offset / ss),
+                   (unsigned long long)((p->part_offset + p->part_size) / ss),
+                   (unsigned long long)(p->part_size / ss));
+            if(p->partname[0] != '\0')
+              printf(" [%s]", p->partname);
+            else if(p->fsname[0] != '\0')
+              printf(" [%s]", p->fsname);
+            printf("\n");
+          }
+          part_free_list(list_part);
+          printf("\n");
+        }
+        delete_list_disk(list_disk);
+      }
     }
     free(params.recup_dir);
     log_close();
@@ -795,8 +860,11 @@ int main( int argc, char **argv )
       end_ncurses();
       printf("\nPhotoRec-NG will try to restart itself using the sudo command to get\n");
       printf("root (superuser) privileges.\n\n");
-      run_sudo(argc, argv, create_log);
-      return 0;
+      run_sudo(argc, argv, -1);
+      delete_list_disk(list_disk);
+      free(params.recup_dir);
+      log_close();
+      return 1;
     }
     else if(root_action == 2)
     {
@@ -936,6 +1004,12 @@ int main( int argc, char **argv )
     printf("root (superuser) privileges.\n");
     printf("\n");
     run_sudo(argc, argv, create_log);
+    delete_list_disk(list_disk);
+    free(params.recup_dir);
+#ifdef ENABLE_DFXML
+    xml_clear_command_line();
+#endif
+    return 1;
   }
 #endif
 #ifndef DISABLED_FOR_FRAMAC
@@ -945,5 +1019,5 @@ int main( int argc, char **argv )
 #ifdef ENABLE_DFXML
   xml_clear_command_line();
 #endif
-  return syntax_err ? 1 : 0;
+  return (syntax_err || params.exit_status != 0) ? 1 : 0;
 }

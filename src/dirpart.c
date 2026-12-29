@@ -381,6 +381,7 @@ dir_partition_t dir_partition(disk_t *disk, const partition_t *partition, const 
 	  char resolved_dir[4096];
 	  if(td_is_same_device_dest(disk, ".", resolved_dir, sizeof(resolved_dir)) && !td_get_allow_same_device())
 	  {
+	    td_set_filecopy_refused(1);
 	    log_warning("Refusing filecopy to '%s' on the same physical device as source '%s' (pass --allow-same-device to override).\n",
 		resolved_dir[0] ? resolved_dir : ".", disk->device ? disk->device : "");
 	    fprintf(stderr, "Error: Destination '%s' is on the same physical device as source '%s'.\n"

@@ -413,6 +413,10 @@ void ask_location(char *dst_directory, const unsigned int dst_size, const char *
           quit=ASK_LOCATION_WAITKEY;
           switch(command)
           {
+            case ERR:
+              dst_directory[0]='\0';
+              quit=ASK_LOCATION_QUIT;
+              break;
             case 'y':
             case 'Y':
             case 'c':
