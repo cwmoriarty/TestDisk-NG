@@ -1,0 +1,112 @@
+# TestDisk-NG and PhotoRec-NG
+
+[![Build and Release](https://github.com/cwmoriarty/TestDisk-NG/actions/workflows/build.yml/badge.svg)](https://github.com/cwmoriarty/TestDisk-NG/actions/workflows/build.yml)
+[![Release](https://img.shields.io/github/v/release/cwmoriarty/TestDisk-NG?label=release)](https://github.com/cwmoriarty/TestDisk-NG/releases/latest)
+[![License: GPL v2+](https://img.shields.io/badge/License-GPL_v2%2B-blue.svg)](COPYING)
+
+Recover lost partitions, browse damaged drives, and carve deleted files from the terminal on **macOS** and **Linux**, with automatic undo snapshots before any disk write.
+
+**Homepage:** [https://cwmoriarty.github.io/TestDisk-NG/](https://cwmoriarty.github.io/TestDisk-NG/) · [Live Sample Dossier](https://cwmoriarty.github.io/TestDisk-NG/sample-dossier.html)
+
+Built on Christophe Grenier's TestDisk/PhotoRec foundation, with an updated terminal UI, automatic safety rollback (`--undo`), S.M.A.R.T. health checks, bad-sector timeouts, and built-in Apple and Linux filesystem browsing via [apple-explorer](https://github.com/cwmoriarty/apple-explorer) and [legacyfs](https://github.com/cwmoriarty/legacyfs).
+
+## Quick Start
+
+### Homebrew (macOS and Linux)
+```bash
+brew install cwmoriarty/tap/testdisk-ng
+```
+
+> [!NOTE]
+> If Homebrew says `Refusing to load formula ... from untrusted tap`, trust the tap once, then install again:
+> ```bash
+> brew trust cwmoriarty/tap
+> ```
+
+### Prebuilt Binaries
+Download the archive for macOS (`arm64`) or Linux (`x86_64`) from [Releases](https://github.com/cwmoriarty/TestDisk-NG/releases/latest):
+```bash
+tar -xzf testdisk-ng-v7.12.0-ng-macos-arm64.tar.gz
+sudo ./bin/testdisk-ng
+```
+
+### Everyday Recovery Steps
+1. Run `testdisk-ng --doctor` first to check permissions, macOS Full Disk Access, and available disk space.
+2. Run `sudo testdisk-ng` (or `sudo photorec-ng` for raw file carving).
+3. Select your drive or disk image and scan partitions.
+4. Press **`[P]` List Files** to browse folders and **`[C]` Copy** to copy files to a safe destination.
+5. Before TestDisk-NG writes any partition table change, it automatically saves a portable CRC32-verified backup snapshot (`testdisk_undo_disk2_<timestamp>.bin`, `TDUNDO02` format) that you can restore with `--undo`.
+
+## What It Recovers
+
+- **Apple Drives & Time Machine (`apple-explorer` v0.4.4):** Browse and copy files from Classic HFS, HFS+/HFSX (including `Backups.backupdb` and Alternate Volume Header recovery), and APFS volumes (with cached OMAP/B-tree lookups, `/Snapshots` and `/Backups` timelines, stream-backed `decmpfs`, and LZFSE decompression).
+- **Linux, BSD, Flash & Pool Drives (`legacyfs` v0.7.1):** Browse and copy files from `Bcachefs`, `F2FS`, `OpenZFS` (with Zstd and RAID-Z2 Q-parity), multi-device `Btrfs` pools, `XFS`, `ReiserFS`, `UFS/UFS2`, `JFS`, `UDF`, `SquashFS`, `EROFS`, `ISO9660`, `CramFS`, `ROMFS`, `Minix`, and `SysV` partitions.
+- **Standard Partitions, Fast Carving & Forensic Reports:** `ext2/3/4`, `FAT`, `exFAT`, `NTFS`, multi-core partition Quick Search, plus multi-core `photorec-ng` carving across 355+ file families (420+ extensions including `.dng`, `.cr2`, `.cr3`, `.braw`, `.avif`, `.jxl`, `.ivf`, `.zst`, `.lz4`, ZIP64, and PDF 2.0) with `libjpeg-turbo` JPEG validation on macOS and Linux, GNU `ddrescue` `--mapfile` support, and automatic session-resume dossier merging. Every recovery run writes an offline HTML recovery dossier (`recovery_report.html` with EXIF camera/dimensions, clickable disk heatmap, duplicate cluster cleanup script, and sandboxed preview), `recovery_manifest.json`, and `SHA256SUMS.txt` checksums (disable with `--no-report`).
+- **Built-In Safety Guardrails:** Same-physical-device destination blocking (including macOS APFS containers and Linux LVM/Btrfs) and upfront destination free-space checks across both `testdisk-ng` and `photorec-ng`, on-screen failing-drive I/O warnings with `ddrescue` pause/abort prompts, SSD/TRIM advisories, and automatic zero-file root-cause diagnosis for LUKS, BitLocker, FileVault/APFS, high-entropy ciphertext, and trimmed/zeroed media.
+
+## Common Commands
+
+```bash
+# Check permissions, Full Disk Access, and free space
+testdisk-ng --doctor
+
+# Start interactive recovery
+sudo testdisk-ng
+
+# List disks and partitions or run a headless partition scan as JSON
+sudo testdisk-ng --list
+sudo testdisk-ng --json --list
+testdisk-ng --json --cmd disk.img analyze,search
+
+# Carve only photos & RAW files into a chosen folder with dedup and date sorting
+sudo photorec-ng --only photos,raw -o ./recovered --dedup --organize --case-id CASE-01 --examiner "Your Name"
+
+# Skip bad/unrescued sectors using a GNU ddrescue mapfile
+photorec-ng --mapfile disk.map --dedup -o ./recovered disk.img
+
+# Identify file types in a folder as JSON
+fidentify --json --check ./recovered/
+
+# Save a manual safety snapshot before making changes
+sudo testdisk-ng --snapshot /dev/rdisk2 "Pre-repair backup"
+
+# Roll back a partition table write from a saved snapshot
+sudo testdisk-ng --undo testdisk_undo_disk2_<timestamp>.bin /dev/rdisk2
+
+# Copy files non-interactively from a disk image
+testdisk-ng --log --cmd disk.img advanced,list,recursive,filecopy,quit,quit
+```
+
+<details>
+<summary>Build from Source</summary>
+
+Install build tools first:
+- **macOS:** `brew install autoconf automake pkgconf jpeg-turbo`
+- **Ubuntu/Debian:** `sudo apt-get install -y autoconf automake pkg-config libncurses-dev libncursesw5-dev uuid-dev zlib1g-dev libjpeg-dev libext2fs-dev`
+- **Fedora/RHEL:** `sudo dnf install -y autoconf automake pkgconf ncurses-devel libuuid-devel zlib-devel libjpeg-turbo-devel e2fsprogs-devel`
+
+Compile and install:
+```bash
+git clone https://github.com/cwmoriarty/TestDisk-NG.git
+cd TestDisk-NG
+./autogen.sh
+./configure --without-ewf --without-ntfs3g --disable-qt
+make -j$(nproc 2>/dev/null || sysctl -n hw.ncpu)
+sudo make install
+```
+
+</details>
+
+## Limitations
+
+Software recovery cannot work around physical or cryptographic data erasure:
+- **Full-disk encryption:** FileVault (APFS), BitLocker, and LUKS encrypt sectors at rest. Unlock or decrypt the volume before scanning; raw carving cannot recover ciphertext without keys.
+- **SSD TRIM:** Deleting files on modern internal NVMe/SATA SSDs with TRIM enabled typically zeroes blocks quickly. Unmount and image the drive immediately if recovery is needed.
+- **Fragmented files:** Signature carving (`photorec-ng`) works best on contiguous files (such as SD cards and external drives). Severely fragmented large files may recover only partially if filesystem metadata is gone.
+- **Failing hardware:** If a drive clicks, disconnects, or hangs on reads, image it first with GNU `ddrescue` (then pass `--mapfile` to `photorec-ng`), or send it to a hardware recovery lab.
+
+## License & Notices
+
+GNU General Public License v2 or later (`GPL-2.0-or-later`). Vendored `legacyfs` and `apple-explorer` libraries are MIT-licensed; see [COPYING](COPYING), [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt), and [SECURITY.md](SECURITY.md).
+
+TestDisk-NG is an independent fork of CGSecurity's TestDisk/PhotoRec and is not affiliated with CGSecurity. Provided "AS IS" without warranty; always work from a disk image when possible and never write recovered files back to the source drive.

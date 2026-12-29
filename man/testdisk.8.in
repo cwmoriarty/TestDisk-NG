@@ -1,0 +1,99 @@
+.\" May be distributed under the GNU General Public License
+.TH TESTDISK-NG 8 "@TESTDISKDATE@" "Administration Tools"
+.SH NAME
+testdisk-ng \- Scan and repair disk partitions
+.SH SYNOPSIS
+.B testdisk-ng
+.RI [ --log ]
+.RI [ --debug ]
+.RI [ --dump ]
+.RI [ --json ]
+.RI [ device | image.dd | image.e01 ]
+.sp
+.B testdisk-ng --list
+.RI [ --log ]
+.RI [ --json ]
+.RI [ device | image.dd | image.e01 ]
+.sp
+.B testdisk-ng --doctor
+.RI [ --json ]
+.sp
+.B testdisk-ng --snapshot
+.I device
+.RI [ description ]
+.sp
+.B testdisk-ng --auto-snapshot
+.RI [ --log ]
+.RI [ --handoff-report
+.IR path ]
+.I device
+.sp
+.B testdisk-ng --undo
+.I file.bin
+.RI [ device ]
+.RI [ --yes ]
+.sp
+.B testdisk-ng --version
+.SH DESCRIPTION
+\fBTestDisk-NG\fP checks and recovers lost partitions and browses damaged filesystems read-only.
+It supports MBR, EFI GPT, Apple Partition Map, Sun, Xbox, and BSD disklabels, plus
+read-only file browsing and extraction across APFS, HFS, HFS+/HFSX (via apple-explorer),
+Btrfs, OpenZFS, Bcachefs, F2FS, XFS, ReiserFS, UFS/UFS2, JFS, UDF, SquashFS, EROFS,
+ISO9660, CramFS, ROMFS, Minix, SysV (via legacyfs), ext2/ext3/ext4, FAT12/16/32, exFAT, and NTFS.
+.PP
+Legacy \fB/flag\fP and \fB\-flag\fP forms remain supported alongside standard \fB\-\-flag\fP options.
+.SH OPTIONS
+.TP
+.B \-\-log, /log
+create a testdisk.log file
+.TP
+.B \-\-debug, /debug
+add debug information
+.TP
+.B \-\-dump, /dump
+dump raw sectors
+.TP
+.B \-\-list, \-l, /list
+display current disks and partitions
+.TP
+.B \-\-doctor
+run permissions, macOS Full Disk Access, and free-space diagnostics
+.TP
+.B \-\-json
+output machine-readable JSON (defaults to \-\-list when no \-\-cmd is given; also supports \-\-cmd analyze,search)
+.TP
+.B \-\-snapshot \fIdevice\fP [\fIdescription\fP]
+capture a CRC32-verified TDUNDO02 safety rollback journal of critical MBR/GPT sectors
+.TP
+.B \-\-auto-snapshot
+capture a pre-recovery rollback journal and continue the session
+.TP
+.B \-\-undo \fIfile.bin\fP [\fIdevice\fP] [\-\-yes]
+restore partition table sectors from a saved rollback journal (supports TDUNDO02 and legacy TDUNDO01)
+.TP
+.B \-\-handoff-report \fIpath\fP
+record a diagnostic report path in testdisk.log
+.TP
+.B \-\-allow-same-device
+allow copying recovered files onto the same physical disk as the source
+.TP
+.B \-\-cmd \fIdevice\fP \fIcommands\fP
+run scripted non-interactive recovery commands
+.TP
+.B \-\-version, /version
+print version and compiled library details
+.TP
+.B \-\-help, \-h
+print usage summary
+.SH SEE ALSO
+.BR fdisk (8),
+.BR photorec-ng (8),
+.BR fidentify (8).
+.SH AUTHOR
+TestDisk-NG @VERSION@, Data Recovery Utility, @TESTDISKDATE@
+.br
+Christophe GRENIER <grenier@cgsecurity.org>
+.br
+https://www.cgsecurity.org
+.br
+Christopher W Moriarty <oss@cwmoriarty.com>

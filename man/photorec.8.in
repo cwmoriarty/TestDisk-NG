@@ -1,0 +1,96 @@
+.\" May be distributed under the GNU General Public License
+.TH PHOTOREC-NG 8 "@TESTDISKDATE@" "Administration Tools"
+.SH NAME
+photorec-ng \- Recover lost files from harddisk, digital camera and cdrom
+.SH SYNOPSIS
+.B photorec-ng
+.RI [ --log ]
+.RI [ --debug ]
+.RI [ -o
+.IR recup_dir ]
+.RI [ --only
+.IR list ]
+.RI [ --dedup ]
+.RI [ --organize ]
+.RI [ --no-report ]
+.RI [ --mapfile
+.IR file.map ]
+.RI [ --list ]
+.RI [ --doctor ]
+.RI [ --json ]
+.RI [ device | image.dd | image.e01 ]
+.sp
+.B photorec-ng --version
+.SH DESCRIPTION
+\fBPhotoRec-NG\fP is file data recovery software designed to recover lost files including photos, camera RAW images (DNG, CR2, CR3, ARW, NEF, ORF, RW2), video, documents, and archives from hard disks, SSDs, memory cards, and disk images.
+PhotoRec-NG ignores the filesystem and scans the underlying blocks read-only, so it works even if the filesystem is damaged or formatted.
+.PP
+Each recovery session automatically writes an offline HTML recovery dossier (\fIrecovery_report.html\fP), a JSON inventory (\fIrecovery_manifest.json\fP), and a SHA-256 verification file (\fISHA256SUMS.txt\fP) into the recovery folder unless \fB\-\-no-report\fP is set.
+Legacy \fB/flag\fP and \fB\-flag\fP forms remain supported alongside standard \fB\-\-flag\fP options.
+.SH OPTIONS
+.TP
+.B \-o, \-\-output, /d \fIrecup_dir\fP
+set destination directory prefix for recovered files
+.TP
+.B \-\-only, \-\-ext \fIlist\fP
+carve only listed comma-separated extensions or presets (\fBphotos\fP, \fBraw\fP, \fBvideos\fP, \fBaudio\fP, \fBdocs\fP, \fBarchives\fP)
+.TP
+.B \-\-dedup
+remove exact SHA-256 duplicate files during recovery
+.TP
+.B \-\-organize
+sort recovered files into category and YYYY-MM folders
+.TP
+.B \-\-no-report
+skip SHA-256 hashing and HTML/JSON dossier generation
+.TP
+.B \-\-mapfile \fIpath\fP
+skip bad or unrescued ranges recorded in a GNU ddrescue mapfile
+.TP
+.B \-\-allow-same-device
+allow non-interactive recovery to a destination on the same physical disk as the source
+.TP
+.B \-\-case-id \fIid\fP
+embed a case identifier in the recovery dossier and manifest
+.TP
+.B \-\-examiner \fIname\fP
+embed an examiner name in the recovery dossier and manifest
+.TP
+.B \-\-notes \fItext\fP
+embed case notes in the recovery dossier and manifest
+.TP
+.B \-\-list, \-l, /list
+display current disks and partitions
+.TP
+.B \-\-doctor
+run permissions, macOS Full Disk Access, and destination free-space diagnostics
+.TP
+.B \-\-json
+output machine-readable JSON (defaults to \-\-list when no \-\-cmd is given)
+.TP
+.B \-\-log, /log
+create a photorec.log file
+.TP
+.B \-\-debug, /debug
+add debug information
+.TP
+.B \-\-cmd \fIdevice\fP \fIcommands\fP
+run scripted non-interactive carving commands
+.TP
+.B \-\-version, /version
+print version and compiled library details
+.TP
+.B \-\-help, \-h
+print usage summary
+.SH SEE ALSO
+.BR testdisk-ng (8),
+.BR fidentify (8),
+.BR fdisk (8).
+.SH AUTHOR
+PhotoRec-NG @VERSION@, Data Recovery Utility, @TESTDISKDATE@
+.br
+Christophe GRENIER <grenier@cgsecurity.org>
+.br
+https://www.cgsecurity.org
+.br
+Christopher W Moriarty <oss@cwmoriarty.com>

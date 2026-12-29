@@ -1,0 +1,125 @@
+TestDisk-NG Third-Party Licenses & Legal Notices
+================================================
+
+1. License & Upstream Attribution
+---------------------------------
+TestDisk-NG (including testdisk-ng, photorec-ng, and fidentify) is licensed
+under the GNU General Public License, version 2 or (at your option) any later
+version (GPL-2.0-or-later). See the accompanying COPYING file for the full text
+of the GNU General Public License v2.
+
+TestDisk-NG is an independent fork and modernization of upstream TestDisk and
+PhotoRec, originally created and copyrighted by Christophe Grenier and
+contributors (CGSecurity, https://www.cgsecurity.org).
+
+2. Non-Affiliation & Warranty Disclaimer
+----------------------------------------
+TestDisk-NG is an independent open-source project maintained by Christopher W
+Moriarty (https://github.com/cwmoriarty/TestDisk-NG). It is not affiliated with,
+endorsed by, or sponsored by CGSecurity, Apple Inc., Microsoft Corporation,
+Canonical Ltd., or any hardware or camera manufacturer. All product names,
+trademarks, and filesystem names are the property of their respective owners.
+
+THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, OR NON-INFRINGEMENT. DATA RECOVERY INVOLVES
+INHERENT RISK TO STORAGE MEDIA. ALWAYS WORK ON A SECTOR-BY-SECTOR DISK IMAGE
+(FOR EXAMPLE VIA GNU DDRESCUE) WHENEVER POSSIBLE, AND NEVER WRITE RECOVERED
+FILES BACK TO THE SOURCE DRIVE.
+
+3. Vendored MIT-Licensed Components
+-----------------------------------
+The following vendored C libraries are statically compiled into TestDisk-NG
+under the MIT License. Their full copyright and permission notices are
+reproduced verbatim below.
+
+------------------------------------------------------------------------
+Component: legacyfs (third_party/legacyfs)
+Repository: https://github.com/cwmoriarty/legacyfs
+------------------------------------------------------------------------
+MIT License
+
+Copyright (c) 2026 Christopher W Moriarty
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------
+Component: apple-explorer (third_party/apple_explorer)
+Repository: https://github.com/cwmoriarty/apple-explorer
+------------------------------------------------------------------------
+MIT License
+
+Copyright (c) 2026 Chris Moriarty
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+4. Statically Linked Third-Party Libraries (macOS Release Binaries)
+-------------------------------------------------------------------
+Standalone macOS release builds of photorec-ng and fidentify statically link
+libjpeg-turbo (https://libjpeg-turbo.org/) for JPEG bitstream validation.
+libjpeg-turbo is distributed under the IJG (Independent JPEG Group) License,
+the Modified (3-clause) BSD License, and the zlib License.
+
+This software is based in part on the work of the Independent JPEG Group.
+
+------------------------------------------------------------------------
+Component: libjpeg-turbo (BSD-3-Clause portions)
+------------------------------------------------------------------------
+Copyright (C) 2009-2026 D. R. Commander. All Rights Reserved.
+Copyright (C) 2015 Viktor Szathmary. All Rights Reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+- Redistributions of source code must retain the above copyright notice,
+  this list of conditions and the following disclaimer.
+- Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+- Neither the name of the libjpeg-turbo Project nor the names of its
+  contributors may be used to endorse or promote products derived from this
+  software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS",
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO THE
+IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.

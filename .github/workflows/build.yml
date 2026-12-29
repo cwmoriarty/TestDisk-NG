@@ -1,0 +1,225 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            name: macOS Apple Silicon (arm64)
+            asset_os: macos
+            asset_arch: arm64
+          - os: ubuntu-latest
+            name: Linux (x86_64)
+            asset_os: linux
+            asset_arch: x86_64
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+
+      - name: Install Dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake pkg-config \
+                                  libncurses-dev libncursesw5-dev uuid-dev zlib1g-dev libjpeg-dev libext2fs-dev \
+                                  e2fsprogs xfsprogs btrfs-progs f2fs-tools udftools \
+                                  squashfs-tools erofs-utils xorriso dosfstools exfatprogs \
+                                  zstd lz4 bzip2 gzip
+
+      - name: Install Dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install autoconf automake pkgconf jpeg-turbo zstd lz4
+
+      - name: Configure and Build
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: |
+          ./autogen.sh
+          EXTRA_CONF=""
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            JPEG_PREFIX="$(brew --prefix jpeg-turbo)"
+            EXTRA_CONF="--with-jpeg-lib=${JPEG_PREFIX}/lib --with-jpeg-includes=${JPEG_PREFIX}/include"
+          fi
+          ./configure --without-ewf --without-ntfs3g --disable-qt $EXTRA_CONF
+          NCPU=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+          make -j"$NCPU"
+
+      - name: Verify Standalone macOS Linkage
+        if: runner.os == 'macOS'
+        run: |
+          for bin in src/testdisk-ng src/photorec-ng src/fidentify; do
+            otool -L "$bin"
+            if otool -L "$bin" | tail -n +2 | grep -qE '/opt/homebrew|/usr/local'; then
+              echo "ERROR: $bin links a non-system dynamic library"
+              exit 1
+            fi
+          done
+
+      - name: Verify Built Binaries
+        run: |
+          ./src/testdisk-ng --version
+          ./src/testdisk-ng --help
+          ./src/photorec-ng --version
+          ./src/photorec-ng --version | grep -q 'libjpeg:'
+          if ./src/photorec-ng --version | grep -q 'libjpeg: none'; then
+            echo "ERROR: photorec-ng built without libjpeg validation"
+            exit 1
+          fi
+          ./src/fidentify --version
+
+      - name: Run Integration Tests
+        run: |
+          chmod +x tests/test_recovery_and_rollback.sh tests/test_corrupted_fuzz.sh tests/test_regressions.sh tests/test_real_fs_corpus.sh tests/test_real_carve_corpus.sh
+          make check VERBOSE=1
+
+      - name: Verify Homebrew Formula Build and Test (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          ruby -c Formula/testdisk-ng.rb
+          brew tap-new --no-git local/verify
+          cp Formula/testdisk-ng.rb "$(brew --repository local/verify)/Formula/testdisk-ng.rb"
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install --HEAD --build-from-source local/verify/testdisk-ng
+          for bin in testdisk-ng photorec-ng fidentify; do
+            BIN_PATH="$(brew --prefix)/bin/$bin"
+            otool -L "$BIN_PATH"
+            if otool -L "$BIN_PATH" | tail -n +2 | grep -qE '/opt/homebrew|/usr/local'; then
+              echo "ERROR: Homebrew $bin links a non-system dynamic library"
+              exit 1
+            fi
+          done
+          brew test local/verify/testdisk-ng
+          ls -la "$(brew --prefix)/share/man/man8/"*testdisk* "$(brew --prefix)/share/man/man8/"*photorec* "$(brew --prefix)/share/man/man8/"*fidentify*
+          brew uninstall testdisk-ng
+          brew untap local/verify
+
+      - name: Package Release Archive
+        run: |
+          VERSION_TAG="v7.12.0-ng"
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            VERSION_TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          TAR_NAME="testdisk-ng-${VERSION_TAG}-${{ matrix.asset_os }}-${{ matrix.asset_arch }}.tar.gz"
+          mkdir -p dist/bin dist/share/man/man8
+          cp src/testdisk-ng dist/bin/
+          cp src/photorec-ng dist/bin/
+          cp src/fidentify dist/bin/
+          cp man/testdisk.8 dist/share/man/man8/testdisk-ng.8
+          cp man/photorec.8 dist/share/man/man8/photorec-ng.8
+          cp man/fidentify.8 dist/share/man/man8/fidentify.8
+          cp COPYING THIRD_PARTY_LICENSES.txt SECURITY.md dist/
+          cp AUTHORS ChangeLog NEWS README.md dist/ 2>/dev/null || true
+          tar -czvf "$TAR_NAME" -C dist .
+          shasum -a 256 "$TAR_NAME" > "${TAR_NAME}.sha256"
+          echo "TAR_NAME=$TAR_NAME" >> $GITHUB_ENV
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: testdisk-ng-${{ matrix.asset_os }}-${{ matrix.asset_arch }}
+          path: |
+            ${{ env.TAR_NAME }}
+            ${{ env.TAR_NAME }}.sha256
+
+  sanitizers:
+    name: ASan & UBSan (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake pkg-config \
+                                  libncurses-dev libncursesw5-dev uuid-dev zlib1g-dev libjpeg-dev libext2fs-dev \
+                                  e2fsprogs xfsprogs btrfs-progs f2fs-tools udftools \
+                                  squashfs-tools erofs-utils xorriso dosfstools exfatprogs \
+                                  zstd lz4 bzip2 gzip
+
+      - name: Configure and Build with ASan & UBSan
+        run: |
+          ./autogen.sh
+          ./configure --without-ewf --without-ntfs3g --disable-qt \
+            CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" \
+            LDFLAGS="-fsanitize=address,undefined"
+          NCPU=$(nproc 2>/dev/null || echo 2)
+          make -j"$NCPU"
+
+      - name: Run Full Test Suite under ASan & UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          chmod +x tests/test_recovery_and_rollback.sh tests/test_corrupted_fuzz.sh tests/test_regressions.sh tests/test_real_fs_corpus.sh tests/test_real_carve_corpus.sh
+          make check VERBOSE=1
+
+  tsan:
+    name: ThreadSanitizer (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake pkg-config \
+                                  libncurses-dev libncursesw5-dev uuid-dev zlib1g-dev libjpeg-dev libext2fs-dev
+
+      - name: Configure and Build with ThreadSanitizer
+        run: |
+          ./autogen.sh
+          ./configure --without-ewf --without-ntfs3g --disable-qt \
+            CFLAGS="-O1 -g -fsanitize=thread -fno-omit-frame-pointer" \
+            LDFLAGS="-fsanitize=thread"
+          NCPU=$(nproc 2>/dev/null || echo 2)
+          make -j"$NCPU"
+
+      - name: Run Multi-Core Tests under ThreadSanitizer
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+        run: |
+          chmod +x tests/test_recovery_and_rollback.sh tests/test_regressions.sh
+          ./tests/test_recovery_and_rollback.sh
+          ./tests/test_regressions.sh
+
+  release:
+    name: Publish GitHub Release
+    needs: [ build, sanitizers, tsan ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Build Artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

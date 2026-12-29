@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Recovery Dossier &mdash; PhotoRec-NG</title>
+<style>
+:root{--bg:#f6f7f9;--card:#ffffff;--ink:#14181f;--muted:#5b6472;--line:#e2e6ec;--accent:#2d6a4f;--accent-h:#23533d;--accent-soft:rgba(45,106,79,0.11);--on-accent:#ffffff;--warn:#9a5b00;--warn-bg:rgba(154,91,0,0.10);--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;}
+@media(prefers-color-scheme:dark){:root:not([data-theme='light']){--bg:#0e1216;--card:#151b22;--ink:#eef2f6;--muted:#9aa5b4;--line:#26303d;--accent:#74c69d;--accent-h:#8fd4b2;--accent-soft:rgba(116,198,157,0.14);--on-accent:#0c1f17;--warn:#f0b45a;--warn-bg:rgba(240,180,90,0.14);}}
+:root[data-theme='dark']{--bg:#0e1216;--card:#151b22;--ink:#eef2f6;--muted:#9aa5b4;--line:#26303d;--accent:#74c69d;--accent-h:#8fd4b2;--accent-soft:rgba(116,198,157,0.14);--on-accent:#0c1f17;--warn:#f0b45a;--warn-bg:rgba(240,180,90,0.14);}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 var(--sans);}
+.wrap{max-width:1320px;margin:0 auto;padding:28px 24px 60px;}
+.head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:16px;padding-bottom:18px;border-bottom:1px solid var(--line);}
+.brand{font:600 12px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--accent);margin-bottom:6px;}
+h1{margin:0 0 6px;font-size:24px;font-weight:700;letter-spacing:-.02em;}
+.meta{color:var(--muted);font-size:12.5px;font-family:var(--mono);}
+.actions{display:flex;gap:8px;flex-wrap:wrap;}
+button,.btn{appearance:none;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:8px 13px;border-radius:6px;font:500 13px/1 var(--sans);cursor:pointer;transition:border-color .15s,background .15s;}
+button:hover{border-color:var(--accent);}button:disabled{opacity:.45;cursor:default;}
+.btn-primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);}
+.btn-primary:hover{background:var(--accent-h);border-color:var(--accent-h);}
+.case-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px 18px;margin-top:16px;padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:var(--card);font-size:13px;}
+.case-k{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-family:var(--mono);}
+.case-v{font-weight:600;margin-top:2px;word-break:break-word;}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px;margin:18px 0;}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px;}
+.kpi-label{font-size:12px;color:var(--muted);margin-bottom:4px;}
+.kpi-val{font-size:22px;font-weight:700;letter-spacing:-.02em;}
+.kpi-sub{font-size:12px;color:var(--muted);font-family:var(--mono);margin-top:2px;}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:18px;margin-bottom:18px;}
+.card-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;}
+.card h2{margin:0;font-size:15px;font-weight:600;}
+.bar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--line);margin-bottom:14px;}
+.bar span{display:block;height:100%;}
+.cats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;}
+.cat-item{display:flex;align-items:center;gap:8px;font-size:13px;}
+.dot{width:10px;height:10px;border-radius:50%;flex:none;}
+.hmap{display:flex;align-items:flex-end;gap:1px;height:44px;padding:4px 0;}
+.hcell{flex:1;min-width:2px;height:100%;display:flex;align-items:flex-end;cursor:pointer;border-radius:2px;background:var(--bg);}
+.hcell:hover{outline:1px solid var(--accent);}.hcell.active{outline:2px solid var(--accent);}
+.hcell i{display:block;width:100%;border-radius:1px;}
+.hmap-foot{display:flex;justify-content:space-between;font:11.5px var(--mono);color:var(--muted);margin-top:4px;}
+.toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:10px;}
+.search{flex:1;min-width:220px;padding:8px 12px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:13px var(--sans);}
+.search:focus{outline:2px solid var(--accent);outline-offset:-1px;}
+select.sel{padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);font:12.5px var(--sans);}
+.chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
+.chip{padding:5px 11px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:12px;cursor:pointer;}
+.chip.active{background:var(--accent);border-color:var(--accent);color:var(--on-accent);}
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:var(--card);}
+table{width:100%;border-collapse:collapse;font-size:13px;}
+th,td{padding:8px 11px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap;}
+th{font-size:12px;color:var(--muted);font-weight:600;cursor:pointer;user-select:none;background:var(--bg);}
+th:hover{color:var(--ink);}tr:last-child td{border-bottom:none;}
+a.file-link{color:var(--accent);text-decoration:none;font-family:var(--mono);font-size:12.5px;}
+a.file-link:hover{text-decoration:underline;}
+.tag{display:inline-block;padding:2px 7px;border-radius:4px;font:600 11px/1.4 var(--mono);background:var(--accent-soft);color:var(--accent);}
+.tag-warn{background:var(--warn-bg);color:var(--warn);}
+.hash{font:12px var(--mono);color:var(--muted);cursor:pointer;}
+.hash:hover{color:var(--accent);}
+.prev-btn{padding:2px 7px;font-size:11px;border-radius:4px;margin-left:6px;}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px;}
+.thumb{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--card);display:flex;flex-direction:column;}
+.thumb img{width:100%;height:145px;object-fit:cover;background:var(--bg);cursor:pointer;}
+.thumb-media{height:145px;display:flex;flex-direction:column;align-items:center;justify-content:center;background:var(--bg);cursor:pointer;font-family:var(--mono);color:var(--accent);font-weight:700;gap:6px;}
+.thumb-cap{padding:8px 10px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);}
+.thumb-sub{padding:0 10px 8px;font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.cluster{border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:10px;background:var(--bg);}
+.cluster-h{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;font:600 12.5px var(--mono);margin-bottom:8px;}
+.cluster ul{margin:0;padding-left:18px;font:12.5px/1.6 var(--mono);}
+.pager{display:flex;justify-content:space-between;align-items:center;margin-top:12px;font-size:13px;color:var(--muted);}
+.custody{margin-top:20px;padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:var(--card);font-size:12.5px;color:var(--muted);}
+.custody code{font-family:var(--mono);color:var(--ink);background:var(--bg);padding:2px 6px;border-radius:4px;}
+#lb{position:fixed;inset:0;background:rgba(8,12,16,.90);display:none;flex-direction:column;align-items:center;justify-content:center;padding:24px;z-index:50;gap:12px;}
+#lb.open{display:flex;}#lb-body{max-width:92vw;max-height:78vh;display:flex;align-items:center;justify-content:center;}
+#lb-body img,#lb-body video{max-width:92vw;max-height:78vh;border-radius:6px;background:#000;}
+#lb-body audio{width:min(540px,88vw);}#lb-body iframe{width:min(960px,90vw);height:76vh;border:none;border-radius:6px;background:#fff;}
+#lb-meta{color:#e6edf3;font:12.5px var(--mono);text-align:center;max-width:90vw;}
+@media print{.actions,.toolbar,.pager,#lb,.prev-btn{display:none!important;}body{background:#fff;color:#000;}.card,.kpi,.table-wrap,.custody,.case-grid{border-color:#ccc;box-shadow:none;}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="head"><div>
+<div class="brand">PhotoRec-NG 7.12.0 &middot; Forensic Recovery Dossier</div>
+<h1>Recovered Files Report</h1>
+<div class="meta">sample_sdxc_64gb.img &middot; 2.00 MiB &middot; Block 4096 B &middot; 2026-12-28T23:00:00Z</div>
+</div>
+<div class="actions"><button type="button" id="btn-theme">Theme</button><button type="button" id="btn-csv">Export CSV</button><button type="button" class="btn-primary" onclick="window.print()">Print / Save PDF</button></div></div>
+<div class="case-grid">
+<div><div class="case-k">Case ID</div><div class="case-v">DEMO-2026-042</div></div>
+<div><div class="case-k">Examiner</div><div class="case-v">Recovery Lab</div></div>
+<div><div class="case-k">Notes</div><div class="case-v">Live interactive recovery dossier generated by PhotoRec-NG v7.12.0.</div></div>
+</div>
+<div class="kpis">
+<div class="kpi"><div class="kpi-label">Files Recovered</div><div class="kpi-val">8</div><div class="kpi-sub">7 unique &middot; 1 duplicate</div></div>
+<div class="kpi"><div class="kpi-label">Total Volume</div><div class="kpi-val">43.0 KiB</div><div class="kpi-sub">44019 bytes</div></div>
+<div class="kpi"><div class="kpi-label">Integrity</div><div class="kpi-val">8 verified</div><div class="kpi-sub">0 partial &middot; SHA-256 hashed</div></div>
+<div class="kpi"><div class="kpi-label">Session</div><div class="kpi-val">00:00:00</div><div class="kpi-sub">Dedup OFF &middot; Organized</div></div>
+</div>
+<div class="card"><div class="card-head"><h2>Breakdown by Category</h2></div><div class="bar" id="cat-bar"></div><div class="cats" id="cat-legend"></div></div>
+<div class="card" id="hmap-card"><div class="card-head"><h2>Disk Recovery Map</h2><span class="meta" id="hmap-status">Click any region to filter by sector</span></div><div class="hmap" id="hmap"></div><div class="hmap-foot"><span id="hmap-start"></span><span id="hmap-end"></span></div></div>
+<div class="card">
+<div class="toolbar">
+<input id="q" class="search" type="search" placeholder="Filter by filename, extension, camera, path, or SHA-256...">
+<select id="cam-sel" class="sel" style="display:none"></select>
+<div class="chips" id="status-chips"><button type="button" class="chip active" data-st="ALL">All</button><button type="button" class="chip" data-st="unique">Unique</button><button type="button" class="chip" data-st="dup">Duplicates</button><button type="button" class="chip" data-st="partial">Partial</button></div>
+<div class="chips"><button type="button" class="chip active" id="view-table">Table</button><button type="button" class="chip" id="view-gallery">Gallery</button><button type="button" class="chip" id="view-dups">Duplicates</button></div></div>
+<div class="toolbar"><div class="chips" id="chips"></div><div id="sector-pill"></div></div>
+<div id="results"></div>
+<div class="pager" id="pager"></div>
+</div>
+<div class="custody"><strong>Chain of Custody &amp; Verification:</strong> Run <code>shasum -a 256 -c SHA256SUMS.txt</code> (macOS/BSD) or <code>sha256sum -c SHA256SUMS.txt</code> (Linux) in this directory to verify every recovered file against its recorded SHA-256 digest. Machine-readable inventory: <code>recovery_manifest.json</code>.</div>
+</div>
+<div id="lb"><div id="lb-body"></div><div id="lb-meta"></div><button type="button" onclick="closeLb()">Close (Esc)</button></div>
+<script type="application/json" id="manifest-data">{"tool":"photorec-ng","version":"7.12.0","generated_utc":"2026-12-28T23:00:00Z","case":{"id":"DEMO-2026-042","examiner":"Recovery Lab","notes":"Live interactive recovery dossier generated by PhotoRec-NG v7.12.0."},"device":"sample_sdxc_64gb.img","device_model":"SanDisk Extreme PRO SDXC (Sample)","device_serial":"","device_size_bytes":2097152,"sector_size":512,"partition_offset":0,"partition_size":2097152,"blocksize":4096,"elapsed_sec":0,"throughput_mb_s":0.0,"dedup_enabled":false,"organize_enabled":true,"mapfile":"","summary":{"files_recovered":8,"unique_files":7,"duplicates_found":1,"duplicates_removed":0,"total_bytes":44019,"bytes_saved":0,"corrupted_saved":0},"by_category":{"Photos_RAW":{"label":"RAW Photos","count":1,"bytes":4096},"Photos":{"label":"Photos","count":4,"bytes":36011},"Videos":{"label":"Videos","count":0,"bytes":0},"Audio":{"label":"Audio","count":1,"bytes":2844},"Documents":{"label":"Documents","count":1,"bytes":774},"Archives":{"label":"Archives","count":1,"bytes":294},"Other":{"label":"Other","count":0,"bytes":0}},"by_extension":{"jpg":3,"pdf":1,"png":1,"riff":1,"tif":1,"zip":1},"files":[{"path":"sample-files/Photos/2026-07/f0000128_20260704_142210_EOS_R5.jpg","name":"f0000128_20260704_142210_EOS_R5.jpg","ext":"jpg","cat":"Photos","size":11148,"offset":65536,"sector":128,"time":"2026-07-04 14:22:10","camera":"Canon EOS R5","w":480,"h":300,"sha256":"46b1ec64606d5b02b8222e3a89dd781ff4b03ba7c715856bcd0c00c8288f4d4a","status":"verified","dup":false},{"path":"sample-files/Photos/2026-08/f0000640_20260819_091530.png","name":"f0000640_20260819_091530.png","ext":"png","cat":"Photos","size":1779,"offset":327680,"sector":640,"time":"2026-08-19 09:15:30","w":480,"h":300,"sha256":"1551b6980b7b38190fda2766025a7d11cf93acc7e5d985ae3258a52a0f534376","status":"verified","dup":false},{"path":"sample-files/Documents/f0001280.pdf","name":"f0001280.pdf","ext":"pdf","cat":"Documents","size":774,"offset":655360,"sector":1280,"time":"","sha256":"fbbbaaa2e346f9369b443a61c5bd28a3fa19afe3adb6634411ba0bb5ae326290","status":"verified","dup":false},{"path":"sample-files/Photos_RAW/2026-07/f0002040_20260704_142500_EOS_R5.dng","name":"f0002040_20260704_142500_EOS_R5.dng","ext":"dng","cat":"Photos_RAW","size":4096,"offset":1044480,"sector":2040,"time":"2026-07-04 14:25:00","camera":"Canon EOS R5","w":3200,"h":2133,"sha256":"5639d0986708606bc56f748405020bd3a0bb0bf04d4936394fa6fa3b1cab3964","status":"verified","dup":false},{"path":"sample-files/Audio/f0002048.wav","name":"f0002048.wav","ext":"wav","cat":"Audio","size":2844,"offset":1048576,"sector":2048,"time":"","sha256":"f543276f4d2cdaed501d11353497d465d6f4e031f4b7d1b6d56154ee9818da2e","status":"verified","dup":false},{"path":"sample-files/Photos/2026-08/f0002560_20260811_174502_X_T5.jpg","name":"f0002560_20260811_174502_X_T5.jpg","ext":"jpg","cat":"Photos","size":11936,"offset":1310720,"sector":2560,"time":"2026-08-11 17:45:02","camera":"Fujifilm X-T5","w":480,"h":300,"sha256":"6867df93d126f534184ad01fb9f25a9d59734b4c68efda37ba9e705bf2f0e6b2","status":"verified","dup":false},{"path":"sample-files/Photos/2026-07/f0003072_20260704_142210_EOS_R5.jpg","name":"f0003072_20260704_142210_EOS_R5.jpg","ext":"jpg","cat":"Photos","size":11148,"offset":1572864,"sector":3072,"time":"2026-07-04 14:22:10","camera":"Canon EOS R5","w":480,"h":300,"sha256":"46b1ec64606d5b02b8222e3a89dd781ff4b03ba7c715856bcd0c00c8288f4d4a","status":"verified","dup":true,"dup_of":"sample-files/Photos/2026-07/f0000128_20260704_142210_EOS_R5.jpg"},{"path":"sample-files/Archives/2026-12/f0003584_notes.zip","name":"f0003584_notes.zip","ext":"zip","cat":"Archives","size":294,"offset":1835008,"sector":3584,"time":"2026-12-27T00:11:38Z","sha256":"9c09b4f3a13211080ea821e9dd29482daebea1ed9978c603e85a1f3670b766f5","status":"verified","dup":false}]}</script>
+<script>
+const MANIFEST=JSON.parse(document.getElementById('manifest-data').textContent);
+for(const f of MANIFEST.files){f._s=(f.path+' '+f.ext+' '+f.sha256+' '+(f.camera||'')).toLowerCase();}
+const COLORS={Photos_RAW:'#2d6a4f',Photos:'#40916c',Videos:'#2b6cb0',Audio:'#805ad5',Documents:'#b7791f',Archives:'#c05621',Other:'#718096'};
+const IMG_EXT=new Set(['jpg','jpeg','png','webp','gif','avif','bmp','ico']);
+const VID_EXT=new Set(['mp4','mov','m4v','webm','ogv']);
+const AUD_EXT=new Set(['mp3','wav','m4a','ogg','opus','flac','aac']);
+const DOC_EXT=new Set(['pdf','txt','md','csv','json','xml','html','htm','svg','log']);
+const ACTIVE_EXT=new Set(['html','htm','xhtml','svg','xml']);
+const fmtB=b=>b>=1073741824?(b/1073741824).toFixed(2)+' GiB':b>=1048576?(b/1048576).toFixed(2)+' MiB':b>=1024?(b/1024).toFixed(1)+' KiB':b+' B';
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const encPath=p=>String(p).split('/').map(encodeURIComponent).join('/');
+const canPreview=f=>IMG_EXT.has(f.ext)||VID_EXT.has(f.ext)||AUD_EXT.has(f.ext)||DOC_EXT.has(f.ext);
+const safeLink=(f,cls)=>{const u=esc(encPath(f.path));const extra=ACTIVE_EXT.has(f.ext)?'download':'target="_blank" rel="noopener noreferrer"';return `<a class="${cls}" href="${u}" ${extra}>${esc(f.path)}</a>`;};
+let cat='ALL',stFilter='ALL',camFilter='ALL',secRange=null,secLast=false,q='',sortKey='sector',sortDir=1,view='table',page=0,dupPage=0;const PAGE=200,DUP_PAGE=50;
+document.getElementById('btn-theme').onclick=()=>{const r=document.documentElement;const dark=r.dataset.theme==='dark'||(!r.dataset.theme&&matchMedia('(prefers-color-scheme:dark)').matches);r.dataset.theme=dark?'light':'dark';};
+const bar=document.getElementById('cat-bar'),leg=document.getElementById('cat-legend');
+const totB=Math.max(1,MANIFEST.summary.total_bytes);
+for(const [k,v] of Object.entries(MANIFEST.by_category)){
+  if(!v.count)continue;
+  const pct=(v.bytes*100/totB).toFixed(2);
+  bar.innerHTML+=`<span style="width:${Math.max(0.5,pct)}%;background:${COLORS[k]||'#718096'}" title="${esc(v.label)}: ${v.count} (${fmtB(v.bytes)})"></span>`;
+  leg.innerHTML+=`<div class="cat-item"><span class="dot" style="background:${COLORS[k]||'#718096'}"></span><strong>${esc(v.label)}</strong> <span>${v.count} &middot; ${fmtB(v.bytes)}</span></div>`;
+}
+const camCounts=new Map();for(const f of MANIFEST.files){if(f.camera)camCounts.set(f.camera,(camCounts.get(f.camera)||0)+1);}
+const camSel=document.getElementById('cam-sel'),camKeys=[...camCounts.keys()].sort();
+if(camKeys.length){
+  camSel.style.display='';
+  camSel.innerHTML='<option value="ALL">All Cameras ('+camKeys.length+')</option>'+camKeys.map(c=>`<option value="${esc(c)}">${esc(c)} (${camCounts.get(c)})</option>`).join('');
+  camSel.onchange=()=>{camFilter=camSel.value;page=0;rebuild();};
+}
+(function buildHeatmap(){
+  const hm=document.getElementById('hmap'),card=document.getElementById('hmap-card');
+  if(!MANIFEST.files.length){card.style.display='none';return;}
+  const ss=Math.max(512,MANIFEST.sector_size||512);
+  const pStart=MANIFEST.partition_offset||0;
+  const maxOff=MANIFEST.files.reduce((m,f)=>Math.max(m,(f.offset||0)+(f.size||0)),pStart+ss);
+  const span=Math.max(ss,MANIFEST.partition_size||(maxOff-pStart));
+  const N=160,buckets=Array.from({length:N},()=>({count:0,bytes:0,cats:new Map()}));
+  let maxC=1;
+  for(const f of MANIFEST.files){
+    const rel=Math.max(0,(f.offset||0)-pStart);
+    const bi=Math.min(N-1,Math.floor(rel*N/span));
+    const b=buckets[bi];b.count++;b.bytes+=f.size||0;b.cats.set(f.cat,(b.cats.get(f.cat)||0)+1);
+    if(b.count>maxC)maxC=b.count;
+  }
+  document.getElementById('hmap-start').textContent='Sector '+Math.floor(pStart/ss);
+  document.getElementById('hmap-end').textContent='Sector '+Math.floor((pStart+span)/ss);
+  hm.innerHTML=buckets.map((b,i)=>{
+    const s0=Math.floor((pStart+i*span/N)/ss),s1=Math.floor((pStart+(i+1)*span/N)/ss);
+    let dom='Other',dc=0;for(const [k,v] of b.cats.entries()){if(v>dc){dc=v;dom=k;}}
+    const h=b.count?Math.max(16,Math.round(b.count*100/maxC)):0;
+    return `<div class="hcell" data-i="${i}" data-s0="${s0}" data-s1="${s1}" title="Sectors ${s0}-${s1}: ${b.count} files (${fmtB(b.bytes)})"><i style="height:${h}%;background:${COLORS[dom]||'#718096'}"></i></div>`;
+  }).join('');
+  hm.onclick=e=>{
+    const c=e.target.closest('.hcell');if(!c)return;
+    const s0=+c.dataset.s0,s1=+c.dataset.s1,bi=+c.dataset.i;
+    if(secRange&&secRange[0]===s0&&secRange[1]===s1){secRange=null;secLast=false;}
+    else{secRange=[s0,s1];secLast=(bi===N-1);}
+    hm.querySelectorAll('.hcell').forEach(el=>el.classList.toggle('active',!!secRange&&+el.dataset.i===bi));
+    page=0;rebuild();
+  };
+})();
+const chips=document.getElementById('chips');
+const cats=[['ALL','All ('+MANIFEST.files.length+')'],...Object.entries(MANIFEST.by_category).filter(([,v])=>v.count>0).map(([k,v])=>[k,v.label+' ('+v.count+')'])];
+function drawChips(){chips.innerHTML=cats.map(([k,l])=>`<button type="button" class="chip${cat===k?' active':''}" data-c="${k}">${esc(l)}</button>`).join('');}
+chips.onclick=e=>{const b=e.target.closest('[data-c]');if(!b)return;cat=b.dataset.c;page=0;drawChips();rebuild();};
+document.getElementById('status-chips').onclick=e=>{const b=e.target.closest('[data-st]');if(!b)return;stFilter=b.dataset.st;document.querySelectorAll('#status-chips .chip').forEach(x=>x.classList.toggle('active',x===b));page=0;rebuild();};
+let qTimer=0;document.getElementById('q').oninput=e=>{const val=e.target.value.trim().toLowerCase();clearTimeout(qTimer);qTimer=setTimeout(()=>{q=val;page=0;rebuild();},120);};
+document.getElementById('view-table').onclick=()=>{view='table';page=0;toggleV();rebuild();};
+document.getElementById('view-gallery').onclick=()=>{view='gallery';page=0;toggleV();rebuild();};
+document.getElementById('view-dups').onclick=()=>{view='dups';dupPage=0;toggleV();renderPage();};
+function toggleV(){['table','gallery','dups'].forEach(v=>document.getElementById('view-'+v).classList.toggle('active',view===v));}
+let curList=[],dupClusters=null;
+function getDupClusters(){
+  if(dupClusters)return dupClusters;
+  const byHash=new Map();
+  for(const f of MANIFEST.files){if(!byHash.has(f.sha256))byHash.set(f.sha256,[]);byHash.get(f.sha256).push(f);}
+  dupClusters=[...byHash.entries()].filter(([,a])=>a.length>1).map(([sha256,files])=>({sha256,files,wasted:(files.length-1)*(files[0].size||0)})).sort((a,b)=>b.wasted-a.wasted);
+  return dupClusters;
+}
+function rebuild(){
+  let list=MANIFEST.files.filter(f=>{
+    if(cat!=='ALL'&&f.cat!==cat)return false;
+    if(camFilter!=='ALL'&&f.camera!==camFilter)return false;
+    if(stFilter==='unique'&&f.dup)return false;
+    if(stFilter==='dup'&&!f.dup)return false;
+    if(stFilter==='partial'&&f.status!=='partial')return false;
+    if(secRange&&(f.sector<secRange[0]||(secLast?f.sector>secRange[1]:f.sector>=secRange[1])))return false;
+    if(q&&!f._s.includes(q))return false;
+    return true;
+  });
+  if(view==='gallery')list=list.filter(f=>IMG_EXT.has(f.ext)||VID_EXT.has(f.ext)||AUD_EXT.has(f.ext));
+  list.sort((a,b)=>{const av=(a[sortKey]==null?'':a[sortKey]),bv=(b[sortKey]==null?'':b[sortKey]);return (av<bv?-1:av>bv?1:0)*sortDir;});
+  curList=list;
+  renderPage();
+}
+function copyHash(el,h){if(navigator.clipboard)navigator.clipboard.writeText(h);const old=el.textContent;el.textContent='Copied';setTimeout(()=>el.textContent=old,900);}
+const shQuote=s=>"'"+String(s).replace(/\0/g,'').replace(/'/g,"'\\''")+"'";
+const shComment=s=>String(s).replace(/[\r\n\0]/g,' ');
+function downloadDedupScript(clusters){
+  const lines=['#!/bin/sh','set -e','# Remove exact SHA-256 duplicate copies recovered by PhotoRec-NG',    '# Run from the recovery directory containing recovery_manifest.json and SHA256SUMS.txt.',    '[ -f ./recovery_manifest.json ] && [ -f ./SHA256SUMS.txt ] || { echo "Error: run this script inside the PhotoRec-NG recovery folder." >&2; exit 1; }',''];
+  for(const g of clusters){
+    const keep=g.files[0].path;
+    lines.push('# Keep: '+shComment(keep)+' ('+g.sha256.slice(0,16)+')');
+    for(let i=1;i<g.files.length;i++){
+      lines.push('[ -f '+shQuote(keep)+' ] && rm -f -- '+shQuote(g.files[i].path));
+    }
+  }
+  const url=URL.createObjectURL(new Blob([lines.join('\n')+'\n'],{type:'text/x-shellscript'}));
+  const a=document.createElement('a');a.href=url;a.download='remove_duplicates.sh';a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
+}
+function renderPage(){
+  const sp=document.getElementById('sector-pill');
+  sp.innerHTML=secRange?`<button type="button" class="chip active" onclick="secRange=null;secLast=false;document.querySelectorAll('.hcell').forEach(x=>x.classList.remove('active'));page=0;rebuild()">Sectors ${secRange[0]}&ndash;${secRange[1]} &times;</button>`:'';
+  const res=document.getElementById('results'),pg=document.getElementById('pager');
+  if(view==='dups'){
+    const clusters=getDupClusters();
+    if(!clusters.length){res.innerHTML='<p style="color:var(--muted);padding:12px 0">No duplicate clusters found in recovered files.</p>';pg.innerHTML='';return;}
+    const totW=clusters.reduce((s,c)=>s+c.wasted,0);
+    const dPages=Math.max(1,Math.ceil(clusters.length/DUP_PAGE));if(dupPage>=dPages)dupPage=dPages-1;
+    const dSlice=clusters.slice(dupPage*DUP_PAGE,(dupPage+1)*DUP_PAGE);
+    res.innerHTML=`<div class="toolbar"><span><strong>${clusters.length}</strong> duplicate cluster${clusters.length===1?'':'s'} &middot; <strong>${fmtB(totW)}</strong> reclaimable</span><button type="button" class="btn-primary" id="btn-dedup-sh">Download Dedup Script (.sh)</button></div>`+
+      dSlice.map(g=>`<div class="cluster"><div class="cluster-h"><span>${g.files.length} copies &middot; ${fmtB(g.files[0].size)} each (${fmtB(g.wasted)} extra)</span><span>${g.sha256.slice(0,16)}&hellip;</span></div><ul>`+
+      g.files.map((f,idx)=>`<li>${idx===0?'<span class="tag">keep</span> ':'<span class="tag tag-warn">dup</span> '}${safeLink(f,'file-link')} (sector ${f.sector})</li>`).join('')+'</ul></div>').join('');
+    document.getElementById('btn-dedup-sh').onclick=()=>downloadDedupScript(clusters);
+    pg.innerHTML=`<span>Showing clusters ${dupPage*DUP_PAGE+1}&ndash;${Math.min(clusters.length,(dupPage+1)*DUP_PAGE)} of ${clusters.length}</span>`+
+      `<div><button type="button" ${dupPage<=0?'disabled':''} onclick="dupPage--;renderPage()">Prev</button> <button type="button" ${dupPage+1>=dPages?'disabled':''} onclick="dupPage++;renderPage()">Next</button></div>`;
+    return;
+  }
+  const list=curList;
+  const pages=Math.max(1,Math.ceil(list.length/PAGE));if(page>=pages)page=pages-1;
+  const slice=list.slice(page*PAGE,(page+1)*PAGE);
+  if(!list.length){res.innerHTML='<p style="color:var(--muted);padding:12px 0">No matching files.</p>';pg.innerHTML='';return;}
+  if(view==='gallery'){
+    res.innerHTML='<div class="gallery">'+slice.map((f,idx)=>{
+      const gi=page*PAGE+idx;
+      const dims=(f.w&&f.h)?(f.w+'x'+f.h):'';
+      const sub=[fmtB(f.size),dims,f.camera||''].filter(Boolean).join(' · ');
+      const media=IMG_EXT.has(f.ext)?`<img loading="lazy" src="${esc(encPath(f.path))}" alt="${esc(f.name)}" onclick="openLb(${gi})">`:`<div class="thumb-media" onclick="openLb(${gi})"><span>${esc(f.ext.toUpperCase())}</span><span style="font-size:11px;color:var(--muted)">Preview</span></div>`;
+      return `<div class="thumb">${media}<div class="thumb-cap" title="${esc(f.path)}">${esc(f.name)}</div><div class="thumb-sub" title="${esc(sub)}">${esc(sub)}</div></div>`;
+    }).join('')+'</div>';
+  }else{
+    res.innerHTML='<div class="table-wrap"><table><thead><tr>'+
+      [['path','File'],['cat','Category'],['ext','Ext'],['size','Size'],['w','Dimensions'],['camera','Camera'],['sector','Sector'],['time','Timestamp'],['status','Status'],['sha256','SHA-256']].map(([k,l])=>`<th data-s="${k}">${l}${sortKey===k?(sortDir>0?' &#9650;':' &#9660;'):''}</th>`).join('')+
+      '</tr></thead><tbody>'+slice.map((f,idx)=>{
+        const gi=page*PAGE+idx;
+        const dims=(f.w&&f.h)?(f.w+'&times;'+f.h):'-';
+        const prev=canPreview(f)?`<button type="button" class="prev-btn" onclick="openLb(${gi})">View</button>`:'';
+        return `<tr><td>${safeLink(f,'file-link')}${prev}</td><td>${esc(f.cat)}</td><td>${esc(f.ext)}</td><td>${fmtB(f.size)}</td><td>${dims}</td><td>${esc(f.camera||'-')}</td><td>${f.sector}</td><td>${esc(f.time||'-')}</td><td><span class="tag${f.status==='partial'||f.dup?' tag-warn':''}">${f.dup?'duplicate':f.status}</span></td><td><span class="hash" title="Click to copy full SHA-256" onclick="copyHash(this,'${f.sha256}')">${f.sha256.slice(0,12)}&hellip;</span></td></tr>`;
+      }).join('')+'</tbody></table></div>';
+    res.querySelectorAll('th[data-s]').forEach(th=>th.onclick=()=>{const k=th.dataset.s;if(sortKey===k)sortDir=-sortDir;else{sortKey=k;sortDir=1;}rebuild();});
+  }
+  pg.innerHTML=`<span>Showing ${page*PAGE+1}&ndash;${Math.min(list.length,(page+1)*PAGE)} of ${list.length}</span>`+
+    `<div><button type="button" ${page<=0?'disabled':''} onclick="page--;renderPage()">Prev</button> <button type="button" ${page+1>=pages?'disabled':''} onclick="page++;renderPage()">Next</button></div>`;
+}
+let lbIdx=-1;
+function openLb(idx){
+  const f=curList[idx];if(!f||!canPreview(f))return;lbIdx=idx;
+  const b=document.getElementById('lb-body'),m=document.getElementById('lb-meta');
+  const u=esc(encPath(f.path));
+  if(IMG_EXT.has(f.ext))b.innerHTML=`<img src="${u}" alt="${esc(f.name)}">`;
+  else if(VID_EXT.has(f.ext))b.innerHTML=`<video controls autoplay src="${u}"></video>`;
+  else if(AUD_EXT.has(f.ext))b.innerHTML=`<audio controls autoplay src="${u}"></audio>`;
+  else if(f.ext==='pdf')b.innerHTML=`<embed type="application/pdf" src="${u}" style="width:min(960px,90vw);height:76vh;border-radius:6px;background:#fff">`;
+  else b.innerHTML=`<iframe src="${u}" sandbox=""></iframe>`;
+  const dims=(f.w&&f.h)?(f.w+'x'+f.h):'';
+  m.textContent=[f.path,fmtB(f.size),dims,f.camera||'',f.time||'','sector '+f.sector,'SHA-256 '+f.sha256].filter(Boolean).join('  |  ');
+  document.getElementById('lb').classList.add('open');
+}
+function stepLb(dir){let i=lbIdx+dir;while(i>=0&&i<curList.length){if(canPreview(curList[i])){openLb(i);return;}i+=dir;}}
+function closeLb(){document.getElementById('lb').classList.remove('open');document.getElementById('lb-body').innerHTML='';lbIdx=-1;}
+document.getElementById('lb').onclick=e=>{if(e.target.id==='lb')closeLb();};
+document.addEventListener('keydown',e=>{if(lbIdx<0)return;if(e.key==='Escape')closeLb();else if(e.key==='ArrowRight')stepLb(1);else if(e.key==='ArrowLeft')stepLb(-1);});
+const csvCell=v=>{let s=String(v==null?'':v);if(/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
+document.getElementById('btn-csv').onclick=()=>{
+  const rows=[['path','category','extension','bytes','width','height','camera','offset','sector','timestamp','status','duplicate','sha256'],    ...MANIFEST.files.map(f=>[f.path,f.cat,f.ext,f.size,f.w||'',f.h||'',f.camera||'',f.offset,f.sector,f.time,f.status,f.dup,f.sha256])];
+  const csv=rows.map(r=>r.map(csvCell).join(',')).join('\n');
+  const url=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
+  const a=document.createElement('a');a.href=url;a.download='recovery_manifest.csv';a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
+};
+drawChips();rebuild();
+</script>
+</body>
+</html>

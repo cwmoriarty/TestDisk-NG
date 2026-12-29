@@ -1,0 +1,52 @@
+class TestdiskNg < Formula
+  desc "Partition recovery, filesystem browsing, and file carving tool"
+  homepage "https://cwmoriarty.github.io/TestDisk-NG/"
+  url "https://github.com/cwmoriarty/TestDisk-NG/archive/refs/tags/v7.12.0-ng.tar.gz"
+  sha256 "cf448b32cedc7bd3dc5e132d42e13faa8cfc333bbd5905aaf616e39bf14fc48d"
+  license "GPL-2.0-or-later"
+  head "https://github.com/cwmoriarty/TestDisk-NG.git", branch: "main"
+
+  conflicts_with "testdisk", because: "both install fidentify and overlapping man pages"
+
+  depends_on "autoconf" => :build
+  depends_on "automake" => :build
+  depends_on "pkgconf" => :build
+
+  uses_from_macos "ncurses"
+  uses_from_macos "zlib"
+
+  on_macos do
+    depends_on "jpeg-turbo" => :build
+  end
+
+  on_linux do
+    depends_on "e2fsprogs"
+    depends_on "jpeg-turbo"
+    depends_on "util-linux"
+  end
+
+  def install
+    system "./autogen.sh"
+    args = std_configure_args + [
+      "--disable-silent-rules",
+      "--disable-qt",
+      "--without-ewf",
+      "--without-ntfs3g",
+    ]
+    if OS.mac?
+      args << "--with-jpeg-lib=#{Formula["jpeg-turbo"].opt_lib}"
+      args << "--with-jpeg-includes=#{Formula["jpeg-turbo"].opt_include}"
+    end
+    system "./configure", *args
+    system "make", "install"
+  end
+
+  test do
+    assert_match "TestDisk-NG", shell_output("#{bin}/testdisk-ng --version")
+    ph_ver = shell_output("#{bin}/photorec-ng --version")
+    assert_match "PhotoRec-NG", ph_ver
+    refute_match "libjpeg: none", ph_ver
+    assert_match "fidentify", shell_output("#{bin}/fidentify --version")
+    assert_match '"command": "doctor"', shell_output("#{bin}/testdisk-ng --doctor --json")
+  end
+end

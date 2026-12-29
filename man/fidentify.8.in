@@ -1,0 +1,52 @@
+.\" May be distributed under the GNU General Public License
+.TH FIDENTIFY 8 "@TESTDISKDATE@" "Administration Tools"
+.SH NAME
+fidentify \- Determine file type using PhotoRec-NG database
+.SH SYNOPSIS
+.B fidentify
+.RI [ --check ]
+.RI [ --time ]
+.RI [ --json ]
+.RI [ --log ]
+.RI [ +file_format ]
+.RI [ directory | file ]
+.sp
+.B fidentify --version
+.SH DESCRIPTION
+\fBfidentify\fP identifies the file type (extension) using the PhotoRec-NG signature database.
+When a file or directory is specified, fidentify outputs the type of the file or all files under the directory.
+If given no arguments, fidentify scans files under the current directory.
+.SH OPTIONS
+.TP
+.B \-\-check
+validate file contents and size using PhotoRec-NG format checks
+.TP
+.B \-\-time
+print embedded file timestamps when available
+.TP
+.B \-\-json
+emit machine-readable JSON output
+.TP
+.B \-\-log, /log
+write fidentify.log in the current directory
+.TP
+.B +\fIfile_format\fP
+restrict identification to a specific signature family extension
+.TP
+.B \-\-version
+print version and compiled library details
+.TP
+.B \-\-help, \-h
+print usage summary
+.SH SEE ALSO
+.BR photorec-ng (8),
+.BR testdisk-ng (8),
+.BR file (1).
+.SH AUTHOR
+PhotoRec-NG @VERSION@, Data Recovery Utility, @TESTDISKDATE@
+.br
+Christophe GRENIER <grenier@cgsecurity.org>
+.br
+https://www.cgsecurity.org
+.br
+Christopher W Moriarty <oss@cwmoriarty.com>
