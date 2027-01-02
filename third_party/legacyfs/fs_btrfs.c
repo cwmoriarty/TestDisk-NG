@@ -267,6 +267,15 @@ typedef struct {
     uint8_t *data;
 } btrfs_node_cache_entry_t;
 
+#define BTRFS_MAX_SUBVOLS 256U
+
+typedef struct {
+    uint64_t tree_id;
+    uint64_t root_logical;
+    uint64_t root_dir_oid;
+    uint64_t parent_pub_ino;
+} btrfs_subvol_t;
+
 typedef struct {
     uint32_t sectorsize;
     uint32_t nodesize;
@@ -279,6 +288,8 @@ typedef struct {
     uint64_t tree_root_logical;
     uint64_t fs_root_logical;
     uint64_t root_dir_oid;
+    btrfs_subvol_t subvols[BTRFS_MAX_SUBVOLS];
+    size_t subvol_count;
     size_t primary_dev_idx;
     int single_dev_fallback;
     btrfs_dev_entry_t devs[BTRFS_MAX_DEVICES];
@@ -1040,19 +1051,20 @@ static int btrfs_walk_range(
  * If none exists (e.g., `target_off` precedes the file's first extent), returns `target_off`. */
 static int btrfs_find_extent_seek_offset(
     legacyfs_t *fs,
+    uint64_t tree_root_logical,
     uint64_t ino,
     uint64_t target_off,
     uint64_t *out_start_off
 ) {
     btrfs_priv_t *p = (btrfs_priv_t *)fs->priv;
     *out_start_off = target_off;
-    if (target_off == 0 || p->fs_root_logical == 0) {
+    if (target_off == 0 || tree_root_logical == 0) {
         *out_start_off = 0;
         return 0;
     }
 
     btrfs_key_t target = { ino, BTRFS_EXTENT_DATA_KEY, target_off };
-    uint64_t cur_logical = p->fs_root_logical;
+    uint64_t cur_logical = tree_root_logical;
     for (int depth = 0; depth <= 8; depth++) {
         const uint8_t *node = NULL;
         int slot = -1;
@@ -1548,6 +1560,12 @@ static int btrfs_mount(legacyfs_t *fs) {
         return -EINVAL;
     }
 
+    p->subvols[0].tree_id = BTRFS_FS_TREE_OBJECTID;
+    p->subvols[0].root_logical = p->fs_root_logical;
+    p->subvols[0].root_dir_oid = p->root_dir_oid;
+    p->subvols[0].parent_pub_ino = p->root_dir_oid;
+    p->subvol_count = 1U;
+
     return 0;
 }
 
@@ -1612,14 +1630,64 @@ static int btrfs_inode_cb(
     return 1;
 }
 
+static inline uint8_t btrfs_ino_tag(uint64_t pub_ino) {
+    return (uint8_t)(pub_ino >> 56);
+}
+
+static inline uint64_t btrfs_ino_raw(uint64_t pub_ino) {
+    return pub_ino & 0x00FFFFFFFFFFFFFFULL;
+}
+
+static inline uint64_t btrfs_ino_pack(uint8_t tag, uint64_t raw_ino) {
+    return (((uint64_t)tag) << 56) | (raw_ino & 0x00FFFFFFFFFFFFFFULL);
+}
+
+static uint64_t btrfs_subvol_root_logical(const btrfs_priv_t *p, uint8_t tag) {
+    if ((size_t)tag < p->subvol_count && p->subvols[tag].root_logical != 0)
+        return p->subvols[tag].root_logical;
+    return p->fs_root_logical;
+}
+
+static int btrfs_register_subvol(legacyfs_t *fs, uint64_t tree_id, uint64_t parent_pub_ino, uint8_t *out_tag, uint64_t *out_root_oid) {
+    btrfs_priv_t *p = (btrfs_priv_t *)fs->priv;
+    for (size_t i = 0; i < p->subvol_count; i++) {
+        if (p->subvols[i].tree_id == tree_id) {
+            *out_tag = (uint8_t)i;
+            *out_root_oid = p->subvols[i].root_dir_oid;
+            return 0;
+        }
+    }
+    if (p->subvol_count >= BTRFS_MAX_SUBVOLS || p->tree_root_logical == 0)
+        return -ENOSPC;
+    uint64_t sub_logical = 0;
+    btrfs_key_t rmin = { tree_id, BTRFS_ROOT_ITEM_KEY, 0 };
+    btrfs_key_t rmax = { tree_id, BTRFS_ROOT_ITEM_KEY, UINT64_MAX };
+    (void)btrfs_walk_range(fs, p->tree_root_logical, 0, &rmin, &rmax, btrfs_root_item_cb, &sub_logical);
+    if (sub_logical == 0 || !btrfs_root_node_ok(fs, sub_logical))
+        return -ENOENT;
+    size_t idx = p->subvol_count++;
+    p->subvols[idx].tree_id = tree_id;
+    p->subvols[idx].root_logical = sub_logical;
+    p->subvols[idx].root_dir_oid = BTRFS_FIRST_FREE_OBJECTID;
+    p->subvols[idx].parent_pub_ino = parent_pub_ino;
+    *out_tag = (uint8_t)idx;
+    *out_root_oid = BTRFS_FIRST_FREE_OBJECTID;
+    return 0;
+}
+
 static int btrfs_getattr(legacyfs_t *fs, uint64_t ino, legacyfs_attr_t *out) {
     const btrfs_priv_t *p = (const btrfs_priv_t *)fs->priv;
-    btrfs_key_t kmin = { ino, BTRFS_INODE_ITEM_KEY, 0 };
-    btrfs_key_t kmax = { ino, BTRFS_INODE_ITEM_KEY, UINT64_MAX };
+    const uint8_t tag = btrfs_ino_tag(ino);
+    const uint64_t raw_ino = btrfs_ino_raw(ino);
+    const uint64_t root_log = btrfs_subvol_root_logical(p, tag);
+    btrfs_key_t kmin = { raw_ino, BTRFS_INODE_ITEM_KEY, 0 };
+    btrfs_key_t kmax = { raw_ino, BTRFS_INODE_ITEM_KEY, UINT64_MAX };
     btrfs_getattr_ctx_t g = { out, 0 };
-    int rc = btrfs_walk_range(fs, p->fs_root_logical, 0, &kmin, &kmax, btrfs_inode_cb, &g);
+    int rc = btrfs_walk_range(fs, root_log, 0, &kmin, &kmax, btrfs_inode_cb, &g);
     if (rc < 0) return rc;
-    return g.found ? 0 : -ENOENT;
+    if (!g.found) return -ENOENT;
+    out->ino = ino;
+    return 0;
 }
 
 static legacyfs_ftype_t btrfs_dir_type_to_ftype(uint8_t dt) {
@@ -1638,6 +1706,8 @@ static legacyfs_ftype_t btrfs_dir_type_to_ftype(uint8_t dt) {
 typedef struct {
     legacyfs_readdir_cb cb;
     void *user_ctx;
+    uint8_t cur_tag;
+    uint64_t cur_dir_pub_ino;
     int emitted_any;
 } btrfs_dir_ctx_t;
 
@@ -1648,7 +1718,6 @@ static int btrfs_dir_index_cb(
     uint32_t data_len,
     void *ctx
 ) {
-    (void)fs;
     btrfs_dir_ctx_t *d = (btrfs_dir_ctx_t *)ctx;
     if ((key->type != BTRFS_DIR_INDEX_KEY && key->type != BTRFS_DIR_ITEM_KEY) || data_len < 30U) return 0;
 
@@ -1666,11 +1735,20 @@ static int btrfs_dir_index_cb(
         memcpy(name, data + pos + 30U, name_len);
         name[name_len] = '\0';
 
-        /* Only visit actual INODE_ITEM children inside this FS_TREE */
         if (loc.type == BTRFS_INODE_ITEM_KEY) {
             d->emitted_any = 1;
-            if (d->cb(d->user_ctx, name, loc.objectid, btrfs_dir_type_to_ftype(dtype)) != 0) {
+            if (d->cb(d->user_ctx, name, btrfs_ino_pack(d->cur_tag, loc.objectid), btrfs_dir_type_to_ftype(dtype)) != 0) {
                 return 1;
+            }
+        } else if (loc.type == BTRFS_ROOT_ITEM_KEY) {
+            /* Subvolume or snapshot mountpoint: resolve its root tree and expose as a browsable directory */
+            uint8_t sub_tag = 0;
+            uint64_t sub_root_oid = BTRFS_FIRST_FREE_OBJECTID;
+            if (btrfs_register_subvol(fs, loc.objectid, d->cur_dir_pub_ino, &sub_tag, &sub_root_oid) == 0) {
+                d->emitted_any = 1;
+                if (d->cb(d->user_ctx, name, btrfs_ino_pack(sub_tag, sub_root_oid), LEGACYFS_FT_DIR) != 0) {
+                    return 1;
+                }
             }
         }
         pos += rec_sz;
@@ -1693,16 +1771,25 @@ static int btrfs_parent_ref_cb(
 
 static uint64_t btrfs_resolve_parent_ino(legacyfs_t *fs, uint64_t ino) {
     const btrfs_priv_t *p = (const btrfs_priv_t *)fs->priv;
-    if (ino == p->root_dir_oid) return p->root_dir_oid;
-    uint64_t parent_ino = p->root_dir_oid;
-    btrfs_key_t rmin = { ino, BTRFS_INODE_REF_KEY, 0 };
-    btrfs_key_t rmax = { ino, BTRFS_INODE_REF_KEY, UINT64_MAX };
-    (void)btrfs_walk_range(fs, p->fs_root_logical, 0, &rmin, &rmax, btrfs_parent_ref_cb, &parent_ino);
-    return (parent_ino >= BTRFS_FIRST_FREE_OBJECTID) ? parent_ino : p->root_dir_oid;
+    const uint8_t tag = btrfs_ino_tag(ino);
+    const uint64_t raw_ino = btrfs_ino_raw(ino);
+    if ((size_t)tag < p->subvol_count && raw_ino == p->subvols[tag].root_dir_oid) {
+        return p->subvols[tag].parent_pub_ino;
+    }
+    if (tag == 0 && raw_ino == p->root_dir_oid) return p->root_dir_oid;
+    uint64_t parent_raw = p->root_dir_oid;
+    const uint64_t root_log = btrfs_subvol_root_logical(p, tag);
+    btrfs_key_t rmin = { raw_ino, BTRFS_INODE_REF_KEY, 0 };
+    btrfs_key_t rmax = { raw_ino, BTRFS_INODE_REF_KEY, UINT64_MAX };
+    (void)btrfs_walk_range(fs, root_log, 0, &rmin, &rmax, btrfs_parent_ref_cb, &parent_raw);
+    return btrfs_ino_pack(tag, (parent_raw >= BTRFS_FIRST_FREE_OBJECTID) ? parent_raw : BTRFS_FIRST_FREE_OBJECTID);
 }
 
 static int btrfs_readdir(legacyfs_t *fs, uint64_t dir_ino, legacyfs_readdir_cb cb, void *user_ctx) {
     const btrfs_priv_t *p = (const btrfs_priv_t *)fs->priv;
+    const uint8_t tag = btrfs_ino_tag(dir_ino);
+    const uint64_t raw_ino = btrfs_ino_raw(dir_ino);
+    const uint64_t root_log = btrfs_subvol_root_logical(p, tag);
     legacyfs_attr_t attr;
     int rc = btrfs_getattr(fs, dir_ino, &attr);
     if (rc != 0) return rc;
@@ -1711,16 +1798,16 @@ static int btrfs_readdir(legacyfs_t *fs, uint64_t dir_ino, legacyfs_readdir_cb c
     if (cb(user_ctx, ".", dir_ino, LEGACYFS_FT_DIR) != 0) return 0;
     if (cb(user_ctx, "..", btrfs_resolve_parent_ino(fs, dir_ino), LEGACYFS_FT_DIR) != 0) return 0;
 
-    btrfs_dir_ctx_t dctx = { cb, user_ctx, 0 };
-    btrfs_key_t imin = { dir_ino, BTRFS_DIR_INDEX_KEY, 0 };
-    btrfs_key_t imax = { dir_ino, BTRFS_DIR_INDEX_KEY, UINT64_MAX };
-    rc = btrfs_walk_range(fs, p->fs_root_logical, 0, &imin, &imax, btrfs_dir_index_cb, &dctx);
+    btrfs_dir_ctx_t dctx = { cb, user_ctx, tag, dir_ino, 0 };
+    btrfs_key_t imin = { raw_ino, BTRFS_DIR_INDEX_KEY, 0 };
+    btrfs_key_t imax = { raw_ino, BTRFS_DIR_INDEX_KEY, UINT64_MAX };
+    rc = btrfs_walk_range(fs, root_log, 0, &imin, &imax, btrfs_dir_index_cb, &dctx);
     if (rc < 0) return rc;
 
     if (!dctx.emitted_any && rc == 0) {
-        btrfs_key_t dmin = { dir_ino, BTRFS_DIR_ITEM_KEY, 0 };
-        btrfs_key_t dmax = { dir_ino, BTRFS_DIR_ITEM_KEY, UINT64_MAX };
-        rc = btrfs_walk_range(fs, p->fs_root_logical, 0, &dmin, &dmax, btrfs_dir_index_cb, &dctx);
+        btrfs_key_t dmin = { raw_ino, BTRFS_DIR_ITEM_KEY, 0 };
+        btrfs_key_t dmax = { raw_ino, BTRFS_DIR_ITEM_KEY, UINT64_MAX };
+        rc = btrfs_walk_range(fs, root_log, 0, &dmin, &dmax, btrfs_dir_index_cb, &dctx);
         if (rc < 0) return rc;
     }
     return 0;
@@ -1757,6 +1844,9 @@ static int btrfs_any_item_cb(
 
 static int btrfs_lookup(legacyfs_t *fs, uint64_t dir_ino, const char *name, uint64_t *out_ino) {
     const btrfs_priv_t *p = (const btrfs_priv_t *)fs->priv;
+    const uint8_t tag = btrfs_ino_tag(dir_ino);
+    const uint64_t raw_ino = btrfs_ino_raw(dir_ino);
+    const uint64_t root_log = btrfs_subvol_root_logical(p, tag);
     legacyfs_attr_t attr;
     int rc = btrfs_getattr(fs, dir_ino, &attr);
     if (rc != 0) return rc;
@@ -1774,9 +1864,9 @@ static int btrfs_lookup(legacyfs_t *fs, uint64_t dir_ino, const char *name, uint
     /* O(log N) hashed BTRFS_DIR_ITEM_KEY lookup */
     uint64_t nhash = btrfs_name_hash(name, strlen(name));
     btrfs_lookup_ctx_t lctx = { name, 0, 0 };
-    btrfs_dir_ctx_t dctx = { btrfs_lookup_cb, &lctx, 0 };
-    btrfs_key_t hkey = { dir_ino, BTRFS_DIR_ITEM_KEY, nhash };
-    rc = btrfs_walk_range(fs, p->fs_root_logical, 0, &hkey, &hkey, btrfs_dir_index_cb, &dctx);
+    btrfs_dir_ctx_t dctx = { btrfs_lookup_cb, &lctx, tag, dir_ino, 0 };
+    btrfs_key_t hkey = { raw_ino, BTRFS_DIR_ITEM_KEY, nhash };
+    rc = btrfs_walk_range(fs, root_log, 0, &hkey, &hkey, btrfs_dir_index_cb, &dctx);
     if (rc < 0) return rc;
     if (lctx.found) {
         *out_ino = lctx.found_ino;
@@ -1786,15 +1876,15 @@ static int btrfs_lookup(legacyfs_t *fs, uint64_t dir_ino, const char *name, uint
     /* If directory stores standard DIR_ITEM entries, miss at nhash proves -ENOENT.
      * Fall back to DIR_INDEX scan only on synthetic images omitting DIR_ITEM keys. */
     int has_dir_items = 0;
-    btrfs_key_t dmin = { dir_ino, BTRFS_DIR_ITEM_KEY, 0 };
-    btrfs_key_t dmax = { dir_ino, BTRFS_DIR_ITEM_KEY, UINT64_MAX };
-    rc = btrfs_walk_range(fs, p->fs_root_logical, 0, &dmin, &dmax, btrfs_any_item_cb, &has_dir_items);
+    btrfs_key_t dmin = { raw_ino, BTRFS_DIR_ITEM_KEY, 0 };
+    btrfs_key_t dmax = { raw_ino, BTRFS_DIR_ITEM_KEY, UINT64_MAX };
+    rc = btrfs_walk_range(fs, root_log, 0, &dmin, &dmax, btrfs_any_item_cb, &has_dir_items);
     if (rc < 0) return rc;
     if (has_dir_items) return -ENOENT;
 
-    btrfs_key_t imin = { dir_ino, BTRFS_DIR_INDEX_KEY, 0 };
-    btrfs_key_t imax = { dir_ino, BTRFS_DIR_INDEX_KEY, UINT64_MAX };
-    rc = btrfs_walk_range(fs, p->fs_root_logical, 0, &imin, &imax, btrfs_dir_index_cb, &dctx);
+    btrfs_key_t imin = { raw_ino, BTRFS_DIR_INDEX_KEY, 0 };
+    btrfs_key_t imax = { raw_ino, BTRFS_DIR_INDEX_KEY, UINT64_MAX };
+    rc = btrfs_walk_range(fs, root_log, 0, &imin, &imax, btrfs_dir_index_cb, &dctx);
     if (rc < 0) return rc;
     if (!lctx.found) return -ENOENT;
     *out_ino = lctx.found_ino;
@@ -2002,6 +2092,9 @@ static int btrfs_read_extents(
     size_t *out_read
 ) {
     const btrfs_priv_t *p = (const btrfs_priv_t *)fs->priv;
+    const uint8_t tag = btrfs_ino_tag(ino);
+    const uint64_t raw_ino = btrfs_ino_raw(ino);
+    const uint64_t root_log = btrfs_subvol_root_logical(p, tag);
     legacyfs_attr_t attr;
     int rc = btrfs_getattr(fs, ino, &attr);
     if (rc != 0) return rc;
@@ -2017,13 +2110,13 @@ static int btrfs_read_extents(
     memset(buffer, 0, to_read);
 
     uint64_t seek_off = 0;
-    rc = btrfs_find_extent_seek_offset(fs, ino, offset, &seek_off);
+    rc = btrfs_find_extent_seek_offset(fs, root_log, raw_ino, offset, &seek_off);
     if (rc != 0) return rc;
 
     btrfs_read_ctx_t rctx = { offset, to_read, (uint8_t *)buffer, 0 };
-    btrfs_key_t emin = { ino, BTRFS_EXTENT_DATA_KEY, seek_off };
-    btrfs_key_t emax = { ino, BTRFS_EXTENT_DATA_KEY, offset + (uint64_t)to_read - 1ULL };
-    rc = btrfs_walk_range(fs, p->fs_root_logical, 0, &emin, &emax, btrfs_extent_cb, &rctx);
+    btrfs_key_t emin = { raw_ino, BTRFS_EXTENT_DATA_KEY, seek_off };
+    btrfs_key_t emax = { raw_ino, BTRFS_EXTENT_DATA_KEY, offset + (uint64_t)to_read - 1ULL };
+    rc = btrfs_walk_range(fs, root_log, 0, &emin, &emax, btrfs_extent_cb, &rctx);
     if (rctx.err != 0) return rctx.err;
     if (rc < 0) return rc;
 

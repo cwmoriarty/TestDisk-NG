@@ -77,7 +77,7 @@ static inline void file_recovery_cpy(file_recovery_t *dst, const file_recovery_t
 
 #ifndef DISABLED_FOR_FRAMAC
 static void phbs_record_zero_chunk(struct ph_param *params,
-    uint64_t *zstart, uint64_t *zend,
+    uint64_t *zstart, uint64_t *zend, uint8_t *ztag,
     const uint64_t offset, const unsigned int io_read_size,
     const int got, const int chunk_all_zero)
 {
@@ -87,6 +87,7 @@ static void phbs_record_zero_chunk(struct ph_param *params,
   {
     *zstart = 0;
     *zend = 0;
+    *ztag = 0;
     return;
   }
   {
@@ -100,7 +101,7 @@ static void phbs_record_zero_chunk(struct ph_param *params,
       params->phbs_ff_bytes += valid_len;
     else
       params->phbs_zero_bytes += valid_len;
-    if(*zend > *zstart && offset >= *zstart && offset <= *zend)
+    if(*zend > *zstart && *ztag == tag && offset >= *zstart && offset <= *zend)
     {
       if(cur_end > *zend)
         *zend = cur_end;
@@ -109,6 +110,7 @@ static void phbs_record_zero_chunk(struct ph_param *params,
     {
       *zstart = offset;
       *zend = cur_end;
+      *ztag = tag;
     }
     first_c = (*zstart + ((1ULL << 20) - 1ULL)) >> 20;
     end_c = (*zend) >> 20;
@@ -129,6 +131,32 @@ static void phbs_record_zero_chunk(struct ph_param *params,
     }
   }
 }
+static unsigned int phbs_calc_read_len(const uint64_t off,
+                                       const alloc_data_t *list_search_space,
+                                       const alloc_data_t *cur_sp,
+                                       const unsigned int io_read_size)
+{
+  uint64_t contig_end;
+  const alloc_data_t *sp = cur_sp;
+  if(sp == NULL || sp == list_search_space || sp->end < off)
+    return io_read_size;
+  contig_end = sp->end;
+  while(contig_end - off + 1ULL < (uint64_t)io_read_size &&
+        sp->list.next != &list_search_space->list)
+  {
+    const alloc_data_t *nxt = td_list_entry_const(sp->list.next, const alloc_data_t, list);
+    if(contig_end == UINT64_MAX || nxt->start != contig_end + 1ULL)
+      break;
+    contig_end = nxt->end;
+    sp = nxt;
+  }
+  {
+    const uint64_t avail = (contig_end < UINT64_MAX) ? ((contig_end - off) + 1ULL) : UINT64_MAX;
+    if(avail < (uint64_t)io_read_size)
+      return (avail > 0ULL) ? (unsigned int)avail : 1u;
+  }
+  return io_read_size;
+}
 #endif
 
 pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_options *options, alloc_data_t *list_search_space)
@@ -143,13 +171,15 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
   const unsigned int blocksize=params->blocksize;
   const unsigned int io_read_size=(blocksize>READ_SIZE?blocksize:READ_SIZE);
   const unsigned int read_size=(blocksize>65536?blocksize:65536);
-  const unsigned int chunk_nblocks=((io_read_size - read_size) / blocksize) + 1U;
+  const unsigned int chunk_nblocks=(io_read_size > read_size) ? ((io_read_size - read_size) / blocksize) : 1U;
   uint8_t *cand_flags=(uint8_t *)MALLOC(chunk_nblocks);
   int chunk_all_zero=0;
   unsigned int blk_idx=0;
   uint64_t zero_run_start=0;
   uint64_t zero_run_end=0;
+  uint8_t zero_run_tag=0;
   int read_got=0;
+  pstatus_t ret_status=PSTATUS_OK;
   /*@ assert read_size >= 65536; */
   alloc_data_t *current_search_space;
   file_recovery_t file_recovery;
@@ -171,17 +201,20 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
     info_list_search_space(list_search_space, current_search_space, params->disk->sector_size, 0, options->verbose);
   if(current_search_space!=list_search_space)
   {
-    read_got=params->disk->pread(params->disk, buffer, io_read_size, offset);
+    const unsigned int req_len = phbs_calc_read_len(offset, list_search_space, current_search_space, io_read_size);
+    if(req_len < io_read_size)
+      memset(buffer + req_len, 0, io_read_size - req_len);
+    read_got=params->disk->pread(params->disk, buffer, req_len, offset);
     if(ph_check_io_health(params, params->disk->total_bad_sectors,
                           (params->disk->consecutive_read_errors > 0 ? (unsigned int)params->disk->consecutive_read_errors : 0u),
-                          read_got, io_read_size, offset) != PSTATUS_OK)
+                          read_got, req_len, offset) != PSTATUS_OK)
     {
       free(cand_flags);
       free(buffer_start);
       return PSTATUS_STOP;
     }
     chunk_all_zero=fast_sig_scan_blocks_mt(buffer, io_read_size, (read_got > 0 ? (unsigned int)read_got : 0u), blocksize, read_size, chunk_nblocks, 1, cand_flags);
-    phbs_record_zero_chunk(params, &zero_run_start, &zero_run_end, offset, io_read_size, read_got, chunk_all_zero);
+    phbs_record_zero_chunk(params, &zero_run_start, &zero_run_end, &zero_run_tag, offset, req_len, read_got, chunk_all_zero);
   }
   blk_idx=0;
   while(current_search_space!=list_search_space)
@@ -289,26 +322,31 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
 	    (unsigned long long)((offset - params->partition->part_offset) / params->disk->sector_size),
 	    (unsigned long long)((params->partition->part_size-1) / params->disk->sector_size));
       }
-      read_got=params->disk->pread(params->disk, buffer, io_read_size, offset);
-      if(ph_check_io_health(params, params->disk->total_bad_sectors,
-                            (params->disk->consecutive_read_errors > 0 ? (unsigned int)params->disk->consecutive_read_errors : 0u),
-                            read_got, io_read_size, offset) != PSTATUS_OK)
       {
-        free(cand_flags);
-        free(buffer_start);
-        return PSTATUS_STOP;
-      }
-      if(read_got != (int)io_read_size)
-      {
+        const unsigned int req_len = phbs_calc_read_len(offset, list_search_space, current_search_space, io_read_size);
+        if(req_len < io_read_size)
+          memset(buffer + req_len, 0, io_read_size - req_len);
+        read_got=params->disk->pread(params->disk, buffer, req_len, offset);
+        if(ph_check_io_health(params, params->disk->total_bad_sectors,
+                              (params->disk->consecutive_read_errors > 0 ? (unsigned int)params->disk->consecutive_read_errors : 0u),
+                              read_got, req_len, offset) != PSTATUS_OK)
+        {
+          free(cand_flags);
+          free(buffer_start);
+          return PSTATUS_STOP;
+        }
+        if(read_got != (int)req_len)
+        {
 #ifdef HAVE_NCURSES
-	wmove(stdscr,12,2);
-	wclrtoeol(stdscr);
-	wprintw(stdscr,"Error reading sector %10lu",
-	    (unsigned long)((offset - params->partition->part_offset) / params->disk->sector_size));
+          wmove(stdscr,12,2);
+          wclrtoeol(stdscr);
+          wprintw(stdscr,"Error reading sector %10lu",
+              (unsigned long)((offset - params->partition->part_offset) / params->disk->sector_size));
 #endif
+        }
+        chunk_all_zero=fast_sig_scan_blocks_mt(buffer, io_read_size, (read_got > 0 ? (unsigned int)read_got : 0u), blocksize, read_size, chunk_nblocks, 1, cand_flags);
+        phbs_record_zero_chunk(params, &zero_run_start, &zero_run_end, &zero_run_tag, offset, req_len, read_got, chunk_all_zero);
       }
-      chunk_all_zero=fast_sig_scan_blocks_mt(buffer, io_read_size, (read_got > 0 ? (unsigned int)read_got : 0u), blocksize, read_size, chunk_nblocks, 1, cand_flags);
-      phbs_record_zero_chunk(params, &zero_run_start, &zero_run_end, offset, io_read_size, read_got, chunk_all_zero);
       blk_idx=0;
 #ifdef HAVE_NCURSES
       {
@@ -320,6 +358,7 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
           if(photorec_progressbar(stdscr, 0, params, offset, current_time))
 	  {
 	    log_info("PhotoRec has been stopped\n");
+	    ret_status=PSTATUS_STOP;
 	    current_search_space=list_search_space;
 	  }
 	}
@@ -328,6 +367,7 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
       if(need_to_stop!=0)
       {
 	log_info("PhotoRec has been stopped\n");
+	ret_status=PSTATUS_STOP;
 	current_search_space=list_search_space;
       }
     }
@@ -335,5 +375,5 @@ pstatus_t photorec_find_blocksize(struct ph_param *params, const struct ph_optio
   free(cand_flags);
   free(buffer_start);
 #endif
-  return PSTATUS_OK;
+  return ret_status;
 }

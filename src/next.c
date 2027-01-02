@@ -111,6 +111,7 @@ static void update_location(void)
 
 void search_location_init(const disk_t *disk_car, const unsigned int location_boundary, const int fast_mode)
 {
+  search_location_nbr=0;
   /* test_nbr==1... */
   if(disk_car->arch==&arch_i386)
   {
@@ -131,6 +132,7 @@ void search_location_init(const disk_t *disk_car, const unsigned int location_bo
       update_location();
       search_location_info[search_location_nbr].offset=CHS_to_offset(0,2,1,disk_car);
       search_location_info[search_location_nbr].inc=CHS_to_offset(1,0,0,disk_car);
+      update_location();
     }
     search_location_info[search_location_nbr].offset=0;
     search_location_info[search_location_nbr].inc=2048*512;
@@ -218,8 +220,17 @@ uint64_t search_location_update(const uint64_t location)
   uint64_t min=(uint64_t)-1;
   for(i=0;i<search_location_nbr;i++)
   {
-    while(search_location_info[i].offset<=location)
-      search_location_info[i].offset+=search_location_info[i].inc;
+    if(search_location_info[i].offset<=location)
+    {
+      const uint64_t inc = search_location_info[i].inc;
+      uint64_t steps;
+      if(inc == 0)
+        continue;
+      steps = (location - search_location_info[i].offset) / inc + 1ULL;
+      if(steps > (UINT64_MAX - search_location_info[i].offset) / inc)
+        continue;
+      search_location_info[i].offset += steps * inc;
+    }
     if(min>search_location_info[i].offset)
       min=search_location_info[i].offset;
   }

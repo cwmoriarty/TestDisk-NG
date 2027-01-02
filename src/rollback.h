@@ -87,4 +87,8 @@ int rollback_create_snapshot(disk_t *disk_car, const char *action_desc, char *ou
  * Returns 0 on success, negative value on error. */
 int testdisk_rollback_restore(const char *undo_filename, const char *override_device, int non_interactive);
 
+/* Verifies CRC32 integrity and prints metadata/chunks of a safety rollback journal
+ * without opening or modifying any disk. Returns 0 on valid journal, negative on error. */
+int testdisk_rollback_inspect(const char *undo_filename, int json_output);
+
 #endif /* _ROLLBACK_H */

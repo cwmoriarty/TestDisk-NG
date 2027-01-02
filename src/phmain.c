@@ -127,7 +127,7 @@ static void sighup_hdlr(int sig)
   {
     action.sa_handler=SIG_DFL;
     sigaction(sig,&action,NULL);
-    kill(0, sig);
+    raise(sig);
     return ;
   }
   need_to_stop=1;
@@ -163,45 +163,126 @@ static int ph_enable_preset_list(file_enable_t *list, const char *const *exts)
   return any;
 }
 
-static int ph_apply_only_filter(file_enable_t *list, const char *spec)
+static int ph_parse_size_arg(const char *s, uint64_t *out)
+{
+  char *end = NULL;
+  unsigned long long v;
+  uint64_t mult = 1ULL;
+  if(s == NULL || s[0] == '\0' || s[0] == '-' || s[0] == '+')
+    return -1;
+  errno = 0;
+  v = strtoull(s, &end, 10);
+  if(errno != 0 || end == s)
+    return -1;
+  if(*end != '\0')
+  {
+    if(strcasecmp(end, "b") == 0)
+      mult = 1ULL;
+    else if(strcasecmp(end, "k") == 0 || strcasecmp(end, "kb") == 0 || strcasecmp(end, "kib") == 0)
+      mult = 1024ULL;
+    else if(strcasecmp(end, "m") == 0 || strcasecmp(end, "mb") == 0 || strcasecmp(end, "mib") == 0)
+      mult = 1024ULL * 1024ULL;
+    else if(strcasecmp(end, "g") == 0 || strcasecmp(end, "gb") == 0 || strcasecmp(end, "gib") == 0)
+      mult = 1024ULL * 1024ULL * 1024ULL;
+    else if(strcasecmp(end, "t") == 0 || strcasecmp(end, "tb") == 0 || strcasecmp(end, "tib") == 0)
+      mult = 1024ULL * 1024ULL * 1024ULL * 1024ULL;
+    else
+      return -1;
+  }
+  if(v > UINT64_MAX / mult)
+    return -1;
+  *out = (uint64_t)v * mult;
+  return 0;
+}
+
+static void ph_print_formats(const file_enable_t *list, int json_output)
+{
+  const file_enable_t *fe;
+  if(json_output)
+  {
+    int first = 1;
+    fputs("{\n  \"tool\": \"photorec-ng\",\n  \"version\": ", stdout);
+    json_write_escaped_str(stdout, VERSION);
+    fputs(",\n  \"presets\": [\"photos\", \"raw\", \"videos\", \"audio\", \"docs\", \"archives\"],\n  \"formats\": [", stdout);
+    for(fe = list; fe->file_hint != NULL; fe++)
+    {
+      if(!first)
+        fputc(',', stdout);
+      first = 0;
+      fputs("\n    {\"ext\": ", stdout);
+      json_write_escaped_str(stdout, fe->file_hint->extension ? fe->file_hint->extension : "");
+      fputs(", \"description\": ", stdout);
+      json_write_escaped_str(stdout, fe->file_hint->description ? fe->file_hint->description : "");
+      fprintf(stdout, ", \"default_enabled\": %s}", fe->file_hint->enable_by_default ? "true" : "false");
+    }
+    if(!first)
+      fputs("\n  ", stdout);
+    fputs("]\n}\n", stdout);
+    return;
+  }
+  printf("Presets for --only:\n"
+         "  photos, raw, videos, audio, docs, archives\n\n"
+         "Common aliases accepted by --only (sub-extension filtered automatically):\n"
+         "  jpeg, dng, cr2, cr3, arw, nef, nrw, pef, dcr, sr2, 3fr, iiq, arq,\n"
+         "  mp4, m4a, m4v, heic, heif, avif, braw, jxl, jp2, webp, wav, avi,\n"
+         "  docx, xlsx, pptx, odt, ods, odp, epub, apk, jar, pages, numbers,\n"
+         "  rtf, xml, svg, html, csv, json, webm, opus, mbox, dbx, qcow2\n\n"
+         "Format families:\n");
+  for(fe = list; fe->file_hint != NULL; fe++)
+  {
+    printf("  [%c] %-10s %s\n",
+           fe->file_hint->enable_by_default ? 'x' : ' ',
+           fe->file_hint->extension ? fe->file_hint->extension : "",
+           fe->file_hint->description ? fe->file_hint->description : "");
+  }
+}
+
+static int ph_apply_only_filter(file_enable_t *list, const char *spec, int *out_needs_subfilter)
 {
   static const char *const preset_photos[] = {
-    "jpg","png","tif","mov","riff","gif","bmp","psd","raf","rw2","orf","mrw",
-    "x3f","crw","hdr","qoi","tga","pcx","jp2","ico","icns",NULL
+    "jpg","png","tif","mov","jxl","riff","gif","bmp","psd","raf","rw2","orf","mrw",
+    "x3f","crw","hdr","exr","pcx","ico","icns","xcf",NULL
   };
   static const char *const preset_raw[] = {
     "tif","mov","raf","rw2","orf","mrw","x3f","crw","r3d",NULL
   };
   static const char *const preset_videos[] = {
-    "mov","mkv","riff","mpg","m2ts","mxf","flv","asf","r3d","ogg",NULL
+    "mov","mkv","riff","mpg","m2ts","mxf","flv","asf","r3d","ogg","ivf",NULL
   };
   static const char *const preset_audio[] = {
     "mp3","flac","riff","ogg","aif","mid","ape","wv","amr","au","caf","mov",NULL
   };
   static const char *const preset_docs[] = {
-    "pdf","doc","zip","txt","tx?","sqlite","pst","one","mbox","dbx","eml",NULL
+    "pdf","doc","zip","txt","tx?","sqlite","pst","one",NULL
   };
   static const char *const preset_archives[] = {
-    "zip","7z","rar","tar","gz","bz2","xz","zst","lz4","cab","dmg","iso","vmdk","qcow",NULL
+    "zip","7z","rar","tar","gz","bz2","xz","zst","lz4","cab","iso","vmdk","cow",NULL
   };
   static const struct { const char *alias; const char *family; } ext_aliases[] = {
     {"jpeg","jpg"}, {"tiff","tif"}, {"dng","tif"}, {"cr2","tif"}, {"arw","tif"},
     {"nef","tif"}, {"nrw","tif"}, {"pef","tif"}, {"dcr","tif"}, {"sr2","tif"},
     {"3fr","tif"}, {"iiq","tif"}, {"arq","tif"},
     {"mp4","mov"}, {"m4a","mov"}, {"m4v","mov"}, {"3gp","mov"}, {"3g2","mov"},
-    {"heic","mov"}, {"heif","mov"}, {"avif","mov"}, {"cr3","mov"}, {"braw","mov"}, {"jxl","mov"},
+    {"heic","mov"}, {"heif","mov"}, {"avif","mov"}, {"cr3","mov"}, {"braw","mov"},
+    {"jxl","mov"}, {"jp2","mov"},
     {"webp","riff"}, {"wav","riff"}, {"avi","riff"},
     {"docx","zip"}, {"xlsx","zip"}, {"pptx","zip"}, {"odt","zip"}, {"ods","zip"},
     {"odp","zip"}, {"epub","zip"}, {"apk","zip"}, {"jar","zip"}, {"pages","zip"}, {"numbers","zip"},
     {"rtf","tx?"}, {"xml","tx?"}, {"svg","tx?"}, {"html","txt"}, {"csv","txt"}, {"json","txt"},
+    {"mbox","txt"}, {"eml","txt"}, {"dbx","pst"},
     {"webm","mkv"}, {"mka","mkv"}, {"opus","ogg"}, {"ts","ts"}, {"mts","m2ts"},
+    {"qcow","cow"}, {"qcow2","cow"},
     {NULL, NULL}
   };
   file_enable_t *fe;
   char *copy;
   char *tok;
   char *saveptr = NULL;
+  int used_preset = 0;
+  int used_alias = 0;
 
+  if(out_needs_subfilter != NULL)
+    *out_needs_subfilter = 0;
   if(spec == NULL || spec[0] == '\0')
   {
     fprintf(stderr, "photorec-ng: --only requires a comma-separated list of extensions or presets.\n");
@@ -223,19 +304,45 @@ static int ph_apply_only_filter(file_enable_t *list, const char *spec)
     if(*tok == '\0')
       continue;
     if(strcasecmp(tok, "photos") == 0 || strcasecmp(tok, "images") == 0)
+    {
       matched = ph_enable_preset_list(list, preset_photos);
+      used_preset = 1;
+    }
     else if(strcasecmp(tok, "raw") == 0)
+    {
       matched = ph_enable_preset_list(list, preset_raw);
+      used_preset = 1;
+    }
     else if(strcasecmp(tok, "videos") == 0 || strcasecmp(tok, "video") == 0)
+    {
       matched = ph_enable_preset_list(list, preset_videos);
+      used_preset = 1;
+    }
     else if(strcasecmp(tok, "audio") == 0)
+    {
       matched = ph_enable_preset_list(list, preset_audio);
+      used_preset = 1;
+    }
     else if(strcasecmp(tok, "docs") == 0 || strcasecmp(tok, "documents") == 0)
+    {
       matched = ph_enable_preset_list(list, preset_docs);
+      used_preset = 1;
+    }
     else if(strcasecmp(tok, "archives") == 0)
+    {
       matched = ph_enable_preset_list(list, preset_archives);
+      used_preset = 1;
+    }
+    else if(strcasecmp(tok, "jxl") == 0)
+    {
+      /* JPEG XL exists as both bare codestream (file_hint_jxl) and ISOBMFF container (file_hint_mov) */
+      matched = ph_enable_family(list, "jxl") | ph_enable_family(list, "mov");
+      used_alias = 1;
+    }
     else if(ph_enable_family(list, tok))
+    {
       matched = 1;
+    }
     else
     {
       unsigned int ai;
@@ -244,18 +351,21 @@ static int ph_apply_only_filter(file_enable_t *list, const char *spec)
         if(strcasecmp(tok, ext_aliases[ai].alias) == 0)
         {
           matched = ph_enable_family(list, ext_aliases[ai].family);
+          used_alias = 1;
           break;
         }
       }
     }
     if(!matched)
     {
-      fprintf(stderr, "photorec-ng: unknown format or preset '%s' in --only (presets: photos, raw, videos, audio, docs, archives)\n", tok);
+      fprintf(stderr, "photorec-ng: unknown format or preset '%s' in --only (use --list-formats to see options)\n", tok);
       free(copy);
       return -1;
     }
   }
   free(copy);
+  if(out_needs_subfilter != NULL && used_alias && !used_preset)
+    *out_needs_subfilter = 1;
   return 0;
 }
 #endif
@@ -263,13 +373,18 @@ static int ph_apply_only_filter(file_enable_t *list, const char *spec)
 static void display_help(void)
 {
   printf("\nUsage: photorec-ng [--log] [--debug] [-o recup_dir] [--only exts|preset]\n"\
+      "                   [--min-size N] [--max-size N] [--dry-run]\n"\
       "                   [--dedup] [--organize] [--no-report] [--mapfile file.map]\n"\
       "                   [--case-id ID] [--examiner NAME] [--notes TEXT]\n"\
-      "                   [--list] [--doctor] [--json] [file.dd|file.e01|device]\n"\
+      "                   [--list] [--list-formats] [--doctor] [--json] [file.dd|file.e01|device]\n"\
       "       photorec-ng --version\n" \
       "\n" \
       "-o, --output <dir>    : destination directory prefix (alias for /d)\n" \
       "--only <list>         : carve only listed extensions or presets (photos,raw,videos,audio,docs,archives)\n" \
+      "--list-formats        : list all supported file families, presets, and aliases\n" \
+      "--min-size <N[K|M|G]> : skip recovered files smaller than N bytes\n" \
+      "--max-size <N[K|M|G]> : skip recovered files larger than N bytes\n" \
+      "--dry-run             : scan and estimate recoverable files/bytes without writing files\n" \
       "--dedup               : remove exact SHA-256 duplicate files during recovery\n" \
       "--organize            : sort recovered files into category and YYYY-MM folders\n" \
       "--no-report           : skip SHA-256 hashing and HTML/JSON dossier generation\n" \
@@ -283,7 +398,7 @@ static void display_help(void)
       "--json                : output machine-readable JSON (defaults to --list if no --cmd)\n" \
       "--log, /log           : create a photorec.log file\n" \
       "--debug, /debug       : add debug information\n" \
-      "--cmd <dev> <cmds>    : run scripted non-interactive carving commands\n" \
+      "--cmd <dev> <cmds>    : run scripted non-interactive carving commands (or --cmd resume)\n" \
       "\n" \
       "Note: Legacy /flag and -flag forms remain supported alongside standard --flag options.\n" \
       "\n" \
@@ -326,10 +441,12 @@ int main( int argc, char **argv )
   int create_log=TD_LOG_NONE;
   int run_setlocale=1;
   int do_list=0;
+  int do_list_formats=0;
   int do_doctor=0;
   int end_of_opts=0;
   int syntax_err=0;
   const char *only_spec=NULL;
+  int only_subfilter=0;
   int testdisk_mode=TESTDISK_O_RDONLY|TESTDISK_O_READAHEAD_32K;
   list_disk_t *element_disk;
   const char *logfile="photorec.log";
@@ -350,8 +467,12 @@ int main( int argc, char **argv )
     .organize=0,
     .no_report=0,
     .allow_same_device=0,
+    .dry_run=0,
     .verbose=0,
     .json_output=0,
+    .min_size=0,
+    .max_size=0,
+    .only_subext_spec=NULL,
     .mapfile_path=NULL,
     .case_id=NULL,
     .examiner=NULL,
@@ -472,7 +593,8 @@ int main( int argc, char **argv )
         create_log=TD_LOG_APPEND;
     }
     else if((strcmp(argv[i],"/d")==0)||(strcmp(argv[i],"-d")==0)||
-            (strcmp(argv[i],"-o")==0)||(strcmp(argv[i],"--output")==0))
+            (strcmp(argv[i],"-o")==0)||(strcmp(argv[i],"--output")==0)||
+            (strcmp(argv[i],"-output")==0)||(strcmp(argv[i],"/output")==0))
     {
       if(i+1>=argc)
       {
@@ -546,9 +668,36 @@ int main( int argc, char **argv )
       options.organize=1;
     else if((strcmp(argv[i],"--no-report")==0) || (strcmp(argv[i],"/no-report")==0) || (strcmp(argv[i],"-no-report")==0))
       options.no_report=1;
-    else if((strcmp(argv[i],"--allow-same-device")==0) || (strcmp(argv[i],"/allow-same-device")==0))
+    else if((strcmp(argv[i],"--dry-run")==0) || (strcmp(argv[i],"/dry-run")==0) || (strcmp(argv[i],"-dry-run")==0))
+      options.dry_run=1;
+    else if((strcmp(argv[i],"--list-formats")==0) || (strcmp(argv[i],"/list-formats")==0) || (strcmp(argv[i],"-list-formats")==0))
+      do_list_formats=1;
+    else if((strcmp(argv[i],"--allow-same-device")==0) || (strcmp(argv[i],"/allow-same-device")==0) || (strcmp(argv[i],"-allow-same-device")==0))
       options.allow_same_device=1;
-    else if((strcmp(argv[i],"--only")==0) || (strcmp(argv[i],"--ext")==0) || (strcmp(argv[i],"/only")==0))
+    else if((strcmp(argv[i],"--min-size")==0) || (strcmp(argv[i],"/min-size")==0) || (strcmp(argv[i],"-min-size")==0))
+    {
+      if(i+1>=argc || ph_parse_size_arg(argv[i+1], &options.min_size) != 0)
+      {
+        fprintf(stderr, "photorec-ng: invalid size for %s (examples: 1024, 64K, 5M, 1G)\n", argv[i]);
+        delete_list_disk(list_disk);
+        free(params.recup_dir);
+        return 1;
+      }
+      i++;
+    }
+    else if((strcmp(argv[i],"--max-size")==0) || (strcmp(argv[i],"/max-size")==0) || (strcmp(argv[i],"-max-size")==0))
+    {
+      if(i+1>=argc || ph_parse_size_arg(argv[i+1], &options.max_size) != 0)
+      {
+        fprintf(stderr, "photorec-ng: invalid size for %s (examples: 1024, 64K, 5M, 1G)\n", argv[i]);
+        delete_list_disk(list_disk);
+        free(params.recup_dir);
+        return 1;
+      }
+      i++;
+    }
+    else if((strcmp(argv[i],"--only")==0) || (strcmp(argv[i],"--ext")==0) || (strcmp(argv[i],"/only")==0) ||
+            (strcmp(argv[i],"-only")==0) || (strcmp(argv[i],"-ext")==0) || (strcmp(argv[i],"/ext")==0))
     {
       if(i+1>=argc)
       {
@@ -581,7 +730,7 @@ int main( int argc, char **argv )
         fclose(mf);
       }
     }
-    else if((strcmp(argv[i],"--case-id")==0) || (strcmp(argv[i],"-case-id")==0))
+    else if((strcmp(argv[i],"--case-id")==0) || (strcmp(argv[i],"-case-id")==0) || (strcmp(argv[i],"/case-id")==0))
     {
       if(i+1>=argc)
       {
@@ -592,7 +741,7 @@ int main( int argc, char **argv )
       }
       options.case_id=argv[++i];
     }
-    else if((strcmp(argv[i],"--examiner")==0) || (strcmp(argv[i],"-examiner")==0))
+    else if((strcmp(argv[i],"--examiner")==0) || (strcmp(argv[i],"-examiner")==0) || (strcmp(argv[i],"/examiner")==0))
     {
       if(i+1>=argc)
       {
@@ -603,7 +752,7 @@ int main( int argc, char **argv )
       }
       options.examiner=argv[++i];
     }
-    else if((strcmp(argv[i],"--notes")==0) || (strcmp(argv[i],"-notes")==0))
+    else if((strcmp(argv[i],"--notes")==0) || (strcmp(argv[i],"-notes")==0) || (strcmp(argv[i],"/notes")==0))
     {
       if(i+1>=argc)
       {
@@ -620,22 +769,22 @@ int main( int argc, char **argv )
 #endif
     if(strcmp(argv[i],"/cmd")==0 || strcmp(argv[i],"-cmd")==0 || strcmp(argv[i],"--cmd")==0)
     {
-      if(i+2>=argc)
-      {
-	fprintf(stderr, "Missing arguments for %s (expected: %s <device> <commands>)\n", argv[i], argv[i]);
-	delete_list_disk(list_disk);
-	free(params.recup_dir);
-	return 1;
-      }
 #ifndef DISABLED_FOR_FRAMAC
-      if(strcmp(argv[i+1],"resume")==0)
+      if(i+1<argc && strcmp(argv[i+1],"resume")==0)
       {
-	params.cmd_device=argv[++i];
+        params.cmd_device=argv[++i];
       }
       else
 #endif
       {
         disk_t *disk_car;
+        if(i+2>=argc)
+        {
+          fprintf(stderr, "Missing arguments for %s (expected: %s <device> <commands> or %s resume)\n", argv[i], argv[i], argv[i]);
+          delete_list_disk(list_disk);
+          free(params.recup_dir);
+          return 1;
+        }
         params.cmd_device=argv[++i];
 #ifdef DISABLED_FOR_FRAMAC
         params.cmd_device="disk.dd";
@@ -678,6 +827,21 @@ int main( int argc, char **argv )
 #endif
   }
 #ifndef DISABLED_FOR_FRAMAC
+  if(do_list_formats!=0)
+  {
+    ph_print_formats(options.list_file_format, options.json_output);
+    delete_list_disk(list_disk);
+    free(params.recup_dir);
+    return 0;
+  }
+  if(options.min_size > 0 && options.max_size > 0 && options.min_size > options.max_size)
+  {
+    fprintf(stderr, "photorec-ng: --min-size (%llu) cannot exceed --max-size (%llu)\n",
+            (unsigned long long)options.min_size, (unsigned long long)options.max_size);
+    delete_list_disk(list_disk);
+    free(params.recup_dir);
+    return 1;
+  }
   if(do_doctor!=0)
   {
     int rc = td_run_doctor("photorec-ng", options.json_output, params.recup_dir);
@@ -689,12 +853,14 @@ int main( int argc, char **argv )
   {
     /* Validate --only early before initializing ncurses */
     reset_array_file_enable(options.list_file_format);
-    if(ph_apply_only_filter(options.list_file_format, only_spec) != 0)
+    if(ph_apply_only_filter(options.list_file_format, only_spec, &only_subfilter) != 0)
     {
       delete_list_disk(list_disk);
       free(params.recup_dir);
       return 1;
     }
+    if(only_subfilter)
+      options.only_subext_spec = only_spec;
   }
 #endif
   /*@ assert valid_ph_param(&params); */
@@ -720,7 +886,14 @@ int main( int argc, char **argv )
   if(create_log!=TD_LOG_NONE && log_opened==0)
     log_opened=log_open_default(logfile, create_log, &log_errno);
 #ifndef DISABLED_FOR_FRAMAC
-  if(options.json_output && params.cmd_run == NULL && do_list == 0)
+  if(options.dry_run != 0 && params.cmd_run == NULL && do_list == 0 &&
+     list_disk != NULL && list_disk->disk != NULL)
+  {
+    static char dry_run_cmd[] = "partition_none,search";
+    params.cmd_device = list_disk->disk->device;
+    params.cmd_run = dry_run_cmd;
+  }
+  if(options.json_output && params.cmd_run == NULL && do_list == 0 && options.dry_run == 0)
     do_list = 1;
   if(do_list!=0)
   {
@@ -798,23 +971,25 @@ int main( int argc, char **argv )
 #endif
 #ifdef HAVE_NCURSES
   /* ncurses need locale for correct unicode support */
-#if !defined(DJGPP) && !defined(__MINGW32__) && defined(HAVE_UNISTD_H)
-  if(params.cmd_run == NULL && (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)))
   {
-    fprintf(stderr, "photorec-ng: interactive TUI requires a terminal (TTY).\n"
-                    "For scripts or pipes, use --list, --doctor, --json, or --cmd.\n");
-    delete_list_disk(list_disk);
-    free(params.recup_dir);
-    log_close();
-    return 1;
-  }
-#endif
-  if(params.cmd_run!=NULL && (options.json_output
+    const int is_cmd_resume = (params.cmd_device != NULL && strcmp(params.cmd_device, "resume") == 0);
 #if !defined(DJGPP) && !defined(__MINGW32__) && defined(HAVE_UNISTD_H)
-     || !isatty(STDOUT_FILENO)
+    if(params.cmd_run == NULL && !is_cmd_resume && (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)))
+    {
+      fprintf(stderr, "photorec-ng: interactive TUI requires a terminal (TTY).\n"
+                      "For scripts or pipes, use --list, --list-formats, --doctor, --json, --dry-run, or --cmd.\n");
+      delete_list_disk(list_disk);
+      free(params.recup_dir);
+      log_close();
+      return 1;
+    }
 #endif
-    ))
-  {
+    if((params.cmd_run!=NULL || is_cmd_resume) && (options.json_output || options.dry_run
+#if !defined(DJGPP) && !defined(__MINGW32__) && defined(HAVE_UNISTD_H)
+       || !isatty(STDOUT_FILENO)
+#endif
+      ))
+    {
 #if !defined(DJGPP) && !defined(__MINGW32__)
     static char dumb_term[]="dumb";
     json_devnull_out=fopen("/dev/null", "w");
@@ -850,6 +1025,7 @@ int main( int argc, char **argv )
     free(params.recup_dir);
     log_close();
     return 1;
+  }
   }
 #if defined(HAVE_GETEUID) && !defined(__CYGWIN__) && !defined(__MINGW32__) && !defined(DJGPP)
   if(geteuid()!=0 && argc==1)
@@ -932,7 +1108,10 @@ int main( int argc, char **argv )
   file_options_load(options.list_file_format);
 #ifndef DISABLED_FOR_FRAMAC
   if(only_spec != NULL)
-    (void)ph_apply_only_filter(options.list_file_format, only_spec);
+  {
+    (void)ph_apply_only_filter(options.list_file_format, only_spec, &only_subfilter);
+    options.only_subext_spec = only_subfilter ? only_spec : NULL;
+  }
 #endif
 #ifdef SUDO_BIN
   if(list_disk==NULL && geteuid()!=0)

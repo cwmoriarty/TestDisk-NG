@@ -337,7 +337,7 @@ static int ntfs_dir(disk_t *disk_car, const partition_t *partition, dir_data_t *
   return 0;
 }
 
-enum { bufsize = 4096 };
+enum { bufsize = 65536 };
 
 static copy_file_t ntfs_copy(disk_t *disk_car, const partition_t *partition, dir_data_t *dir_data, const file_info_t *file)
 {
@@ -364,7 +364,7 @@ static copy_file_t ntfs_copy(disk_t *disk_car, const partition_t *partition, dir
       ntfs_inode_close(inode);
       return CP_NOMEM;
     }
-    stream_name=strrchr(dir_data->current_directory, ':');
+    stream_name = ((file->status & FILE_STATUS_ADS) != 0) ? strrchr(dir_data->current_directory, ':') : NULL;
     if(stream_name)
       stream_name++;
     if(stream_name != NULL)
@@ -379,6 +379,7 @@ static copy_file_t ntfs_copy(disk_t *disk_car, const partition_t *partition, dir
 	log_error("ntfs_mbstoucs failed\n");
       else
 	attr = ntfs_attr_open(inode, AT_DATA, stream_name_ucs, len);
+      free(stream_name_ucs);
     }
     else
       attr = ntfs_attr_open(inode, AT_DATA, NULL, 0);

@@ -269,89 +269,102 @@ static void file_rename_mov(file_recovery_t *file_recovery)
   @ terminates \true;
   @ assigns  \nothing;
   @*/
+#define MOV_FOURCC(a,b,c,d) ((((uint32_t)(unsigned char)(a))<<24) | (((uint32_t)(unsigned char)(b))<<16) | (((uint32_t)(unsigned char)(c))<<8) | ((uint32_t)(unsigned char)(d)))
+
 static inline int is_known_atom(const unsigned char *atom)
 {
-  if( (atom[0]=='a' && atom[1]=='s' && atom[2]=='o' && atom[3]=='c') ||
-      (atom[0]=='b' && atom[1]=='e' && atom[2]=='a' && atom[3]=='m') ||
-      (atom[0]=='b' && atom[1]=='r' && atom[2]=='o' && atom[3]=='b') ||
-      (atom[0]=='b' && atom[1]=='x' && atom[2]=='m' && atom[3]=='l') ||
-      (atom[0]=='B' && atom[1]=='C' && atom[2]=='I' && atom[3]=='D') ||
-      (atom[0]=='C' && atom[1]=='A' && atom[2]=='M' && atom[3]=='E') ||
-      (atom[0]=='c' && atom[1]=='h' && atom[2]=='p' && atom[3]=='l') ||
-      (atom[0]=='C' && atom[1]=='M' && atom[2]=='T' && atom[3]>='1' && atom[3]<='4') ||
-      (atom[0]=='c' && atom[1]=='m' && atom[2]=='o' && atom[3]=='v') ||
-      (atom[0]=='c' && atom[1]=='m' && atom[2]=='v' && atom[3]=='d') ||
-      (atom[0]=='C' && atom[1]=='N' && atom[2]=='C' && atom[3]=='V') ||
-      (atom[0]=='C' && atom[1]=='N' && atom[2]=='D' && atom[3]=='A') ||
-      (atom[0]=='C' && atom[1]=='N' && atom[2]=='O' && atom[3]=='P') ||
-      (atom[0]=='C' && atom[1]=='N' && atom[2]=='T' && atom[3]=='H') ||
-      (atom[0]=='c' && atom[1]=='o' && atom[2]=='l' && atom[3]=='r') ||
-      (atom[0]=='c' && atom[1]=='p' && atom[2]=='r' && atom[3]=='t') ||
-      (atom[0]=='c' && atom[1]=='t' && atom[2]=='b' && atom[3]=='o') ||
-      (atom[0]=='d' && atom[1]=='b' && atom[2]=='g' && atom[3]=='i') ||
-      (atom[0]=='d' && atom[1]=='c' && atom[2]=='o' && atom[3]=='m') ||
-      (atom[0]=='d' && atom[1]=='j' && atom[2]=='m' && atom[3]=='d') ||
-      (atom[0]=='e' && atom[1]=='d' && atom[2]=='t' && atom[3]=='s') ||
-      (atom[0]=='e' && atom[1]=='m' && atom[2]=='s' && atom[3]=='g') ||
-      (atom[0]=='E' && atom[1]=='x' && atom[2]=='i' && atom[3]=='f') ||
-      (atom[0]=='F' && atom[1]=='I' && atom[2]=='R' && atom[3]=='M') ||
-      (atom[0]=='f' && atom[1]=='r' && atom[2]=='e' && atom[3]=='a') ||
-      (atom[0]=='f' && atom[1]=='r' && atom[2]=='e' && atom[3]=='e') ||
-      (atom[0]=='f' && atom[1]=='t' && atom[2]=='y' && atom[3]=='p') ||
-      (atom[0]=='G' && atom[1]=='o' && atom[2]=='P' && atom[3]=='r') ||
-      (atom[0]=='G' && atom[1]=='P' && atom[2]=='M' && atom[3]=='F') ||
-      (atom[0]=='g' && atom[1]=='p' && atom[2]=='m' && atom[3]=='f') ||
-      (atom[0]=='G' && atom[1]=='U' && atom[2]=='M' && atom[3]=='I') ||
-      (atom[0]=='H' && atom[1]=='M' && atom[2]=='M' && atom[3]=='T') ||
-      (atom[0]=='h' && atom[1]=='r' && atom[2]=='g' && atom[3]=='m') ||
-      (atom[0]=='i' && atom[1]=='l' && atom[2]=='s' && atom[3]=='t') ||
-      (atom[0]=='i' && atom[1]=='o' && atom[2]=='d' && atom[3]=='s') ||
-      (atom[0]=='j' && atom[1]=='b' && atom[2]=='r' && atom[3]=='d') ||
-      (atom[0]=='j' && atom[1]=='p' && atom[2]=='2' && atom[3]=='c') ||
-      (atom[0]=='j' && atom[1]=='p' && atom[2]=='2' && atom[3]=='h') ||
-      (atom[0]=='j' && atom[1]=='u' && atom[2]=='m' && atom[3]=='b') ||
-      (atom[0]=='j' && atom[1]=='u' && atom[2]=='n' && atom[3]=='k') ||
-      (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='c') ||
-      (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='i') ||
-      (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='l') ||
-      (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='p') ||
-      (atom[0]=='j' && atom[1]=='x' && atom[2]=='l' && atom[3]=='r') ||
-      (atom[0]=='k' && atom[1]=='e' && atom[2]=='y' && atom[3]=='s') ||
-      (atom[0]=='L' && atom[1]=='E' && atom[2]=='N' && atom[3]=='S') ||
-      (atom[0]=='l' && atom[1]=='o' && atom[2]=='c' && atom[3]=='i') ||
-      (atom[0]=='m' && atom[1]=='d' && atom[2]=='i' && atom[3]=='a') ||
-      (atom[0]=='m' && atom[1]=='e' && atom[2]=='c' && atom[3]=='o') ||
-      (atom[0]=='m' && atom[1]=='e' && atom[2]=='t' && atom[3]=='a') ||
-      (atom[0]=='m' && atom[1]=='f' && atom[2]=='r' && atom[3]=='a') ||
-      (atom[0]=='m' && atom[1]=='o' && atom[2]=='o' && atom[3]=='f') ||
-      (atom[0]=='m' && atom[1]=='o' && atom[2]=='o' && atom[3]=='v') ||
-      (atom[0]=='M' && atom[1]=='T' && atom[2]=='R' && atom[3]=='X') ||
-      (atom[0]=='M' && atom[1]=='U' && atom[2]=='I' && atom[3]=='D') ||
-      (atom[0]=='m' && atom[1]=='v' && atom[2]=='e' && atom[3]=='x') ||
-      (atom[0]=='P' && atom[1]=='A' && atom[2]=='N' && atom[3]=='A') ||
-      (atom[0]=='p' && atom[1]=='d' && atom[2]=='i' && atom[3]=='n') ||
-      (atom[0]=='P' && atom[1]=='I' && atom[2]=='C' && atom[3]=='T') ||
-      (atom[0]=='p' && atom[1]=='n' && atom[2]=='o' && atom[3]=='t') ||
-      (atom[0]=='p' && atom[1]=='r' && atom[2]=='f' && atom[3]=='t') ||
-      (atom[0]=='P' && atom[1]=='R' && atom[2]=='V' && atom[3]=='W') ||
-      (atom[0]=='r' && atom[1]=='r' && atom[2]=='e' && atom[3]=='q') ||
-      (atom[0]=='S' && atom[1]=='E' && atom[2]=='T' && atom[3]=='T') ||
-      (atom[0]=='s' && atom[1]=='i' && atom[2]=='d' && atom[3]=='x') ||
-      (atom[0]=='s' && atom[1]=='k' && atom[2]=='i' && atom[3]=='p') ||
-      (atom[0]=='s' && atom[1]=='s' && atom[2]=='i' && atom[3]=='x') ||
-      (atom[0]=='s' && atom[1]=='t' && atom[2]=='b' && atom[3]=='l') ||
-      (atom[0]=='s' && atom[1]=='t' && atom[2]=='y' && atom[3]=='p') ||
-      (atom[0]=='t' && atom[1]=='a' && atom[2]=='p' && atom[3]=='t') ||
-      (atom[0]=='T' && atom[1]=='H' && atom[2]=='M' && atom[3]=='B') ||
-      (atom[0]=='t' && atom[1]=='h' && atom[2]=='u' && atom[3]=='m') ||
-      (atom[0]=='t' && atom[1]=='r' && atom[2]=='a' && atom[3]=='k') ||
-      (atom[0]=='u' && atom[1]=='d' && atom[2]=='t' && atom[3]=='a') ||
-      (atom[0]=='u' && atom[1]=='u' && atom[2]=='i' && atom[3]=='d') ||
-      (atom[0]=='w' && atom[1]=='i' && atom[2]=='d' && atom[3]=='e') ||
-      (atom[0]=='X' && atom[1]=='M' && atom[2]=='P' && atom[3]=='_') ||
-      (atom[0]=='x' && atom[1]=='m' && atom[2]=='l' && atom[3]==' ') )
-    return 1;
-  return 0;
+  const uint32_t tag = MOV_FOURCC(atom[0], atom[1], atom[2], atom[3]);
+  switch(tag)
+  {
+    case MOV_FOURCC('a','s','o','c'):
+    case MOV_FOURCC('b','e','a','m'):
+    case MOV_FOURCC('b','r','o','b'):
+    case MOV_FOURCC('b','x','m','l'):
+    case MOV_FOURCC('B','C','I','D'):
+    case MOV_FOURCC('C','A','M','E'):
+    case MOV_FOURCC('c','h','p','l'):
+    case MOV_FOURCC('C','M','T','1'):
+    case MOV_FOURCC('C','M','T','2'):
+    case MOV_FOURCC('C','M','T','3'):
+    case MOV_FOURCC('C','M','T','4'):
+    case MOV_FOURCC('c','m','o','v'):
+    case MOV_FOURCC('c','m','v','d'):
+    case MOV_FOURCC('C','N','C','V'):
+    case MOV_FOURCC('C','N','D','A'):
+    case MOV_FOURCC('C','N','O','P'):
+    case MOV_FOURCC('C','N','T','H'):
+    case MOV_FOURCC('c','o','l','r'):
+    case MOV_FOURCC('c','p','r','t'):
+    case MOV_FOURCC('c','t','b','o'):
+    case MOV_FOURCC('d','b','g','i'):
+    case MOV_FOURCC('d','c','o','m'):
+    case MOV_FOURCC('d','j','m','d'):
+    case MOV_FOURCC('e','d','t','s'):
+    case MOV_FOURCC('e','m','s','g'):
+    case MOV_FOURCC('E','x','i','f'):
+    case MOV_FOURCC('F','I','R','M'):
+    case MOV_FOURCC('f','r','e','a'):
+    case MOV_FOURCC('f','r','e','e'):
+    case MOV_FOURCC('G','o','P','r'):
+    case MOV_FOURCC('G','P','M','F'):
+    case MOV_FOURCC('g','p','m','f'):
+    case MOV_FOURCC('G','U','M','I'):
+    case MOV_FOURCC('g','u','m','i'):
+    case MOV_FOURCC('H','M','M','T'):
+    case MOV_FOURCC('h','r','g','m'):
+    case MOV_FOURCC('i','l','s','t'):
+    case MOV_FOURCC('i','o','d','s'):
+    case MOV_FOURCC('j','b','r','d'):
+    case MOV_FOURCC('j','p','2','c'):
+    case MOV_FOURCC('j','p','2','h'):
+    case MOV_FOURCC('j','u','m','b'):
+    case MOV_FOURCC('j','u','n','k'):
+    case MOV_FOURCC('j','x','l','c'):
+    case MOV_FOURCC('j','x','l','i'):
+    case MOV_FOURCC('j','x','l','l'):
+    case MOV_FOURCC('j','x','l','m'):
+    case MOV_FOURCC('j','x','l','p'):
+    case MOV_FOURCC('j','x','l','r'):
+    case MOV_FOURCC('k','e','y','s'):
+    case MOV_FOURCC('L','E','N','S'):
+    case MOV_FOURCC('l','o','c','i'):
+    case MOV_FOURCC('m','d','i','a'):
+    case MOV_FOURCC('m','e','c','o'):
+    case MOV_FOURCC('m','e','t','a'):
+    case MOV_FOURCC('m','f','r','a'):
+    case MOV_FOURCC('m','o','o','f'):
+    case MOV_FOURCC('m','o','o','v'):
+    case MOV_FOURCC('M','T','R','X'):
+    case MOV_FOURCC('M','U','I','D'):
+    case MOV_FOURCC('m','v','e','x'):
+    case MOV_FOURCC('P','A','N','A'):
+    case MOV_FOURCC('p','d','i','n'):
+    case MOV_FOURCC('P','I','C','T'):
+    case MOV_FOURCC('p','n','o','t'):
+    case MOV_FOURCC('p','r','f','t'):
+    case MOV_FOURCC('P','R','V','W'):
+    case MOV_FOURCC('r','r','e','q'):
+    case MOV_FOURCC('S','E','T','T'):
+    case MOV_FOURCC('s','i','d','x'):
+    case MOV_FOURCC('s','k','i','p'):
+    case MOV_FOURCC('s','s','i','x'):
+    case MOV_FOURCC('s','t','b','l'):
+    case MOV_FOURCC('s','t','y','p'):
+    case MOV_FOURCC('t','a','g','s'):
+    case MOV_FOURCC('t','a','p','t'):
+    case MOV_FOURCC('T','H','M','B'):
+    case MOV_FOURCC('t','h','u','m'):
+    case MOV_FOURCC('t','r','a','k'):
+    case MOV_FOURCC('u','d','t','a'):
+    case MOV_FOURCC('u','u','i','d'):
+    case MOV_FOURCC('w','i','d','e'):
+    case MOV_FOURCC('X','M','P','_'):
+    case MOV_FOURCC('x','m','l',' '):
+    case MOV_FOURCC('X','t','r','a'):
+      return 1;
+    default:
+      return 0;
+  }
 }
 
 /*@
@@ -428,6 +441,12 @@ static data_check_t data_check_mov(const unsigned char *buffer, const unsigned i
 	return -((atom_size + buffer_size/2 - 1)/ (buffer_size/2));
       }
 #endif
+    }
+    else if(file_recovery->calculated_file_size == 12ULL &&
+        buffer[i+4]=='f' && buffer[i+5]=='t' && buffer[i+6]=='y' && buffer[i+7]=='p')
+    {
+      /* Container signature box (12-byte 'JXL ' or 'jP  ') is immediately followed by ftyp */
+      file_recovery->calculated_file_size+=atom_size;
     }
     else if(is_known_atom(&buffer[i+4]))
     {
@@ -812,8 +831,8 @@ static int header_check_mov(const unsigned char *buffer, const unsigned int buff
   if(file_recovery->file_stat!=NULL &&
       file_recovery->file_check!=NULL &&
       file_recovery->file_stat->file_hint==&file_hint_mov &&
-      file_recovery->file_size <= file_recovery->calculated_file_size)
-  { /* PhotoRec is already inside or at a box boundary of this ISO BMFF / MOV file */
+      file_recovery->file_size < file_recovery->calculated_file_size)
+  { /* PhotoRec is strictly inside an active ISO BMFF / MOV box (do not absorb a back-to-back file at a box boundary) */
     header_ignored(file_recovery_new);
     return 0;
   }

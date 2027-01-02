@@ -51,6 +51,7 @@
 #include "guardrails.h"
 #include "crc.h"
 #include "log.h"
+#include "json_out.h"
 #include "rollback.h"
 
 static void sanitize_dev_name(const char *dev, char *out, size_t out_sz)
@@ -422,6 +423,238 @@ int safety_rollback_backup(disk_t *disk_car, const char *action_desc, char *out_
 int rollback_create_snapshot(disk_t *disk_car, const char *action_desc, char *out_journal_path, size_t path_max)
 {
   return safety_rollback_backup(disk_car, action_desc, out_journal_path, path_max);
+}
+
+int testdisk_rollback_inspect(const char *undo_filename, int json_output)
+{
+  FILE *fp;
+  td_rollback_header_t hdr;
+  char magic[TD_UNDO_MAGIC_LEN];
+  td_rollback_chunk_hdr_t chunk_hdrs[TD_ROLLBACK_MAX_CHUNKS];
+  uint32_t i;
+
+  if(undo_filename == NULL || *undo_filename == '\0')
+  {
+    fprintf(stderr, "Error: No rollback journal file specified.\n");
+    return -1;
+  }
+  fp = fopen(undo_filename, "rb");
+  if(fp == NULL)
+  {
+    fprintf(stderr, "Error: Cannot open rollback journal '%s': %s\n", undo_filename, strerror(errno));
+    return -2;
+  }
+  memset(&hdr, 0, sizeof(hdr));
+  memset(chunk_hdrs, 0, sizeof(chunk_hdrs));
+  if(fread(magic, sizeof(magic), 1, fp) != 1)
+  {
+    fprintf(stderr, "Error: Corrupted journal '%s' (truncated header).\n", undo_filename);
+    fclose(fp);
+    return -3;
+  }
+  if(memcmp(magic, TD_UNDO_MAGIC, TD_UNDO_MAGIC_LEN) == 0)
+  {
+    unsigned char raw_hdr[TD_UNDO_V2_HDR_SIZE];
+    memcpy(raw_hdr, magic, TD_UNDO_MAGIC_LEN);
+    if(fread(raw_hdr + TD_UNDO_MAGIC_LEN, TD_UNDO_V2_HDR_SIZE - TD_UNDO_MAGIC_LEN, 1, fp) != 1)
+    {
+      fprintf(stderr, "Error: Corrupted journal '%s' (truncated v2 header).\n", undo_filename);
+      fclose(fp);
+      return -3;
+    }
+    if(td_read_le32(raw_hdr + 356) != get_crc32(raw_hdr, 356U, 0xFFFFFFFFU))
+    {
+      fprintf(stderr, "Error: Rollback journal header checksum failure (header corrupted)!\n");
+      fclose(fp);
+      return -5;
+    }
+    memcpy(hdr.magic, raw_hdr, TD_UNDO_MAGIC_LEN);
+    hdr.timestamp = td_read_le64(raw_hdr + 8);
+    hdr.disk_size = td_read_le64(raw_hdr + 16);
+    hdr.sector_size = td_read_le32(raw_hdr + 24);
+    hdr.num_chunks = td_read_le32(raw_hdr + 28);
+    memcpy(hdr.device, raw_hdr + 32, sizeof(hdr.device));
+    memcpy(hdr.model, raw_hdr + 160, sizeof(hdr.model));
+    memcpy(hdr.serial_no, raw_hdr + 224, sizeof(hdr.serial_no));
+    memcpy(hdr.action_desc, raw_hdr + 288, sizeof(hdr.action_desc));
+    hdr.header_crc32 = td_read_le32(raw_hdr + 356);
+    hdr.version = 2;
+  }
+  else if(memcmp(magic, TD_UNDO_MAGIC_V1, TD_UNDO_MAGIC_LEN) == 0)
+  {
+    td_rollback_header_v1_t v1;
+    memcpy(v1.magic, magic, TD_UNDO_MAGIC_LEN);
+    if(fread(((unsigned char *)&v1) + TD_UNDO_MAGIC_LEN, sizeof(v1) - TD_UNDO_MAGIC_LEN, 1, fp) != 1)
+    {
+      fprintf(stderr, "Error: Corrupted journal '%s' (truncated v1 header).\n", undo_filename);
+      fclose(fp);
+      return -3;
+    }
+    if(v1.header_crc32 != get_crc32(&v1, (unsigned int)offsetof(td_rollback_header_v1_t, header_crc32), 0xFFFFFFFFU))
+    {
+      fprintf(stderr, "Error: Rollback journal header checksum failure (header corrupted)!\n");
+      fclose(fp);
+      return -5;
+    }
+    memcpy(hdr.magic, v1.magic, TD_UNDO_MAGIC_LEN);
+    hdr.timestamp = v1.timestamp;
+    hdr.disk_size = v1.disk_size;
+    hdr.sector_size = v1.sector_size;
+    memcpy(hdr.device, v1.device, sizeof(hdr.device));
+    memcpy(hdr.model, v1.model, sizeof(hdr.model));
+    memcpy(hdr.action_desc, v1.action_desc, sizeof(hdr.action_desc));
+    hdr.num_chunks = v1.num_chunks;
+    hdr.header_crc32 = v1.header_crc32;
+    hdr.version = 1;
+  }
+  else
+  {
+    fprintf(stderr, "Error: '%s' is not a valid TestDisk safety rollback journal (invalid magic).\n", undo_filename);
+    fclose(fp);
+    return -4;
+  }
+
+  hdr.device[sizeof(hdr.device) - 1] = '\0';
+  hdr.model[sizeof(hdr.model) - 1] = '\0';
+  hdr.serial_no[sizeof(hdr.serial_no) - 1] = '\0';
+  hdr.action_desc[sizeof(hdr.action_desc) - 1] = '\0';
+
+  if(hdr.sector_size < 512U || hdr.sector_size > 65536U ||
+     (hdr.sector_size & (hdr.sector_size - 1U)) != 0U ||
+     hdr.disk_size < hdr.sector_size ||
+     hdr.num_chunks == 0 || hdr.num_chunks > TD_ROLLBACK_MAX_CHUNKS)
+  {
+    fprintf(stderr, "Error: Invalid header geometry or chunk count in '%s'.\n", undo_filename);
+    fclose(fp);
+    return -6;
+  }
+
+  for(i = 0; i < hdr.num_chunks; i++)
+  {
+    unsigned char raw_ch[TD_UNDO_V2_CHUNK_SIZE];
+    unsigned char *buf;
+    uint32_t c_crc;
+    if(hdr.version == 2)
+    {
+      if(fread(raw_ch, sizeof(raw_ch), 1, fp) != 1)
+      {
+        fprintf(stderr, "Error: Truncated chunk header #%u.\n", i);
+        fclose(fp);
+        return -7;
+      }
+      chunk_hdrs[i].offset_bytes = td_read_le64(raw_ch + 0);
+      chunk_hdrs[i].size_bytes = td_read_le32(raw_ch + 8);
+      chunk_hdrs[i].chunk_crc32 = td_read_le32(raw_ch + 12);
+    }
+    else
+    {
+      if(fread(&chunk_hdrs[i], sizeof(td_rollback_chunk_hdr_t), 1, fp) != 1)
+      {
+        fprintf(stderr, "Error: Truncated chunk header #%u.\n", i);
+        fclose(fp);
+        return -7;
+      }
+    }
+    if(chunk_hdrs[i].size_bytes == 0 || chunk_hdrs[i].size_bytes > (1024U * 1024U * 64U) ||
+       (chunk_hdrs[i].offset_bytes % hdr.sector_size) != 0 ||
+       (chunk_hdrs[i].size_bytes % hdr.sector_size) != 0 ||
+       chunk_hdrs[i].offset_bytes > hdr.disk_size ||
+       (uint64_t)chunk_hdrs[i].size_bytes > hdr.disk_size - chunk_hdrs[i].offset_bytes)
+    {
+      fprintf(stderr, "Error: Invalid chunk #%u bounds.\n", i);
+      fclose(fp);
+      return -8;
+    }
+    buf = (unsigned char *)malloc(chunk_hdrs[i].size_bytes);
+    if(buf == NULL)
+    {
+      fclose(fp);
+      return -9;
+    }
+    if(fread(buf, chunk_hdrs[i].size_bytes, 1, fp) != 1)
+    {
+      fprintf(stderr, "Error: Truncated payload in chunk #%u.\n", i);
+      free(buf);
+      fclose(fp);
+      return -10;
+    }
+    if(hdr.version == 2)
+    {
+      c_crc = get_crc32(raw_ch, 12U, 0xFFFFFFFFU);
+      c_crc = get_crc32(buf, chunk_hdrs[i].size_bytes, c_crc);
+    }
+    else
+    {
+      c_crc = get_crc32(buf, chunk_hdrs[i].size_bytes, 0xFFFFFFFFU);
+    }
+    free(buf);
+    if(c_crc != chunk_hdrs[i].chunk_crc32)
+    {
+      fprintf(stderr, "Error: Checksum mismatch in chunk #%u! Journal data is corrupted.\n", i);
+      fclose(fp);
+      return -11;
+    }
+  }
+  fclose(fp);
+
+  {
+    time_t snap_time = (time_t)hdr.timestamp;
+    struct tm tm_snap;
+    char time_buf[64];
+    if(gmtime_r(&snap_time, &tm_snap) != NULL)
+      strftime(time_buf, sizeof(time_buf), "%Y-%m-%dT%H:%M:%SZ", &tm_snap);
+    else
+      snprintf(time_buf, sizeof(time_buf), "%llu", (unsigned long long)hdr.timestamp);
+
+    if(json_output)
+    {
+      fputs("{\n  \"tool\": \"testdisk-ng\",\n  \"command\": \"inspect\",\n  \"valid\": true,\n  \"journal\": ", stdout);
+      json_write_escaped_str(stdout, undo_filename);
+      fprintf(stdout, ",\n  \"format_version\": %d,\n  \"timestamp_utc\": ", hdr.version);
+      json_write_escaped_str(stdout, time_buf);
+      fputs(",\n  \"action\": ", stdout);
+      json_write_escaped_str(stdout, hdr.action_desc);
+      fputs(",\n  \"device\": ", stdout);
+      json_write_escaped_str(stdout, hdr.device);
+      fputs(",\n  \"model\": ", stdout);
+      json_write_escaped_str(stdout, hdr.model);
+      fputs(",\n  \"serial\": ", stdout);
+      json_write_escaped_str(stdout, hdr.serial_no);
+      fprintf(stdout, ",\n  \"disk_size_bytes\": %llu,\n  \"sector_size\": %u,\n  \"chunks\": [",
+              (unsigned long long)hdr.disk_size, hdr.sector_size);
+      for(i = 0; i < hdr.num_chunks; i++)
+      {
+        if(i > 0) fputc(',', stdout);
+        fprintf(stdout, "\n    {\"index\": %u, \"offset_bytes\": %llu, \"sector\": %llu, \"size_bytes\": %u, \"crc32\": \"0x%08x\"}",
+                i, (unsigned long long)chunk_hdrs[i].offset_bytes,
+                (unsigned long long)(chunk_hdrs[i].offset_bytes / hdr.sector_size),
+                chunk_hdrs[i].size_bytes, chunk_hdrs[i].chunk_crc32);
+      }
+      fputs("\n  ]\n}\n", stdout);
+      return 0;
+    }
+
+    printf("Journal verified (CRC32 OK, no disk writes performed):\n");
+    printf("  File:        %s (format v%d)\n", undo_filename, hdr.version);
+    printf("  Timestamp:   %s\n", time_buf);
+    printf("  Action:      %s\n", hdr.action_desc);
+    printf("  Device:      %s\n", hdr.device);
+    if(hdr.model[0])
+      printf("  Model:       %s\n", hdr.model);
+    if(hdr.serial_no[0])
+      printf("  Serial:      %s\n", hdr.serial_no);
+    printf("  Capacity:    %llu bytes (sector size %u B)\n",
+           (unsigned long long)hdr.disk_size, hdr.sector_size);
+    printf("  Chunks:      %u\n", hdr.num_chunks);
+    for(i = 0; i < hdr.num_chunks; i++)
+    {
+      printf("    [%u] offset %llu bytes (sector %llu), %u bytes, CRC32 0x%08x\n",
+             i, (unsigned long long)chunk_hdrs[i].offset_bytes,
+             (unsigned long long)(chunk_hdrs[i].offset_bytes / hdr.sector_size),
+             chunk_hdrs[i].size_bytes, chunk_hdrs[i].chunk_crc32);
+    }
+  }
+  return 0;
 }
 
 int testdisk_rollback_restore(const char *undo_filename, const char *override_device, int non_interactive)

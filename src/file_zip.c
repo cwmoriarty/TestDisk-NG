@@ -222,15 +222,20 @@ static int64_t file_get_pos(FILE *f, const void* needle, const unsigned int size
     if(avail >= size)
     {
       const size_t count_max = avail - size;
-      size_t count;
-      for(count = 0; count <= count_max; count++)
+      size_t count = 0;
+      while(count <= count_max)
       {
-        if(buffer[count] == first && memcmp(buffer + count, needle, size) == 0)
+        const unsigned char *hit = (const unsigned char *)memchr(buffer + count, first, count_max + 1U - count);
+        if(hit == NULL)
+          break;
+        count = (size_t)(hit - buffer);
+        if(memcmp(hit, needle, size) == 0)
         {
           if(my_fseek(f, (off_t)((int64_t)count - (int64_t)avail), SEEK_CUR) < 0)
             return -1;
           return total + (int64_t)count;
         }
+        count++;
       }
       total += (int64_t)(count_max + 1U);
       carry = size - 1U;
@@ -404,7 +409,12 @@ static int zip_parse_file_entry_fn(file_recovery_t *fr, const char **ext, const 
   log_info("%s (len=%lu)\n", filename, len);
 #endif
   if(*ext!=NULL)
+  {
+    /* Signed APKs place META-INF/MANIFEST.MF before AndroidManifest.xml: allow apk to override jar */
+    if(*ext == extension_jar && len==19 && memcmp(filename, "AndroidManifest.xml", 19)==0)
+      *ext = extension_apk;
     return 0;
+  }
   if(file_nbr==0)
   {
     msoffice=0;
@@ -650,50 +660,48 @@ static int zip_parse_file_entry(file_recovery_t *fr, const char **ext, const uns
         return -1;
       }
       {
-        unsigned char *ebuf = (unsigned char *)malloc((size_t)len);
-        if(ebuf != NULL)
+        unsigned char ebuf_stack[512];
+        unsigned char *ebuf = ((size_t)len <= sizeof(ebuf_stack)) ? ebuf_stack : (unsigned char *)malloc((size_t)len);
+        if(ebuf == NULL)
+          return -1;
+        if(fread(ebuf, 1, (size_t)len, fr->handle) != (size_t)len)
         {
-          if(fread(ebuf, 1, (size_t)len, fr->handle) == (size_t)len)
-          {
-            /* Walk TLV extra subfields to locate ZIP64 (0x0001) even after 0x5455/0x7875 */
-            size_t epos = 0;
-            while(epos + 4U <= (size_t)len)
-            {
-              const uint16_t etag = td_read_le16(ebuf + epos);
-              const uint16_t esz  = td_read_le16(ebuf + epos + 2U);
-              epos += 4U;
-              if(esz > (size_t)len - epos)
-                break;
-              if(etag == 0x0001U)
-              {
-                size_t zoff = 0;
-                if(le32(file->uncompressed_size) == 0xffffffffU)
-                  zoff += 8U;
-                if(le32(file->compressed_size) == 0xffffffffU && zoff + 8U <= (size_t)esz)
-                {
-                  zip64_comp = td_read_le64(ebuf + epos + zoff);
-                  have_zip64_comp = 1;
-                }
-                else if(esz >= 16U)
-                {
-                  zip64_comp = td_read_le64(ebuf + epos + 8U);
-                  have_zip64_comp = 1;
-                }
-                break;
-              }
-              epos += (size_t)esz;
-            }
-          }
-          free(ebuf);
+          if(ebuf != ebuf_stack)
+            free(ebuf);
+          return -1;
         }
-      }
-      if (my_fseek(fr->handle, fr->file_size, SEEK_SET) == -1 ||
-          my_fseek(fr->handle, len, SEEK_CUR) == -1)
-      {
-#ifdef DEBUG_ZIP
-        log_trace("zip: Unexpected EOF in file_entry header: %lu bytes expected\n", len);
-#endif
-        return -1;
+        /* Walk TLV extra subfields to locate ZIP64 (0x0001) even after 0x5455/0x7875 */
+        {
+          size_t epos = 0;
+          while(epos + 4U <= (size_t)len)
+          {
+            const uint16_t etag = td_read_le16(ebuf + epos);
+            const uint16_t esz  = td_read_le16(ebuf + epos + 2U);
+            epos += 4U;
+            if(esz > (size_t)len - epos)
+              break;
+            if(etag == 0x0001U)
+            {
+              size_t zoff = 0;
+              if(le32(file->uncompressed_size) == 0xffffffffU)
+                zoff += 8U;
+              if(le32(file->compressed_size) == 0xffffffffU && zoff + 8U <= (size_t)esz)
+              {
+                zip64_comp = td_read_le64(ebuf + epos + zoff);
+                have_zip64_comp = 1;
+              }
+              else if(esz >= 16U)
+              {
+                zip64_comp = td_read_le64(ebuf + epos + 8U);
+                have_zip64_comp = 1;
+              }
+              break;
+            }
+            epos += (size_t)esz;
+          }
+        }
+        if(ebuf != ebuf_stack)
+          free(ebuf);
       }
       fr->file_size += len;
       /*@ assert fr->file_size < 0x8000000000000000; */
@@ -1097,10 +1105,20 @@ static int zip64_parse_end_central_dir_locator(file_recovery_t *fr)
   @ assigns first_filename[0 .. 255];
   @ assigns msoffice, sh3d, ext_msoffice, expected_compressed_size;
   @*/
+/* Cache last validated archive classification so file_rename_zip() avoids re-parsing the entire ZIP */
+static struct {
+  int valid;
+  uint64_t file_size;
+  char filename[2048];
+  const char *ext;
+  char first_name[256];
+} g_last_zip_check;
+
 static void file_check_zip(file_recovery_t *fr)
 {
   const char *ext=NULL;
   unsigned int file_nbr=0;
+  g_last_zip_check.valid = 0;
   fr->file_size = 0;
   fr->offset_error=0;
   fr->offset_ok=0;
@@ -1174,6 +1192,9 @@ static void file_check_zip(file_recovery_t *fr)
       case ZIP_SIGNATURE: /* Signature */
         status = zip_parse_signature(fr);
         break;
+      case 0x30304B50U: /* WinZip PK00 single-segment prefix */
+        status = (fr->file_size == 4ULL) ? 0 : -1;
+        break;
       default:
 #ifdef DEBUG_ZIP
         if ((header&0xFFFF) != 0x4B50)
@@ -1194,7 +1215,15 @@ static void file_check_zip(file_recovery_t *fr)
     }
     /* Only end of central dir is end of archive, 64b version of it is before */
     if (header==ZIP_END_CENTRAL_DIR)
+    {
+      g_last_zip_check.valid = 1;
+      g_last_zip_check.file_size = fr->file_size;
+      strncpy(g_last_zip_check.filename, fr->filename, sizeof(g_last_zip_check.filename) - 1U);
+      g_last_zip_check.filename[sizeof(g_last_zip_check.filename) - 1U] = '\0';
+      g_last_zip_check.ext = ext;
+      memcpy(g_last_zip_check.first_name, first_filename, sizeof(g_last_zip_check.first_name));
       return;
+    }
     fr->offset_ok=file_size_old;
   }
 }
@@ -1209,6 +1238,29 @@ static void file_rename_zip(file_recovery_t *file_recovery)
   const char *ext=NULL;
   unsigned int file_nbr=0;
   file_recovery_t fr;
+  if(g_last_zip_check.valid &&
+     g_last_zip_check.file_size == file_recovery->file_size &&
+     strcmp(g_last_zip_check.filename, file_recovery->filename) == 0)
+  {
+    const char *cached_ext = g_last_zip_check.ext;
+    g_last_zip_check.valid = 0;
+    if(cached_ext != NULL)
+    {
+      file_rename(file_recovery, NULL, 0, 0, cached_ext, 1);
+      return;
+    }
+    {
+      unsigned int len;
+      for(len=0; len<32 &&
+          g_last_zip_check.first_name[len]!='\0' &&
+          g_last_zip_check.first_name[len]!='.' &&
+          g_last_zip_check.first_name[len]!='/' &&
+          g_last_zip_check.first_name[len]!='\\';
+          len++);
+      file_rename(file_recovery, g_last_zip_check.first_name, len, 0, "zip", 0);
+      return;
+    }
+  }
   reset_file_recovery(&fr);
   /*@ assert valid_read_string((char*)file_recovery->filename); */
   if((fr.handle=fopen(file_recovery->filename, "rb"))==NULL)
@@ -1281,7 +1333,7 @@ static void file_rename_zip(file_recovery_t *file_recovery)
       case ZIP_FILE_ENTRY: /* File Entry */
         status = zip_parse_file_entry(&fr, &ext, file_nbr);
 	file_nbr++;
-	if(ext!=NULL)
+	if(ext!=NULL && ext!=extension_jar)
 	{
 	  fclose(fr.handle);
 	  /*@ assert valid_read_string((char*)file_recovery->filename); */
@@ -1316,6 +1368,11 @@ static void file_rename_zip(file_recovery_t *file_recovery)
     {
       unsigned int len;
       fclose(fr.handle);
+      if(ext!=NULL)
+      {
+	file_rename(file_recovery, NULL, 0, 0, ext, 1);
+	return;
+      }
       /*@
         @ loop assigns len;
 	@ loop variant 32 - len;

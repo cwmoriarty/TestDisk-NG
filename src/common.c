@@ -156,24 +156,21 @@ int strncasecmp(const char * s1, const char * s2, size_t len)
 #ifndef HAVE_STRCASESTR
 char * strcasestr (const char *haystack, const char *needle)
 {
-  const char *p, *startn = NULL, *np = NULL;
-  for (p = haystack; *p; p++)
+  const char *h;
+  if(*needle == '\0')
+    return (char *)haystack;
+  for(h = haystack; *h != '\0'; h++)
   {
-    if (np)
+    const char *p = h;
+    const char *q = needle;
+    while(*p != '\0' && *q != '\0' &&
+          tolower((unsigned char)*p) == tolower((unsigned char)*q))
     {
-      if (toupper(*p) == toupper(*np))
-      {
-	if (!*++np)
-	  return startn;
-      }
-      else
-	np = NULL;
+      p++;
+      q++;
     }
-    else if (toupper(*p) == toupper(*needle))
-    {
-      np = needle + 1;
-      startn = p;
-    }
+    if(*q == '\0')
+      return (char *)h;
   }
   return NULL;
 }
@@ -182,7 +179,11 @@ char * strcasestr (const char *haystack, const char *needle)
 #if ! defined(HAVE_LOCALTIME_R) && ! defined(__MINGW32__) && !defined(DISABLED_FOR_FRAMAC)
 struct tm *localtime_r(const time_t *timep, struct tm *result)
 {
-  return localtime(timep);
+  struct tm *tmp = localtime(timep);
+  if(tmp == NULL || result == NULL)
+    return NULL;
+  *result = *tmp;
+  return result;
 }
 #endif
 

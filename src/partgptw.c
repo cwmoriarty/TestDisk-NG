@@ -107,12 +107,18 @@ static void partition_generate_gpt_entry(struct gpt_ent* gpt_entry, const partit
   gpt_entry->ent_lba_end=le64((partition->part_offset + partition->part_size - 1) / disk_car->sector_size);
   str2UCSle((uint16_t *)&gpt_entry->ent_name, partition->partname, sizeof(gpt_entry->ent_name)/2);
   if(entry >= 0)
+  {
     guid_cpy(&gpt_entry->ent_uuid, &gpt_entries_org[entry].ent_uuid);
-  else if(guid_cmp(partition->part_uuid, GPT_ENT_TYPE_UNUSED)!=0)
-    guid_cpy(&gpt_entry->ent_uuid, &partition->part_uuid);
+    gpt_entry->ent_attr = gpt_entries_org[entry].ent_attr;
+  }
   else
-    efi_generate_uuid(&gpt_entry->ent_uuid);
-  gpt_entry->ent_attr=le64(0);  /* May need fixing */
+  {
+    if(guid_cmp(partition->part_uuid, GPT_ENT_TYPE_UNUSED)!=0)
+      guid_cpy(&gpt_entry->ent_uuid, &partition->part_uuid);
+    else
+      efi_generate_uuid(&gpt_entry->ent_uuid);
+    gpt_entry->ent_attr=le64(0);
+  }
 }
 
 static int write_part_gpt_i386(disk_t *disk_car, const list_part_t *list_part)
@@ -250,7 +256,9 @@ int write_part_gpt(disk_t *disk_car, const list_part_t *list_part, const int ro,
   }
   gpt=(struct gpt_hdr*)MALLOC(disk_car->sector_size);
   gpt_org=(struct gpt_hdr*)MALLOC(disk_car->sector_size);
-  if(disk_car->pread(disk_car, gpt_org, disk_car->sector_size, disk_car->sector_size) == disk_car->sector_size)
+  if(disk_car->pread(disk_car, gpt_org, disk_car->sector_size, disk_car->sector_size) == (int)disk_car->sector_size &&
+     memcmp(gpt_org->hdr_sig, GPT_HDR_SIG, 8) == 0 &&
+     guid_cmp(gpt_org->hdr_guid, GPT_ENT_TYPE_UNUSED) != 0)
     guid_cpy(&gpt->hdr_guid, &gpt_org->hdr_guid);
   else
     efi_generate_uuid(&gpt->hdr_guid);

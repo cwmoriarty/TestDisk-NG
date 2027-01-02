@@ -35,6 +35,8 @@ typedef struct {
     uint8_t  inopblog;
     uint8_t  agblklog;
     uint8_t  blocklog;
+    uint8_t  dirblklog;
+    uint32_t dirblocksize;
     int      has_ftype;
 
     /* 1-entry dinode cache + 8-slot B+tree (BMAP/BMA3) block cache */
@@ -129,6 +131,13 @@ static int xfs_mount(legacyfs_t *fs) {
     p->inopblog = inopblog;
     p->agblklog = agblklog;
     p->blocklog = blocklog;
+    {
+        uint8_t dirblklog = sb[193];
+        if (dirblklog > 4U || ((uint64_t)bsize << dirblklog) > 65536U)
+            dirblklog = 0;
+        p->dirblklog = dirblklog;
+        p->dirblocksize = bsize << dirblklog;
+    }
 
     uint8_t v = (uint8_t)(versionnum & 0x0FU);
     /* XFS v5 enables ftype unless explicitly cleared; XFS v4 checks FEATURES2_FTYPE (0x200) or INCOMPAT_FTYPE (0x1) */
@@ -584,74 +593,92 @@ static int xfs_readdir(legacyfs_t *fs, uint64_t dir_ino, legacyfs_readdir_cb cb,
 
     /* XFS dir2 leaf space starts at logical offset 32 GiB (32ULL << (30 - blocklog)) */
     uint64_t leaf_off_blocks = (32ULL << 30) >> p->blocklog;
-    uint8_t *blk = (uint8_t *)malloc(p->blocksize);
+    const uint32_t dir_blks_per_db = 1U << p->dirblklog;
+    const size_t db_sz = p->dirblocksize ? (size_t)p->dirblocksize : (size_t)p->blocksize;
+    uint8_t *blk = (uint8_t *)malloc(db_sz);
     if (!blk) {
         free(vec.items);
         return -ENOMEM;
     }
 
     uint32_t dir_blks_scanned = 0;
-    for (size_t ei = 0; ei < vec.count && dir_blks_scanned < 65536U; ei++) {
+    uint64_t max_dir_logical = 0;
+    for (size_t ei = 0; ei < vec.count; ei++) {
         const xfs_extent_t *ext = &vec.items[ei];
         if (ext->startoff >= leaf_off_blocks || ext->unwritten) continue;
-        uint64_t count = ext->blockcount;
-        if (ext->startoff + count > leaf_off_blocks) {
-            count = leaf_off_blocks - ext->startoff;
+        uint64_t end_off = ext->startoff + ext->blockcount;
+        if (end_off > leaf_off_blocks) end_off = leaf_off_blocks;
+        if (end_off > max_dir_logical) max_dir_logical = end_off;
+    }
+
+    for (uint64_t db_off = 0; db_off < max_dir_logical && dir_blks_scanned < 65536U; db_off += dir_blks_per_db) {
+        int have_any = 0;
+        dir_blks_scanned++;
+        memset(blk, 0, db_sz);
+        for (uint32_t sub = 0; sub < dir_blks_per_db; sub++) {
+            uint64_t want_off = db_off + sub;
+            for (size_t ei = 0; ei < vec.count; ei++) {
+                const xfs_extent_t *ext = &vec.items[ei];
+                if (ext->unwritten) continue;
+                if (want_off >= ext->startoff && want_off < ext->startoff + ext->blockcount) {
+                    uint64_t byte_off = xfs_fsb_to_byte(p, ext->startblock + (want_off - ext->startoff));
+                    if (byte_off != UINT64_MAX &&
+                        lfs_read_bytes(fs, byte_off, p->blocksize, blk + (size_t)sub * p->blocksize) == 0) {
+                        have_any = 1;
+                    }
+                    break;
+                }
+            }
         }
-        for (uint64_t b = 0; b < count && dir_blks_scanned < 65536U; b++) {
-            dir_blks_scanned++;
-            uint64_t byte_off = xfs_fsb_to_byte(p, ext->startblock + b);
-            if (byte_off == UINT64_MAX) continue;
-            if (lfs_read_bytes(fs, byte_off, p->blocksize, blk) != 0) continue;
+        if (!have_any) continue;
 
-            uint32_t magic = lfs_be32(blk);
-            size_t pos = 0;
-            size_t end = p->blocksize;
-            int single_block = 0;
-            if (magic == 0x58443242U) { pos = 16U; single_block = 1; }      /* "XD2B" */
-            else if (magic == 0x58444233U) { pos = 64U; single_block = 1; } /* "XDB3" */
-            else if (magic == 0x58443244U) { pos = 16U; }                   /* "XD2D" */
-            else if (magic == 0x58444433U) { pos = 64U; }                   /* "XDD3" */
-            else continue;
+        uint32_t magic = lfs_be32(blk);
+        size_t pos = 0;
+        size_t end = db_sz;
+        int single_block = 0;
+        if (magic == 0x58443242U) { pos = 16U; single_block = 1; }      /* "XD2B" */
+        else if (magic == 0x58444233U) { pos = 64U; single_block = 1; } /* "XDB3" */
+        else if (magic == 0x58443244U) { pos = 16U; }                   /* "XD2D" */
+        else if (magic == 0x58444433U) { pos = 64U; }                   /* "XDD3" */
+        else continue;
 
-            if (single_block && end >= 8U) {
-                uint32_t bt_count = lfs_be32(blk + p->blocksize - 8U);
-                size_t tail_bytes = 8U + (size_t)bt_count * 8U;
-                if (tail_bytes < p->blocksize - pos) {
-                    end = p->blocksize - tail_bytes;
-                }
+        if (single_block && end >= 8U) {
+            uint32_t bt_count = lfs_be32(blk + db_sz - 8U);
+            size_t tail_bytes = 8U + (size_t)bt_count * 8U;
+            if (tail_bytes < db_sz - pos) {
+                end = db_sz - tail_bytes;
             }
+        }
 
-            while (pos + 6U <= end) {
-                if (lfs_be16(blk + pos) == 0xFFFFU) {
-                    uint16_t flen = lfs_be16(blk + pos + 2U);
-                    if (flen < 4U) break;
-                    pos += flen;
-                    continue;
-                }
-                if (pos + 11U > end) break;
-                uint64_t cino = lfs_be64(blk + pos);
-                uint8_t namelen = blk[pos + 8U];
-                if (namelen == 0) break;
-                size_t raw_len = 8U + 1U + (size_t)namelen + (p->has_ftype ? 1U : 0U) + 2U;
-                size_t ent_len = (raw_len + 7U) & ~(size_t)7U;
-                if (pos + ent_len > end) break;
-
-                char name[256];
-                memcpy(name, blk + pos + 9U, namelen);
-                name[namelen] = '\0';
-                legacyfs_ftype_t ft = p->has_ftype ? xfs_dir_ftype(blk[pos + 9U + namelen]) : LEGACYFS_FT_UNKNOWN;
-                if (ft == LEGACYFS_FT_UNKNOWN) {
-                    legacyfs_attr_t ca;
-                    if (xfs_getattr(fs, cino, &ca) == 0) ft = ca.ftype;
-                }
-                if (cb(user_ctx, name, cino, ft) != 0) {
-                    free(blk);
-                    free(vec.items);
-                    return 0;
-                }
-                pos += ent_len;
+        while (pos + 6U <= end) {
+            if (lfs_be16(blk + pos) == 0xFFFFU) {
+                uint16_t flen = lfs_be16(blk + pos + 2U);
+                if (flen < 4U) break;
+                pos += flen;
+                continue;
             }
+            if (pos + 11U > end) break;
+            uint64_t cino = lfs_be64(blk + pos);
+            uint8_t namelen = blk[pos + 8U];
+            if (namelen == 0) break;
+            size_t raw_len = 8U + 1U + (size_t)namelen + (p->has_ftype ? 1U : 0U) + 2U;
+            size_t ent_len = (raw_len + 7U) & ~(size_t)7U;
+            if (pos + ent_len > end) break;
+
+            char name[256];
+            memcpy(name, blk + pos + 9U, namelen);
+            name[namelen] = '\0';
+            legacyfs_ftype_t ft = p->has_ftype ? xfs_dir_ftype(blk[pos + 9U + namelen]) : LEGACYFS_FT_UNKNOWN;
+            if (ft == LEGACYFS_FT_UNKNOWN) {
+                legacyfs_attr_t ca;
+                if (xfs_getattr(fs, cino, &ca) == 0) ft = ca.ftype;
+            }
+            if (cb(user_ctx, name, cino, ft) != 0) {
+                free(blk);
+                free(vec.items);
+                return 0;
+            }
+            pos += ent_len;
         }
     }
 

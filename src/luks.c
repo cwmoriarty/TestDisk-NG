@@ -83,21 +83,28 @@ int check_LUKS(disk_t *disk_car,partition_t *partition)
 
 int recover_LUKS(const disk_t *disk_car, const struct luks_phdr *sb,partition_t *partition,const int verbose, const int dump_ind)
 {
+  const unsigned int version = be16(sb->version);
   if(test_LUKS(disk_car, sb, partition, dump_ind)!=0)
+    return 1;
+  if(version != 1U && version != 2U)
     return 1;
   if(partition==NULL)
     return 0;
-  set_LUKS_info(sb, partition);
   partition->part_type_i386=P_LINUX;
   partition->part_type_mac=PMAC_LINUX;
   partition->part_type_sun=PSUN_LINUX;
   partition->part_type_gpt=GPT_ENT_TYPE_LINUX_DATA;
-  partition->part_size=(uint64_t)be32(sb->payloadOffset)*disk_car->sector_size;
+  /* LUKS1 payloadOffset is only the header size (~2 MiB), NOT the encrypted partition size,
+   * and LUKS2 has a completely different header layout. Keep existing part_size if known,
+   * otherwise span to end of disk instead of truncating the encrypted volume to 2 MiB. */
+  if(partition->part_size == 0 && disk_car != NULL && disk_car->disk_size > partition->part_offset)
+  {
+    partition->part_size = disk_car->disk_size - partition->part_offset;
+  }
+  set_LUKS_info(sb, partition);
   partition->blocksize=0;
   partition->sborg_offset=0;
   partition->sb_offset=0;
-  /* sb->uuid is bigger than part_uuid */
-  guid_cpy(&partition->part_uuid, (const efi_guid_t *)&sb->uuid);
   if(verbose>0)
   {
     log_info("\n");

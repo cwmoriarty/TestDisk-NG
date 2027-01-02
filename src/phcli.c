@@ -60,7 +60,11 @@ static int spacerange_cmp(const struct td_list_head *a, const struct td_list_hea
     return -1;
   if(space_a->start > space_b->start)
     return 1;
-  return space_a->end - space_b->end;
+  if(space_a->end < space_b->end)
+    return -1;
+  if(space_a->end > space_b->end)
+    return 1;
+  return 0;
 }
 
 #ifndef DISABLED_FOR_FRAMAC

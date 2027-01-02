@@ -32,8 +32,8 @@
 
 #define APPLE_STACK_BOUNCE_SIZE 8192U
 #define APPLE_COPY_BUF_SIZE (1024U * 1024U)
-#define APPLE_READDIR_GETATTR_CAP 256U
-#define APPLE_READDIR_UNKNOWN_CAP 2048U
+#define APPLE_READDIR_GETATTR_CAP 16384U
+#define APPLE_READDIR_UNKNOWN_CAP 16384U
 
 struct apple_dir_state
 {
@@ -317,12 +317,12 @@ static int apple_dir_visitor(void *user_ctx, const char *name, uint64_t child_in
 
   memset(&attr, 0, sizeof(attr));
   need_getattr = (ftype == AEX_FT_UNKNOWN && pack->unknown_getattr_count < APPLE_READDIR_UNKNOWN_CAP) ||
-      (ftype == AEX_FT_REG && pack->getattr_count < APPLE_READDIR_GETATTR_CAP);
+      ((ftype == AEX_FT_REG || ftype == AEX_FT_DIR) && pack->getattr_count < APPLE_READDIR_GETATTR_CAP);
   if (need_getattr)
   {
     if (ftype == AEX_FT_UNKNOWN)
       pack->unknown_getattr_count++;
-    else if (ftype == AEX_FT_REG)
+    else
       pack->getattr_count++;
     if (aex_getattr(pack->as->fs, child_ino, &attr) != 0)
     {

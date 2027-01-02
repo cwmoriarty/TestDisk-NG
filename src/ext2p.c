@@ -80,11 +80,15 @@ unsigned int ext2_remove_used_space(disk_t *disk, const partition_t *partition, 
     if(ext2fs_read_block_bitmap(ls->current_fs))
     {
       log_error("ext2fs_read_block_bitmap failed\n");
+      dir_data.close(&dir_data);
       return 0;
     }
     bitmap=ls->current_fs->block_map;
     if(bitmap==NULL)
+    {
+      dir_data.close(&dir_data);
       return 0;
+    }
 #ifdef HAVE_EXT2FS_GET_GENERIC_BITMAP_START
     start=ext2fs_get_generic_bitmap_start(bitmap);
     end=ext2fs_get_generic_bitmap_end(bitmap);

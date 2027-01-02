@@ -37,6 +37,7 @@ extern "C" {
 #endif
 #define PHOTOREC_MAX_SIZE_16 (((uint64_t)1<<15)-1)
 #define PHOTOREC_MAX_SIZE_32 (((uint64_t)1<<31)-1)
+#define PHOTOREC_MAX_SIZE_FAT32 (((uint64_t)1ULL<<32)-1ULL)
 #define PHOTOREC_MAX_SIG_OFFSET	65535
 #define PHOTOREC_MAX_SIG_SIZE 4095
 /* TODO: Support blocksize up to 32 MB */

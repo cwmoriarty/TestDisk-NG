@@ -72,7 +72,7 @@ int change_arch_type_ncurses(disk_t *disk, const int verbose)
     const struct MenuItem menuOptions[]=
     {
       { 'I', arch_i386.part_name, "Intel/PC partition" },
-      { 'G', arch_gpt.part_name, "EFI GPT partition map (Mac i386, some x86_64...)" },
+      { 'G', arch_gpt.part_name, "EFI GPT partition map (Apple Silicon/Intel Mac, modern PC, >2 TB)" },
       { 'H', arch_humax.part_name, "Humax partition table" },
       { 'M', arch_mac.part_name, "Apple partition map (legacy)" },
       { 'N', arch_none.part_name, "Non partitioned media" },

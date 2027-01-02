@@ -297,21 +297,21 @@ static list_part_t *read_part_none(disk_t *disk, const int verbose, const int sa
   }
   if(res<=0)
   {
-    if(disk->pread(disk, buffer_disk, 3 * DEFAULT_SECTOR_SIZE, partition->part_offset + 16 * 512) == 3 * DEFAULT_SECTOR_SIZE)
-      res=search_type_16(buffer_disk, disk, partition,verbose,0);
+    res=search_type_16(buffer_disk, disk, partition,verbose,0);
   }
   if(res<=0)
   {
     if(disk->pread(disk, buffer_disk, 3 * DEFAULT_SECTOR_SIZE, partition->part_offset + 63 * 512) == 3 * DEFAULT_SECTOR_SIZE)
-      res=search_type_64(buffer_disk, disk, partition,verbose,0);
+    {
+      res=search_type_64_buf(buffer_disk, disk, partition,verbose,0);
+      if(res<=0)
+        res=(recover_ISO((const struct iso_primary_descriptor*)(buffer_disk+0x200), partition)==0);
+    }
   }
-  if(res<=0)
-    res=(recover_ISO((const struct iso_primary_descriptor*)(buffer_disk+0x200), partition)==0);
   if(res<=0)
   {
   /* 64k offset */
-    if(disk->pread(disk, buffer_disk, 11 * DEFAULT_SECTOR_SIZE, partition->part_offset + 126 * 512) == 11 * DEFAULT_SECTOR_SIZE)
-      res=search_type_128(buffer_disk, disk, partition,verbose,0);
+    res=search_type_128(buffer_disk, disk, partition,verbose,0);
   }
   if(res<=0)
   {

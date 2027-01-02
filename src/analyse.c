@@ -499,8 +499,10 @@ int analyse_sector_has_magic(const unsigned char *wptr)
   /* +0: Boot sector marker 0x55AA (FAT/exFAT/NTFS primary & backup, HPFS, OS2MB, i386 logical) */
   if(wptr[0x1fe] == 0x55 && wptr[0x1ff] == 0xAA)
     return 1;
-  /* +0: HFS / HFS+ backup or EXT2 backup superblock or MD RAID 0.9/1.0/1.1 */
-  if((wptr[0] == 'B' && wptr[1] == 'D') || (wptr[2] == 0 && (wptr[3] == 4 || wptr[3] == 5)))
+  /* +0: HFS / HFS+ / HFSX backup or EXT2 backup superblock or MD RAID 0.9/1.0/1.1 */
+  if((wptr[0] == 'B' && wptr[1] == 'D') ||
+     (wptr[0] == 'H' && ((wptr[1] == '+' && wptr[2] == 0 && wptr[3] == 4) ||
+                         (wptr[1] == 'X' && wptr[2] == 0 && wptr[3] == 5))))
     return 1;
   if(wptr[56] == 0x53 && wptr[57] == 0xEF)
     return 1;
@@ -576,7 +578,8 @@ int analyse_sector_has_magic(const unsigned char *wptr)
       return 1;
     if(hfs_mdb->drSigWord == be16(HFS_SUPER_MAGIC))
       return 1;
-    if(be16(vh->version) == 4 || be16(vh->version) == 5)
+    if((vh->signature == be16(HFSP_VOLHEAD_SIG) && be16(vh->version) == 4) ||
+       (vh->signature == be16(HFSX_VOLHEAD_SIG) && be16(vh->version) == 5))
       return 1;
     if(sb_f2fs->magic == le32(F2FS_SUPER_MAGIC))
       return 1;

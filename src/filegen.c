@@ -43,6 +43,10 @@
 #endif
 #if defined(HAVE_PTHREAD) && !defined(DISABLED_FOR_FRAMAC)
 #include <pthread.h>
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
+#include <stdatomic.h>
+#define FAST_SCAN_HAVE_ATOMIC 1
+#endif
 #endif
 #ifdef HAVE_TIME_H
 #include <time.h>
@@ -150,6 +154,7 @@ typedef struct {
   fast_sig_entry_t *entries;
   unsigned int group_count;
   unsigned int entry_count;
+  unsigned int first_ge512_group;
   int has_off0_group;
   int has_txt_sig;
   int has_ecryptfs_sig;
@@ -158,12 +163,20 @@ typedef struct {
   int has_wildcard;
   int zero_can_match;
   int ff_can_match;
+  int zero_can_match_lt512;
+  int ff_can_match_lt512;
 } fast_sig_index_t;
 
-static fast_sig_index_t g_fast_sig = { {0}, {0}, {0}, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+static fast_sig_index_t g_fast_sig = { {0}, {0}, {0}, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+static void fast_sig_scan_range(const unsigned char *data, const unsigned int total_bytes,
+    const unsigned int start_blk, const unsigned int end_blk,
+    const unsigned int blocksize, const unsigned int read_size,
+    const unsigned int safe_only, uint8_t *cand_flags);
 
 #ifdef HAVE_PTHREAD
-#define FAST_SCAN_MAX_WORKERS 8
+#define FAST_SCAN_MAX_WORKERS 16
+#define FAST_SCAN_TILE_BLOCKS 256U
 typedef struct fast_scan_pool fast_scan_pool_t;
 typedef struct {
   fast_scan_pool_t *pool;
@@ -180,8 +193,14 @@ struct fast_scan_pool {
   unsigned int gen;
   unsigned int pending;
   int shutdown;
+#ifdef FAST_SCAN_HAVE_ATOMIC
+  _Atomic unsigned int next_blk;
+#else
+  unsigned int next_blk;
+#endif
   const unsigned char *data;
   uint8_t *cand_flags;
+  unsigned int total_bytes;
   unsigned int nblocks;
   unsigned int blocksize;
   unsigned int read_size;
@@ -191,11 +210,38 @@ struct fast_scan_pool {
 static fast_scan_pool_t g_scan_pool;
 static int g_scan_pool_inited = 0;
 
+static void fast_scan_pool_work_tiles(fast_scan_pool_t *s,
+    const unsigned char *data, const unsigned int total_bytes,
+    uint8_t *flags, const unsigned int nblocks,
+    const unsigned int blocksize, const unsigned int read_size,
+    const unsigned int safe_only)
+{
+  for(;;)
+  {
+    unsigned int t0;
+    unsigned int t1;
+#ifdef FAST_SCAN_HAVE_ATOMIC
+    t0 = atomic_fetch_add_explicit(&s->next_blk, FAST_SCAN_TILE_BLOCKS, memory_order_relaxed);
+#else
+    pthread_mutex_lock(&s->mu);
+    t0 = s->next_blk;
+    if(t0 < nblocks)
+      s->next_blk = t0 + FAST_SCAN_TILE_BLOCKS;
+    pthread_mutex_unlock(&s->mu);
+#endif
+    if(t0 >= nblocks)
+      break;
+    t1 = t0 + FAST_SCAN_TILE_BLOCKS;
+    if(t1 > nblocks)
+      t1 = nblocks;
+    fast_sig_scan_range(data, total_bytes, t0, t1, blocksize, read_size, safe_only, flags);
+  }
+}
+
 static void *fast_scan_worker(void *varg)
 {
   fast_scan_worker_arg_t *wa = (fast_scan_worker_arg_t *)varg;
   fast_scan_pool_t *s = wa->pool;
-  const unsigned int id = wa->id;
   unsigned int local_gen = 0;
 
   pthread_mutex_lock(&s->mu);
@@ -203,8 +249,7 @@ static void *fast_scan_worker(void *varg)
   {
     const unsigned char *data;
     uint8_t *flags;
-    unsigned int nblocks, blocksize, read_size, nworkers, safe_only;
-    unsigned int chunk_blk, start_blk, end_blk, i;
+    unsigned int total_bytes, nblocks, blocksize, read_size, safe_only;
 
     while(s->gen == local_gen && !s->shutdown)
       pthread_cond_wait(&s->cv_work, &s->mu);
@@ -213,25 +258,14 @@ static void *fast_scan_worker(void *varg)
     local_gen = s->gen;
     data = s->data;
     flags = s->cand_flags;
+    total_bytes = s->total_bytes;
     nblocks = s->nblocks;
     blocksize = s->blocksize;
     read_size = s->read_size;
     safe_only = s->safe_header_only;
-    nworkers = s->nworkers;
     pthread_mutex_unlock(&s->mu);
 
-    {
-      const unsigned int total_slices = nworkers + 1U;
-      chunk_blk = ((nblocks + total_slices - 1U) / total_slices + 63U) & ~63U;
-      start_blk = (id + 1U) * chunk_blk;
-      end_blk = start_blk + chunk_blk;
-      if(start_blk > nblocks)
-        start_blk = nblocks;
-      if(end_blk > nblocks)
-        end_blk = nblocks;
-    }
-    for(i = start_blk; i < end_blk; i++)
-      flags[i] = (uint8_t)fast_sig_precheck(data + (size_t)i * (size_t)blocksize, read_size, safe_only);
+    fast_scan_pool_work_tiles(s, data, total_bytes, flags, nblocks, blocksize, read_size, safe_only);
 
     pthread_mutex_lock(&s->mu);
     if(--s->pending == 0)
@@ -390,22 +424,33 @@ static inline int fast_txt_plausible(const unsigned char *buffer,
     return 0;
   /* header_check_txt requires UTF2Lat() >= 10 AND a '\n' within the first min(l, 512) decoded chars. */
   lim = (buffer_size < 2048U ? buffer_size : 2048U);
-  while(pos + 2U < lim && out < 512U)
+  while(pos < lim && out < 512U)
   {
     const unsigned char c = buffer[pos];
     if(c == 0)
       return 0;
-    if((c & 0xF0U) == 0xE0U && (buffer[pos + 1U] & 0xC0U) == 0x80U && (buffer[pos + 2U] & 0xC0U) == 0x80U)
+    if(c >= 0xF0U && c <= 0xF4U && pos + 3U < lim &&
+       (buffer[pos + 1U] & 0xC0U) == 0x80U &&
+       (buffer[pos + 2U] & 0xC0U) == 0x80U &&
+       (buffer[pos + 3U] & 0xC0U) == 0x80U &&
+       !(c == 0xF0U && buffer[pos + 1U] < 0x90U) &&
+       !(c == 0xF4U && buffer[pos + 1U] >= 0x90U))
     {
-      if(c != 0xE2U)
-        return 0;
+      pos += 4U;
+      out++;
+    }
+    else if((c & 0xF0U) == 0xE0U && pos + 2U < lim &&
+            (buffer[pos + 1U] & 0xC0U) == 0x80U &&
+            (buffer[pos + 2U] & 0xC0U) == 0x80U &&
+            !(c == 0xE0U && buffer[pos + 1U] < 0xA0U) &&
+            !(c == 0xEDU && buffer[pos + 1U] >= 0xA0U))
+    {
       pos += 3U;
       out++;
     }
-    else if((c & 0xE0U) == 0xC0U && (buffer[pos + 1U] & 0xC0U) == 0x80U)
+    else if((c & 0xE0U) == 0xC0U && c >= 0xC2U && pos + 1U < lim &&
+            (buffer[pos + 1U] & 0xC0U) == 0x80U)
     {
-      if(c != 0xC2U && c != 0xC3U && c != 0xC5U && c != 0xC6U && c != 0xCBU)
-        return 0;
       pos += 2U;
       out++;
     }
@@ -598,6 +643,7 @@ static void fast_sig_build(void)
   }
   g_fast_sig.group_count = gcount;
   g_fast_sig.entry_count = ecount;
+  g_fast_sig.first_ge512_group = gcount;
 
   td_list_for_each(tmpl, &file_check_list.list)
   {
@@ -609,6 +655,8 @@ static void fast_sig_build(void)
     unsigned int last_eidx = 0;
 
     grp->offset = pos->offset;
+    if(pos->offset >= 512U && g_fast_sig.first_ge512_group == gcount)
+      g_fast_sig.first_ge512_group = gidx;
     if(gidx == 0 && pos->offset == 0)
       g_fast_sig.has_off0_group = 1;
 
@@ -648,9 +696,13 @@ static void fast_sig_build(void)
           g_fast_sig.has_wildcard = 1;
           g_fast_sig.zero_can_match = 1;
           g_fast_sig.ff_can_match = 1;
+          g_fast_sig.zero_can_match_lt512 = 1;
+          g_fast_sig.ff_can_match_lt512 = 1;
         }
         else
         {
+          int lt512_zero = 1;
+          int lt512_ff = 1;
           for(k = 0; k < n8; k++)
           {
             vbuf[k] = e->value[k];
@@ -661,14 +713,29 @@ static void fast_sig_build(void)
           for(k = 0; k < fc->length; k++)
           {
             if(e->value[k] != 0)
+            {
               all_zero = 0;
+              if(fc->offset + k < 512U)
+                lt512_zero = 0;
+            }
             if(e->value[k] != 0xFFU)
+            {
               all_ff = 0;
+              if(fc->offset + k < 512U)
+                lt512_ff = 0;
+            }
           }
           if(all_zero && !is_ecr && !is_le16)
             g_fast_sig.zero_can_match = 1;
           if(all_ff)
             g_fast_sig.ff_can_match = 1;
+          if(pos->offset < 512U)
+          {
+            if(lt512_zero && !is_ecr && !is_le16)
+              g_fast_sig.zero_can_match_lt512 = 1;
+            if(lt512_ff)
+              g_fast_sig.ff_can_match_lt512 = 1;
+          }
         }
 
         if(is_le16)
@@ -841,42 +908,160 @@ int fast_sig_precheck(const unsigned char *buffer, const unsigned int buffer_siz
   return (int)mask;
 }
 
+static inline int fast_sig_precheck_from_group(const unsigned char *buffer,
+    const unsigned int buffer_size, unsigned int g)
+{
+  const unsigned int gcount = g_fast_sig.group_count;
+  const fast_sig_group_t *groups = g_fast_sig.groups;
+  const fast_sig_bucket_t *buckets = g_fast_sig.buckets;
+  const fast_sig_entry_t *entries = g_fast_sig.entries;
+
+  for(; g < gcount; g++)
+  {
+    const fast_sig_group_t *grp = &groups[g];
+    if(grp->is_single)
+    {
+      if(fast_sig_entry_match_pre(&grp->single_entry, buffer, buffer_size))
+        return (int)FAST_CAND_OTHER;
+      continue;
+    }
+    if(grp->offset >= buffer_size)
+      continue;
+    {
+      const unsigned int b = buffer[grp->offset];
+      if((grp->b1_mask[b >> 6] & (1ULL << (b & 63U))) != 0)
+      {
+        const unsigned int start = buckets[g].start[b];
+        const unsigned int end = start + buckets[g].count[b];
+        unsigned int i;
+        for(i = start; i < end; i++)
+        {
+          if(fast_sig_entry_match_pre(&entries[i], buffer, buffer_size))
+            return (int)FAST_CAND_OTHER;
+        }
+      }
+    }
+  }
+  return 0;
+}
+
+static void fast_sig_scan_range(const unsigned char *data, const unsigned int total_bytes,
+    const unsigned int start_blk, const unsigned int end_blk,
+    const unsigned int blocksize, const unsigned int read_size,
+    const unsigned int safe_only, uint8_t *cand_flags)
+{
+  const int can_skip_zero = (blocksize >= 512U && g_fast_sig.groups != NULL &&
+      !g_fast_sig.has_wildcard && !g_fast_sig.zero_can_match && !g_fast_sig.zero_can_match_lt512);
+  const int can_skip_ff = (blocksize >= 512U && g_fast_sig.groups != NULL &&
+      !g_fast_sig.has_wildcard && !g_fast_sig.ff_can_match && !g_fast_sig.ff_can_match_lt512);
+  const unsigned int max_probe_blk = total_bytes / blocksize;
+  const unsigned int read_blks = (read_size + blocksize - 1U) / blocksize;
+  unsigned int i;
+
+  for(i = start_blk; i < end_blk; i++)
+  {
+    const unsigned char *p = data + (size_t)i * (size_t)blocksize;
+    if(can_skip_zero || can_skip_ff)
+    {
+      uint64_t w0;
+      memcpy(&w0, p, sizeof(w0));
+      if(w0 == 0ULL && can_skip_zero && td_mem_is_zero(p, blocksize))
+      {
+        unsigned int probe_lim = end_blk + read_blks;
+        unsigned int z = i + 1U;
+        unsigned int stop;
+        if(probe_lim > max_probe_blk)
+          probe_lim = max_probe_blk;
+        while(z < probe_lim && td_mem_is_zero(data + (size_t)z * (size_t)blocksize, blocksize))
+          z++;
+        stop = (z < end_blk) ? z : end_blk;
+        if(z >= i + read_blks)
+        {
+          unsigned int full_end = z - read_blks + 1U;
+          if(full_end > stop)
+            full_end = stop;
+          memset(cand_flags + i, 0, full_end - i);
+          i = full_end;
+        }
+        while(i < stop)
+        {
+          cand_flags[i] = (uint8_t)fast_sig_precheck_from_group(
+              data + (size_t)i * (size_t)blocksize, read_size, g_fast_sig.first_ge512_group);
+          i++;
+        }
+        i--;
+        continue;
+      }
+      if(w0 == ~0ULL && can_skip_ff && td_mem_is_ff(p, blocksize))
+      {
+        unsigned int probe_lim = end_blk + read_blks;
+        unsigned int z = i + 1U;
+        unsigned int stop;
+        if(probe_lim > max_probe_blk)
+          probe_lim = max_probe_blk;
+        while(z < probe_lim && td_mem_is_ff(data + (size_t)z * (size_t)blocksize, blocksize))
+          z++;
+        stop = (z < end_blk) ? z : end_blk;
+        if(z >= i + read_blks)
+        {
+          unsigned int full_end = z - read_blks + 1U;
+          if(full_end > stop)
+            full_end = stop;
+          memset(cand_flags + i, 0, full_end - i);
+          i = full_end;
+        }
+        while(i < stop)
+        {
+          cand_flags[i] = (uint8_t)fast_sig_precheck_from_group(
+              data + (size_t)i * (size_t)blocksize, read_size, g_fast_sig.first_ge512_group);
+          i++;
+        }
+        i--;
+        continue;
+      }
+    }
+    cand_flags[i] = (uint8_t)fast_sig_precheck(p, read_size, safe_only);
+  }
+}
+
 int fast_sig_scan_blocks_mt(const unsigned char *data, const unsigned int io_read_size,
     const unsigned int valid_len,
     const unsigned int blocksize, const unsigned int read_size,
     const unsigned int nblocks, const unsigned int safe_header_only, uint8_t *cand_flags)
 {
-  unsigned int i;
   const unsigned int check_len = (valid_len > 0u && valid_len < io_read_size) ? valid_len : io_read_size;
   if(!fast_sig_zero_can_match() && td_mem_is_zero(data, check_len))
     return 1;
   if(!fast_sig_ff_can_match() && td_mem_is_ff(data, check_len))
     return 2;
 #ifdef HAVE_PTHREAD
-  if(nblocks >= 128U)
+  if(nblocks >= FAST_SCAN_TILE_BLOCKS)
   {
     if(!g_scan_pool_inited)
       fast_scan_pool_init();
     if(g_scan_pool_inited && g_scan_pool.nworkers >= 1)
     {
-      const unsigned int total_slices = g_scan_pool.nworkers + 1U;
-      const unsigned int chunk_blk = ((nblocks + total_slices - 1U) / total_slices + 63U) & ~63U;
-      const unsigned int self_end = (chunk_blk < nblocks) ? chunk_blk : nblocks;
       pthread_mutex_lock(&g_scan_pool.mu);
       g_scan_pool.data = data;
       g_scan_pool.cand_flags = cand_flags;
+      g_scan_pool.total_bytes = io_read_size;
       g_scan_pool.nblocks = nblocks;
       g_scan_pool.blocksize = blocksize;
       g_scan_pool.read_size = read_size;
       g_scan_pool.safe_header_only = safe_header_only;
+#ifdef FAST_SCAN_HAVE_ATOMIC
+      atomic_store_explicit(&g_scan_pool.next_blk, 0U, memory_order_relaxed);
+#else
+      g_scan_pool.next_blk = 0U;
+#endif
       g_scan_pool.pending = g_scan_pool.nworkers;
       g_scan_pool.gen++;
       pthread_cond_broadcast(&g_scan_pool.cv_work);
       pthread_mutex_unlock(&g_scan_pool.mu);
 
-      /* Caller thread processes slice 0 while workers handle slices 1..nworkers */
-      for(i = 0; i < self_end; i++)
-        cand_flags[i] = (uint8_t)fast_sig_precheck(data + (size_t)i * (size_t)blocksize, read_size, safe_header_only);
+      /* Caller thread steals 256-block tiles alongside workers */
+      fast_scan_pool_work_tiles(&g_scan_pool, data, io_read_size, cand_flags,
+                                nblocks, blocksize, read_size, safe_header_only);
 
       pthread_mutex_lock(&g_scan_pool.mu);
       while(g_scan_pool.pending > 0)
@@ -886,8 +1071,7 @@ int fast_sig_scan_blocks_mt(const unsigned char *data, const unsigned int io_rea
     }
   }
 #endif
-  for(i = 0; i < nblocks; i++)
-    cand_flags[i] = (uint8_t)fast_sig_precheck(data + (size_t)i * (size_t)blocksize, read_size, safe_header_only);
+  fast_sig_scan_range(data, io_read_size, 0U, nblocks, blocksize, read_size, safe_header_only, cand_flags);
   return 0;
 }
 
@@ -979,6 +1163,8 @@ file_stat_t *fast_sig_check_header_hint(const unsigned char *buffer, const unsig
     if(grp->is_single)
     {
       const fast_sig_entry_t *e = &grp->single_entry;
+      if(e->special == 3 && !fast_le16_txt_plausible(buffer, buffer_size))
+        continue;
       if(fast_sig_entry_match(e, buffer, buffer_size) &&
          e->header_check(buffer, buffer_size, safe_header_only, file_recovery, file_recovery_new) != 0)
         return e->file_stat;
@@ -1143,6 +1329,30 @@ static void index_header_check_aux(file_check_t *file_check_new)
     /*@ assert file_check_new->offset < 0x80000000; */
     /*@ assert 0 < file_check_new->length <= 4096; */
     struct td_list_head *tmp;
+#ifndef DISABLED_FOR_FRAMAC
+    /* Always keep offset-0 signatures in the offset-0 group so fast_sig_build's
+     * 2-byte off0_b2_mask covers all offset-0 headers (JPG, PNG, ZIP, PDF, MP3, etc.)
+     * instead of folding them into offset-1 groups created earlier in reverse order. */
+    if(file_check_new->offset == 0)
+    {
+      struct td_list_head *first = file_check_list.list.next;
+      if(first != &file_check_list.list)
+      {
+        file_check_list_t *pos0 = td_list_entry(first, file_check_list_t, list);
+        if(pos0->offset == 0)
+        {
+          td_list_add_sorted(&file_check_new->list,
+              &pos0->file_checks[((const unsigned char *)file_check_new->value)[0]].list,
+              file_check_cmp);
+          return;
+        }
+        file_check_add_tail(file_check_new, pos0);
+        return;
+      }
+      file_check_add_tail(file_check_new, &file_check_list);
+      return;
+    }
+#endif
     /*@
       @ loop invariant \valid(tmp);
       @*/
@@ -1291,57 +1501,73 @@ void file_allow_nl(file_recovery_t *file_recovery, const unsigned int nl_mode)
 
 uint64_t file_rsearch(FILE *handle, uint64_t offset, const void*footer, const unsigned int footer_length)
 {
-  /*
-   * 4096+footer_length-1: required size
-   * 4096+footer_length: to avoid a Frama-C warning when footer_length==1
-   * 8192: maximum size
-   * */
-  char buffer[8192];
-  assert(footer_length < 4096);
+  char stack_buf[8192];
+  unsigned int chunk_sz = 4096U;
+  char *buffer = stack_buf;
+  char *heap_buf = NULL;
+  const char first_byte = *(const char *)footer;
+  int first_iter = 1;
+  assert(footer_length > 0 && footer_length < 4096);
   /*@ assert 0 < footer_length < 4096; */
-  memset(&buffer[4096],0,footer_length-1);
-  /*@
-    @ loop invariant 0 <= offset <= \at(offset, Pre);
-    @ loop invariant offset < 0x8000000000000000;
-    @ loop assigns errno, *handle, Frama_C_entropy_source;
-    @ loop assigns offset, buffer[0 .. 8192-1];
-    @ loop variant offset;
-    @*/
+#ifndef DISABLED_FOR_FRAMAC
+  heap_buf = (char *)malloc(65536U + footer_length);
+  if(heap_buf != NULL)
+  {
+    buffer = heap_buf;
+    chunk_sz = 65536U;
+  }
+#endif
+  memset(&buffer[chunk_sz], 0, footer_length - 1);
   do
   {
     int i;
+    int start_i;
     int taille;
-    if(offset <= 4096)
-      offset=0;
-    else if(offset%4096==0)
-      offset-=4096;
+    unsigned int want;
+    const uint64_t prev_end = offset;
+    if(offset <= chunk_sz)
+      offset = 0;
+    else if(offset % chunk_sz == 0)
+      offset -= chunk_sz;
     else
-      offset=offset-(offset%4096);
-    /*@ assert offset + 4096 <= 0x8000000000000000; */
-    if(my_fseek(handle,offset,SEEK_SET)<0)
-      return 0;
-    taille=fread(&buffer, 1, 4096, handle);
-    if(taille <= 0)
-      return 0;
-    /*@ assert 0 < taille <= 4096; */
-#ifdef __FRAMAC__
-    Frama_C_make_unknown(&buffer, 4096);
-#endif
-    /*@
-      @ loop invariant -1 <= i < taille;
-      @ loop assigns i;
-      @ loop variant i;
-      @*/
-    for(i=taille-1;i>=0;i--)
+      offset = offset - (offset % chunk_sz);
+    want = (unsigned int)(prev_end - offset);
+    if(want > chunk_sz)
+      want = chunk_sz;
+    if(my_fseek(handle, offset, SEEK_SET) < 0)
     {
-      /*@ assert offset + i <= 0x8000000000000000; */
-      if(buffer[i]==*(const char *)footer && memcmp(&buffer[i],footer,footer_length)==0)
+      free(heap_buf);
+      return 0;
+    }
+    taille = (int)fread(buffer, 1, want, handle);
+    if(taille <= 0)
+    {
+      free(heap_buf);
+      return 0;
+    }
+#ifdef __FRAMAC__
+    Frama_C_make_unknown(buffer, 4096);
+#endif
+    start_i = first_iter ? (taille - (int)footer_length) : (taille - 1);
+    for(i = start_i; i >= 0; i--)
+    {
+      if(buffer[i] == first_byte && memcmp(&buffer[i], footer, footer_length) == 0)
       {
-        return offset + i;
+        free(heap_buf);
+        return offset + (uint64_t)i;
       }
     }
-    memcpy(buffer+4096,buffer,footer_length-1);
-  } while(offset>0);
+    if(footer_length > 1U)
+    {
+      const unsigned int copy_len = ((unsigned int)taille < footer_length - 1U)
+          ? (unsigned int)taille : (footer_length - 1U);
+      memcpy(buffer + chunk_sz, buffer, copy_len);
+      if(copy_len < footer_length - 1U)
+        memset(buffer + chunk_sz + copy_len, 0, (footer_length - 1U) - copy_len);
+    }
+    first_iter = 0;
+  } while(offset > 0);
+  free(heap_buf);
   return 0;
 }
 
@@ -1768,14 +1994,14 @@ static int _file_rename_unicode(file_recovery_t *file_recovery, const void *buff
 {
   char *new_filename;
   const char *src=file_recovery->filename;
-  const char *src_ext=src;
+  const char *src_ext=NULL;
   char *dst;
   char *dst_dir_sep;
-  size_t len=strlen(src)+1;
+  size_t len=strlen(src)+4;
   /*@ assert offset < buffer_size; */
-  len+=buffer_size-offset;
+  len+=(size_t)(buffer_size-offset);
   if(new_ext!=NULL)
-    len+=strlen(new_ext);
+    len+=strlen(new_ext)+1;
 #ifndef DISABLED_FOR_FRAMAC
   new_filename=(char*)MALLOC(len);
   /*@ assert \valid(new_filename); */
@@ -1784,7 +2010,10 @@ static int _file_rename_unicode(file_recovery_t *file_recovery, const void *buff
   while(*src!='\0')
   {
     if(*src=='/')
+    {
       dst_dir_sep=dst;
+      src_ext=NULL;
+    }
     if(*src=='.')
       src_ext=src;
     *dst++ = *src++;
@@ -1803,7 +2032,8 @@ static int _file_rename_unicode(file_recovery_t *file_recovery, const void *buff
     src=&((const char *)buffer)[offset];
     for(off=offset; off<buffer_size && *src!='\0'; off+=2, src+=2)
     {
-      switch(*src)
+      const unsigned char ch = (unsigned char)*src;
+      switch(ch)
       {
 	case '/':
 	case '\\':
@@ -1818,9 +2048,9 @@ static int _file_rename_unicode(file_recovery_t *file_recovery, const void *buff
 	  bad++;
 	  break;
 	default:
-	  if(isprint(*src) && !isspace(*src) && !ispunct(*src) && !iscntrl(*src))
+	  if(isprint(ch) && !isspace(ch) && !ispunct(ch) && !iscntrl(ch))
 	  {
-	    *dst++ = *src;
+	    *dst++ = (char)ch;
 	    ok++;
 	  }
 	  else

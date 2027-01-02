@@ -467,12 +467,15 @@ CLEANFILES = $(nodist_qphotorec_SOURCES) testdisk photorec
 DISTCLEANFILES = *~ core
 
 all-local:
-	@$(LN_S) -f testdisk-ng testdisk
-	@$(LN_S) -f photorec-ng photorec
+	@$(LN_S) -f testdisk-ng$(EXEEXT) testdisk$(EXEEXT)
+	@$(LN_S) -f photorec-ng$(EXEEXT) photorec$(EXEEXT)
 
 install-exec-hook:
-	cd $(DESTDIR)$(bindir) && rm -f testdisk && $(LN_S) testdisk-ng testdisk
-	cd $(DESTDIR)$(bindir) && rm -f photorec && $(LN_S) photorec-ng photorec
+	cd $(DESTDIR)$(bindir) && rm -f testdisk$(EXEEXT) && $(LN_S) testdisk-ng$(EXEEXT) testdisk$(EXEEXT)
+	cd $(DESTDIR)$(bindir) && rm -f photorec$(EXEEXT) && $(LN_S) photorec-ng$(EXEEXT) photorec$(EXEEXT)
+
+uninstall-hook:
+	rm -f $(DESTDIR)$(bindir)/testdisk$(EXEEXT) $(DESTDIR)$(bindir)/photorec$(EXEEXT)
 
 small: $(sbin_PROGRAMS) $(bin_PROGRAMS)
 	$(STRIP) -s $(sbin_PROGRAMS) $(bin_PROGRAMS)

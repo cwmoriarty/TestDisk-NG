@@ -34,6 +34,13 @@ unsigned int ph_report_load_prior_session(ph_report_ctx_t *ctx,
 /* Update active destination base when destination changes mid-session (e.g. after ENOSPC). */
 void ph_report_update_dir(ph_report_ctx_t *ctx, const char *recup_dir, unsigned int dir_num);
 
+/* Inline streaming SHA-256 + 64 KiB header capture during carving so
+ * ph_report_record_file() avoids re-reading carved files from disk. */
+void ph_report_stream_begin(ph_report_ctx_t *ctx, uint64_t location_start);
+void ph_report_stream_feed(ph_report_ctx_t *ctx, uint64_t location_start,
+                           const unsigned char *data, size_t len);
+void ph_report_stream_abort(ph_report_ctx_t *ctx);
+
 /* Process a finalized recovered file: computes SHA-256, detects/removes duplicates
  * when dedup is enabled, moves into organized category/date folders when organize
  * is enabled, and records metadata for the recovery dossier.

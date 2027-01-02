@@ -221,6 +221,18 @@ static int header_check_mkv(const unsigned char *buffer, const unsigned int buff
     if(header_data_size >= buffer_size)
       return 0;
     segment_offset = header_data_offset + header_data_size;
+    /* Skip optional EBML Void (0xEC) padding element(s) between EBML header and Segment */
+    {
+      unsigned int voids = 0;
+      while(voids++ < 8U && segment_offset + 2U < buffer_size && buffer[segment_offset] == 0xECU)
+      {
+        uint64_t void_size = 0;
+        const int vlen = EBML_read_unsigned(buffer + segment_offset + 1U, buffer_size - segment_offset - 1U, &void_size);
+        if(vlen < 0 || void_size >= buffer_size || segment_offset + 1U + (unsigned int)vlen + void_size >= buffer_size)
+          break;
+        segment_offset += 1U + (unsigned int)vlen + (unsigned int)void_size;
+      }
+    }
 #ifdef DEBUG_MKV
     log_info("segment_offset     %llu\n", (long long unsigned) segment_offset);
 #endif
@@ -251,12 +263,12 @@ static int header_check_mkv(const unsigned char *buffer, const unsigned int buff
     bytes = EBML_read_string(&buffer[header_data_offset+offset_doctype], header_data_size-offset_doctype, &strlength);
     if (bytes < 0)
       return 0;
+    while(strlength > 0 && p[bytes + strlength - 1] == '\0')
+      strlength--;
     reset_file_recovery(file_recovery_new);
-    if( (strlength == 8 && memcmp(p+bytes,"matroska", 8)==0) ||
-	(strlength == 9 && memcmp(p+bytes,"matroska", 9)==0))
+    if(strlength == 8 && memcmp(p+bytes,"matroska", 8)==0)
       file_recovery_new->extension=file_hint_mkv.extension;
-    else if((strlength == 4 && memcmp(p+bytes,"webm", 4)==0) ||
-	(    strlength == 5 && memcmp(p+bytes,"webm", 5)==0))
+    else if(strlength == 4 && memcmp(p+bytes,"webm", 4)==0)
       file_recovery_new->extension="webm";
     else
       file_recovery_new->extension="ebml";

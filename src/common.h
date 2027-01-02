@@ -28,8 +28,12 @@ extern "C" {
 #undef HAVE_NCURSES
 #endif
 #include <string.h>
+#if !defined(DISABLED_FOR_FRAMAC)
 #if defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
+#elif defined(__AVX2__) || defined(__SSE2__)
+#include <immintrin.h>
+#endif
 #endif
 
 struct efi_guid_s
@@ -780,12 +784,23 @@ static inline uint64_t td_read_be64(const void *p)
   return ((uint64_t)td_read_be32(b) << 32) | (uint64_t)td_read_be32(b + 4);
 }
 
-/* Fast SIMD/64-bit all-zero check (NEON on ARM64, unrolled 64-bit word OR elsewhere) */
+/* Fast SIMD/64-bit all-zero check (NEON on ARM64, AVX2/SSE2 on x86_64, unrolled 64-bit OR elsewhere) */
 static inline int td_mem_is_zero(const void *ptr, size_t len)
 {
   const unsigned char *p = (const unsigned char *)ptr;
   size_t i = 0;
-#if defined(__ARM_NEON) || defined(__aarch64__)
+  if(len >= 8u)
+  {
+    uint64_t first;
+    memcpy(&first, p, 8);
+    if(first != 0)
+      return 0;
+  }
+  else if(len > 0 && p[0] != 0)
+  {
+    return 0;
+  }
+#if !defined(DISABLED_FOR_FRAMAC) && (defined(__ARM_NEON) || defined(__aarch64__))
   while(i + 256u <= len)
   {
     uint8x16_t acc0 = vld1q_u8(p + i);
@@ -804,6 +819,45 @@ static inline int td_mem_is_zero(const void *ptr, size_t len)
     if(vmaxvq_u32(vreinterpretq_u32_u8(acc0)) != 0)
       return 0;
     i += 256u;
+  }
+#elif !defined(DISABLED_FOR_FRAMAC) && defined(__AVX2__)
+  while(i + 256u <= len)
+  {
+    __m256i acc0 = _mm256_loadu_si256((const __m256i *)(p + i));
+    __m256i acc1 = _mm256_loadu_si256((const __m256i *)(p + i + 32));
+    __m256i acc2 = _mm256_loadu_si256((const __m256i *)(p + i + 64));
+    __m256i acc3 = _mm256_loadu_si256((const __m256i *)(p + i + 96));
+    acc0 = _mm256_or_si256(acc0, _mm256_loadu_si256((const __m256i *)(p + i + 128)));
+    acc1 = _mm256_or_si256(acc1, _mm256_loadu_si256((const __m256i *)(p + i + 160)));
+    acc2 = _mm256_or_si256(acc2, _mm256_loadu_si256((const __m256i *)(p + i + 192)));
+    acc3 = _mm256_or_si256(acc3, _mm256_loadu_si256((const __m256i *)(p + i + 224)));
+    acc0 = _mm256_or_si256(_mm256_or_si256(acc0, acc1), _mm256_or_si256(acc2, acc3));
+    if(!_mm256_testz_si256(acc0, acc0))
+      return 0;
+    i += 256u;
+  }
+#elif !defined(DISABLED_FOR_FRAMAC) && defined(__SSE2__)
+  {
+    const __m128i zero = _mm_setzero_si128();
+    while(i + 256u <= len)
+    {
+      __m128i acc0 = _mm_loadu_si128((const __m128i *)(p + i));
+      __m128i acc1 = _mm_loadu_si128((const __m128i *)(p + i + 16));
+      __m128i acc2 = _mm_loadu_si128((const __m128i *)(p + i + 32));
+      __m128i acc3 = _mm_loadu_si128((const __m128i *)(p + i + 48));
+      size_t k;
+      for(k = 64u; k < 256u; k += 64u)
+      {
+        acc0 = _mm_or_si128(acc0, _mm_loadu_si128((const __m128i *)(p + i + k)));
+        acc1 = _mm_or_si128(acc1, _mm_loadu_si128((const __m128i *)(p + i + k + 16)));
+        acc2 = _mm_or_si128(acc2, _mm_loadu_si128((const __m128i *)(p + i + k + 32)));
+        acc3 = _mm_or_si128(acc3, _mm_loadu_si128((const __m128i *)(p + i + k + 48)));
+      }
+      acc0 = _mm_or_si128(_mm_or_si128(acc0, acc1), _mm_or_si128(acc2, acc3));
+      if(_mm_movemask_epi8(_mm_cmpeq_epi8(acc0, zero)) != 0xFFFF)
+        return 0;
+      i += 256u;
+    }
   }
 #endif
   while(i + 64u <= len)
@@ -846,9 +900,18 @@ static inline int td_mem_is_ff(const void *ptr, size_t len)
 {
   const unsigned char *p = (const unsigned char *)ptr;
   size_t i = 0;
-  if(len > 0 && p[0] != 0xFFu)
+  if(len >= 8u)
+  {
+    uint64_t first;
+    memcpy(&first, p, 8);
+    if(first != ~0ULL)
+      return 0;
+  }
+  else if(len > 0 && p[0] != 0xFFu)
+  {
     return 0;
-#if defined(__ARM_NEON) || defined(__aarch64__)
+  }
+#if !defined(DISABLED_FOR_FRAMAC) && (defined(__ARM_NEON) || defined(__aarch64__))
   while(i + 256u <= len)
   {
     uint8x16_t acc0 = vld1q_u8(p + i);
@@ -867,6 +930,48 @@ static inline int td_mem_is_ff(const void *ptr, size_t len)
     if(vminvq_u32(vreinterpretq_u32_u8(acc0)) != 0xFFFFFFFFu)
       return 0;
     i += 256u;
+  }
+#elif !defined(DISABLED_FOR_FRAMAC) && defined(__AVX2__)
+  {
+    const __m256i ones = _mm256_set1_epi8(-1);
+    while(i + 256u <= len)
+    {
+      __m256i acc0 = _mm256_loadu_si256((const __m256i *)(p + i));
+      __m256i acc1 = _mm256_loadu_si256((const __m256i *)(p + i + 32));
+      __m256i acc2 = _mm256_loadu_si256((const __m256i *)(p + i + 64));
+      __m256i acc3 = _mm256_loadu_si256((const __m256i *)(p + i + 96));
+      acc0 = _mm256_and_si256(acc0, _mm256_loadu_si256((const __m256i *)(p + i + 128)));
+      acc1 = _mm256_and_si256(acc1, _mm256_loadu_si256((const __m256i *)(p + i + 160)));
+      acc2 = _mm256_and_si256(acc2, _mm256_loadu_si256((const __m256i *)(p + i + 192)));
+      acc3 = _mm256_and_si256(acc3, _mm256_loadu_si256((const __m256i *)(p + i + 224)));
+      acc0 = _mm256_and_si256(_mm256_and_si256(acc0, acc1), _mm256_and_si256(acc2, acc3));
+      if(!_mm256_testc_si256(acc0, ones))
+        return 0;
+      i += 256u;
+    }
+  }
+#elif !defined(DISABLED_FOR_FRAMAC) && defined(__SSE2__)
+  {
+    const __m128i ones = _mm_set1_epi8(-1);
+    while(i + 256u <= len)
+    {
+      __m128i acc0 = _mm_loadu_si128((const __m128i *)(p + i));
+      __m128i acc1 = _mm_loadu_si128((const __m128i *)(p + i + 16));
+      __m128i acc2 = _mm_loadu_si128((const __m128i *)(p + i + 32));
+      __m128i acc3 = _mm_loadu_si128((const __m128i *)(p + i + 48));
+      size_t k;
+      for(k = 64u; k < 256u; k += 64u)
+      {
+        acc0 = _mm_and_si128(acc0, _mm_loadu_si128((const __m128i *)(p + i + k)));
+        acc1 = _mm_and_si128(acc1, _mm_loadu_si128((const __m128i *)(p + i + k + 16)));
+        acc2 = _mm_and_si128(acc2, _mm_loadu_si128((const __m128i *)(p + i + k + 32)));
+        acc3 = _mm_and_si128(acc3, _mm_loadu_si128((const __m128i *)(p + i + k + 48)));
+      }
+      acc0 = _mm_and_si128(_mm_and_si128(acc0, acc1), _mm_and_si128(acc2, acc3));
+      if(_mm_movemask_epi8(_mm_cmpeq_epi8(acc0, ones)) != 0xFFFF)
+        return 0;
+      i += 256u;
+    }
   }
 #endif
   while(i + 64u <= len)

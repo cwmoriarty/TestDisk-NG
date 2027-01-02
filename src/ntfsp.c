@@ -82,75 +82,79 @@ unsigned int ntfs_remove_used_space(disk_t *disk_car,const partition_t *partitio
     unsigned char *buffer;
     uint64_t start_free=0;
     uint64_t end_free=0;
-    unsigned long int lcn;
-    unsigned long int no_of_cluster;
+    uint64_t lcn;
+    uint64_t no_of_cluster;
     unsigned int cluster_size;	/* size in bytes */
+    ntfs_attr *bmp_attr = NULL;
     /* Which bit of $Bitmap is in the buffer */
-    long long int bmplcn = - (SIZEOF_BUFFER << 3);
+    int64_t bmplcn = -(int64_t)(SIZEOF_BUFFER << 3);
     log_trace("ntfs_remove_used_space\n");
     buffer=(unsigned char *)MALLOC(SIZEOF_BUFFER);
     {
       const struct ntfs_boot_sector*ntfs_header=(const struct ntfs_boot_sector*)buffer;
+      unsigned int sect_sz;
+      uint64_t part_sectors;
       if(disk_car->pread(disk_car, buffer, 512, partition->part_offset) != 512)
       {
 	free(buffer);
 	dir_data.close(&dir_data);
 	return 0;
       }
-      cluster_size=ntfs_header->sectors_per_cluster*ntfs_sector_size(ntfs_header);
-      if(cluster_size==0)
+      sect_sz = ntfs_sector_size(ntfs_header);
+      cluster_size = ntfs_header->sectors_per_cluster * sect_sz;
+      if(cluster_size==0 || sect_sz==0)
       {
 	free(buffer);
 	dir_data.close(&dir_data);
 	return 0;
       }
-      no_of_cluster=(le64(ntfs_header->sectors_nbr) < partition->part_size ? le64(ntfs_header->sectors_nbr) : partition->part_size);
-      no_of_cluster/=ntfs_header->sectors_per_cluster;
+      part_sectors = partition->part_size / sect_sz;
+      no_of_cluster = (le64(ntfs_header->sectors_nbr) < part_sectors ? le64(ntfs_header->sectors_nbr) : part_sectors);
+      no_of_cluster /= ntfs_header->sectors_per_cluster;
+    }
+    bmp_attr = ntfs_attr_open(ls->vol->lcnbmp_ni, AT_DATA, AT_UNNAMED, 0);
+    if(bmp_attr == NULL)
+    {
+      log_error("Couldn't open $Bitmap\n");
+      free(buffer);
+      dir_data.close(&dir_data);
+      return 0;
     }
     for(lcn=0;lcn<no_of_cluster;lcn++)
     {
       int byte, bit;
-      if ((bmplcn < 0) || (lcn < (unsigned)bmplcn) || (lcn >= ((unsigned)bmplcn + (SIZEOF_BUFFER << 3))))
+      if ((bmplcn < 0) || (lcn < (uint64_t)bmplcn) || (lcn >= ((uint64_t)bmplcn + (SIZEOF_BUFFER << 3))))
       {
-	ntfs_attr *attr;
 	/* Mark the buffer as not in use, in case the read is shorter. */
 	memset(buffer, 0x00, SIZEOF_BUFFER);
-	bmplcn = lcn & (~((SIZEOF_BUFFER << 3) - 1));
-	attr = ntfs_attr_open(ls->vol->lcnbmp_ni, AT_DATA, AT_UNNAMED, 0);
-	if(attr==NULL)
-	{
-	  log_error("Couldn't open $Bitmap\n");
-	  free(buffer);
-	  dir_data.close(&dir_data);
-	  return 0;
-	}
-	if (ntfs_attr_pread(attr, (bmplcn>>3), SIZEOF_BUFFER, buffer) < 0)
+	bmplcn = (int64_t)(lcn & (~((uint64_t)(SIZEOF_BUFFER << 3) - 1ULL)));
+	if (ntfs_attr_pread(bmp_attr, (bmplcn>>3), SIZEOF_BUFFER, buffer) < 0)
 	{
 	  log_error("Couldn't read $Bitmap\n");
-	  ntfs_attr_close(attr);
+	  ntfs_attr_close(bmp_attr);
 	  free(buffer);
 	  dir_data.close(&dir_data);
 	  return 0;
 	}
-	ntfs_attr_close(attr);
       }
 
       bit  = 1 << (lcn & 7);
-      byte = (lcn >> 3) & (SIZEOF_BUFFER - 1);
+      byte = (int)((lcn >> 3) & (SIZEOF_BUFFER - 1));
       if((buffer[byte] & bit)!=0)
       {
 	/* Not free */
-	if(end_free+1==partition->part_offset+(uint64_t)lcn*cluster_size)
+	if(end_free+1==partition->part_offset+lcn*cluster_size)
 	  end_free+=cluster_size;
 	else
 	{
 	  if(start_free < end_free)
 	    del_search_space(list_search_space, start_free, end_free);
-	  start_free=partition->part_offset+(uint64_t)lcn*cluster_size;
+	  start_free=partition->part_offset+lcn*cluster_size;
 	  end_free=start_free+(uint64_t)cluster_size-1;
 	}
       }
     }
+    ntfs_attr_close(bmp_attr);
     free(buffer);
     if(start_free < end_free)
       del_search_space(list_search_space, start_free, end_free);

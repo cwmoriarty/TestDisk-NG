@@ -135,8 +135,8 @@ static void draw_media_inspector(WINDOW *win, int top_y, int left_x, int box_h, 
     if(val_w > badge_len + 2)
     {
       int dev_w = val_w - badge_len - 1;
-      if(dev_w > 16)
-        dev_w = 16;
+      if(dev_w > 28)
+        dev_w = 28;
       wprintw(win, "%-*.*s ", dev_w, dev_w, dev);
       if(has_colors() && badge_color != 10)
         wattron(win, COLOR_PAIR(badge_color) | A_BOLD);
@@ -509,7 +509,7 @@ static int photorec_disk_selection_ncurses(struct ph_param *params, struct ph_op
         tui_get_disk_badge(d, badge, sizeof(badge), &badge_color);
         tui_format_size(d->disk_size, sz_str, sizeof(sz_str));
 
-        snprintf(rest_buf, sizeof(rest_buf), "%-12.12s %8.8s  %s",
+        snprintf(rest_buf, sizeof(rest_buf), "%-18.18s %8.8s  %s",
                  (d->device ? d->device : ""), sz_str,
                  (d->model ? d->model : ""));
 
@@ -537,6 +537,10 @@ static int photorec_disk_selection_ncurses(struct ph_param *params, struct ph_op
         }
       }
     }
+
+    /* Autodetect partition table for the focused disk so Live Media Inspector shows Partition Map immediately */
+    if(current_disk != NULL && current_disk->disk != NULL && current_disk->disk->arch == NULL)
+      autodetect_arch(current_disk->disk, NULL);
 
     /* Draw Right Pane (Live Inspector) */
     if(is_split)

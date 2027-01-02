@@ -69,6 +69,7 @@
 extern const file_hint_t file_hint_doc;
 extern const file_hint_t file_hint_indd;
 extern const file_hint_t file_hint_mov;
+extern const file_hint_t file_hint_raf;
 extern const file_hint_t file_hint_riff;
 extern const file_hint_t file_hint_rw2;
 #endif
@@ -1068,6 +1069,14 @@ static int header_check_jpg(const unsigned char *buffer, const unsigned int buff
       header_ignored(file_recovery_new);
       return 0;
     }
+    /* Don't split active Fujifilm RAF files on their embedded JPEG preview */
+    if( file_recovery->file_stat->file_hint==&file_hint_raf &&
+      (file_recovery->calculated_file_size == 0 ||
+       file_recovery->file_size < file_recovery->calculated_file_size))
+    {
+      header_ignored(file_recovery_new);
+      return 0;
+    }
     /* Don't extract jpg inside rw2 */
     if( file_recovery->file_stat->file_hint==&file_hint_rw2 &&
       file_recovery->file_size <= 8192)
@@ -1461,6 +1470,14 @@ static void jpeg_session_start(struct jpeg_session_struct *jpeg_session)
   jpeg_session->cinfo.dct_method = JDCT_FASTEST;
   jpeg_session->cinfo.do_block_smoothing = FALSE;
   jpeg_session->cinfo.do_fancy_upsampling = FALSE;
+  if(jpeg_session->flags == 0)
+  {
+    /* Normal validation checks full Huffman AC+DC entropy stream to EOI without needing
+     * full-resolution IDCT or YCbCr->RGB pixel conversion (4-8x faster on camera JPEGs). */
+    jpeg_session->cinfo.out_color_space = jpeg_session->cinfo.jpeg_color_space;
+    jpeg_session->cinfo.scale_num = 1;
+    jpeg_session->cinfo.scale_denom = 8;
+  }
   (void) jpeg_start_decompress(&jpeg_session->cinfo);
   jpeg_session->output_width=jpeg_session->cinfo.output_width;
   jpeg_session->output_height=jpeg_session->cinfo.output_height;
@@ -1834,7 +1851,9 @@ static void jpg_check_picture(file_recovery_t *file_recovery)
     jpeg_init_session(&jpeg_session);
     jpeg_session.flags=file_recovery->flags;
     jpeg_session_initialised=1;
-    jpeg_session.blocksize=file_recovery->blocksize;
+    jpeg_session.blocksize=(jpeg_session.flags == 0 && file_recovery->blocksize < 65536U)
+      ? 65536U
+      : file_recovery->blocksize;
   }
   jpeg_session.handle=file_recovery->handle;
   jpeg_session.cinfo.err = jpeg_std_error(&jerr.pub);
@@ -1878,9 +1897,11 @@ static void jpg_check_picture(file_recovery_t *file_recovery)
     }
     jpeg_session_delete(&jpeg_session);
     jpeg_session_initialised=0;
+    file_recovery->file_size=0;
     return;
   }
-  memset(offsets, 0, sizeof(offsets));
+  if(jpeg_session.flags != 0)
+    memset(offsets, 0, sizeof(offsets));
   jpeg_session_start(&jpeg_session);
   {
     my_source_mgr * src;
@@ -1894,31 +1915,37 @@ static void jpg_check_picture(file_recovery_t *file_recovery)
   /* 0x100/2=0x80, medium value */
   if(jpeg_session.flags==0)
   {
+    JSAMPROW row_pointers[16];
+    unsigned int ri;
     jpeg_session.frame = (unsigned char *)MALLOC(jpeg_session.row_stride);
-    memset(jpeg_session.frame, 0x80, jpeg_session.row_stride);
+    for(ri = 0; ri < 16U; ri++)
+      row_pointers[ri] = jpeg_session.frame;
+    while (jpeg_session.cinfo.output_scanline < jpeg_session.cinfo.output_height)
+    {
+      JDIMENSION rem = jpeg_session.cinfo.output_height - jpeg_session.cinfo.output_scanline;
+      if(rem > 16U)
+        rem = 16U;
+      (void)jpeg_read_scanlines(&jpeg_session.cinfo, row_pointers, rem);
+    }
   }
   else
   {
     /* FIXME out of bound read access in libjpeg-turbo */
     jpeg_session.frame = (unsigned char *)MALLOC((jpeg_session.output_height+1) * jpeg_session.row_stride);
     memset(jpeg_session.frame, 0x80, (jpeg_session.cinfo.output_height+1) * jpeg_session.row_stride);
-  }
-  while (jpeg_session.cinfo.output_scanline < jpeg_session.cinfo.output_height)
-  {
-    JSAMPROW row_pointer[1];
-    my_source_mgr * src;
-    src = (my_source_mgr *) jpeg_session.cinfo.src;
-    src->offset_ok=src->file_size - src->pub.bytes_in_buffer;
-    if(jpeg_session.cinfo.output_scanline/8 < JPG_MAX_OFFSETS && offsets[jpeg_session.cinfo.output_scanline/8]==0)
+    while (jpeg_session.cinfo.output_scanline < jpeg_session.cinfo.output_height)
     {
-      offsets[jpeg_session.cinfo.output_scanline/8]=src->file_size - src->pub.bytes_in_buffer;
-    }
-  // Calculate where this line needs to go.
-    if(jpeg_session.flags==0)
-      row_pointer[0] = jpeg_session.frame;
-    else
+      JSAMPROW row_pointer[1];
+      my_source_mgr * src;
+      src = (my_source_mgr *) jpeg_session.cinfo.src;
+      src->offset_ok=src->file_size - src->pub.bytes_in_buffer;
+      if(jpeg_session.cinfo.output_scanline/8 < JPG_MAX_OFFSETS && offsets[jpeg_session.cinfo.output_scanline/8]==0)
+      {
+        offsets[jpeg_session.cinfo.output_scanline/8]=src->file_size - src->pub.bytes_in_buffer;
+      }
       row_pointer[0] = (unsigned char *)jpeg_session.frame + jpeg_session.cinfo.output_scanline * jpeg_session.row_stride;
-    (void)jpeg_read_scanlines(&jpeg_session.cinfo, row_pointer, 1);
+      (void)jpeg_read_scanlines(&jpeg_session.cinfo, row_pointer, 1);
+    }
   }
   (void) jpeg_finish_decompress(&jpeg_session.cinfo);
   {
@@ -1930,7 +1957,10 @@ static void jpg_check_picture(file_recovery_t *file_recovery)
   jpeg_session_initialised=0;
   file_recovery->checkpoint_status=0;
   if(jpeg_size<=0)
+  {
+    file_recovery->file_size=0;
     return;
+  }
   if(file_recovery->calculated_file_size>0)
     file_recovery->file_size=file_recovery->calculated_file_size;
   else
@@ -2394,65 +2424,69 @@ static uint64_t jpg_check_structure(file_recovery_t *file_recovery, const unsign
   char sbuffer[40*8192];
   uint64_t thumb_offset=0;
   size_t nbytes;
+  int full_read = 0;
   unsigned int offset;
   const unsigned char *buffer=(const unsigned char*)&sbuffer;
   file_recovery->extra=0;
   if(my_fseek(file_recovery->handle, 0, SEEK_SET) < 0)
     return 0;
-  nbytes=fread(&sbuffer, 1, sizeof(sbuffer), file_recovery->handle);
+  /* Start with a 16 KiB header read (covers 99% of JPEG headers through SOS);
+   * only read the remaining 304 KiB if markers extend past 16 KiB. */
+  nbytes=fread(&sbuffer, 1, 16384U, file_recovery->handle);
 #if defined(__FRAMAC__)
   Frama_C_make_unknown(sbuffer, sizeof(sbuffer));
 #endif
   if(nbytes <= 0)
     return 0;
+  if(nbytes < 16384U)
+    full_read = 1;
   /*@ assert nbytes > 0; */
   file_recovery->offset_error=0;
   offset=2;
-  /*@
-    @ loop assigns errno;
-    @ loop assigns file_recovery->extra;
-    @ loop assigns *file_recovery->handle;
-    @ loop assigns file_recovery->offset_error;
-    @ loop assigns file_recovery->offset_ok;
-    @ loop assigns file_recovery->time;
-    @ loop assigns Frama_C_entropy_source;
-    @ loop assigns offset;
-    @ loop assigns thumb_offset;
-    @ loop variant nbytes - (offset + 4);
-    @*/
-  while(offset + 4 < nbytes && buffer[offset]==0xff && is_marker_valid(buffer[offset+1]) && (file_recovery->offset_error==0 || offset < file_recovery->offset_error))
+  for(;;)
   {
-    /*@ assert offset + 4 < nbytes; */
-    const unsigned int i=offset;
-    /*@ assert i == offset ; */
-    /*@ assert i + 4 < nbytes; */
-    /*@ assert i < nbytes; */
-    const unsigned int size=((unsigned int)buffer[i+2]<<8)+buffer[i+3];
-    if(buffer[i+1]==0xff)
+    if(!full_read && offset + 4 >= nbytes && nbytes < sizeof(sbuffer))
     {
-      /* See B.1.1.2 Markers in http://www.w3.org/Graphics/JPEG/itu-t81.pdf*/
-      offset++;
-      continue;
+      const size_t more = fread(&sbuffer[nbytes], 1, sizeof(sbuffer) - nbytes, file_recovery->handle);
+      nbytes += more;
+      full_read = 1;
     }
-#if defined(DEBUG_JPEG)
-    log_info("%s marker ff%02x at 0x%x\n", file_recovery->filename, buffer[i+1], i);
-#endif
-    offset+=(uint64_t)2+size;
-    if(buffer[i+1]==0xe1)
-    { /* APP1 Exif information */
-      if(jpg_check_app1(file_recovery, extract_thumb, buffer, i, offset, size, nbytes, &thumb_offset)==0)
-	return 0;
-    }
-    else if(buffer[i+1]==0xc4)	/* DHT */
+    if(!(offset + 4 < nbytes && buffer[offset]==0xff && is_marker_valid(buffer[offset+1]) && (file_recovery->offset_error==0 || offset < file_recovery->offset_error)))
+      break;
     {
-      if(jpg_check_dht(buffer, nbytes, i, 2+size)!=0)
+      const unsigned int i=offset;
+      const unsigned int size=((unsigned int)buffer[i+2]<<8)+buffer[i+3];
+      if(buffer[i+1]==0xff)
       {
-	file_recovery->offset_error=i+2;
-	return thumb_offset;
+        offset++;
+        continue;
       }
+      if(!full_read && (uint64_t)i + 2ULL + size + 4ULL > nbytes && nbytes < sizeof(sbuffer))
+      {
+        const size_t more = fread(&sbuffer[nbytes], 1, sizeof(sbuffer) - nbytes, file_recovery->handle);
+        nbytes += more;
+        full_read = 1;
+      }
+#if defined(DEBUG_JPEG)
+      log_info("%s marker ff%02x at 0x%x\n", file_recovery->filename, buffer[i+1], i);
+#endif
+      offset+=(uint64_t)2+size;
+      if(buffer[i+1]==0xe1)
+      { /* APP1 Exif information */
+        if(jpg_check_app1(file_recovery, extract_thumb, buffer, i, offset, size, nbytes, &thumb_offset)==0)
+          return 0;
+      }
+      else if(buffer[i+1]==0xc4)	/* DHT */
+      {
+        if(jpg_check_dht(buffer, nbytes, i, 2+size)!=0)
+        {
+          file_recovery->offset_error=i+2;
+          return thumb_offset;
+        }
+      }
+      if(file_recovery->offset_ok<i+1)
+        file_recovery->offset_ok=i+1;
     }
-    if(file_recovery->offset_ok<i+1)
-      file_recovery->offset_ok=i+1;
   }
   if(offset < nbytes && buffer[offset]!=0xff)
   {
@@ -2511,7 +2545,8 @@ static void file_check_jpg(file_recovery_t *file_recovery)
 #endif
   if(file_recovery->offset_error!=0)
     return ;
-  thumb_offset=jpg_check_structure(file_recovery, 1);
+  /* Do not spam untracked t*.jpg thumbnail files onto disk for intact JPEGs */
+  thumb_offset=jpg_check_structure(file_recovery, 0);
 #ifdef DEBUG_JPEG
   log_info("jpg_check_structure error at %llu\n", (long long unsigned)file_recovery->offset_error);
 #endif
@@ -2596,6 +2631,18 @@ static data_check_t data_check_jpg2(const unsigned char *buffer, const unsigned 
     const unsigned int i=file_recovery->calculated_file_size + buffer_size/2 - file_recovery->file_size;
     /*@ assert 0 <= i < buffer_size - 1; */
     /*@ assert file_recovery->data_check == &data_check_jpg2; */
+    if(buffer[i]!=0xFF)
+    {
+      const unsigned int limit = (buffer_size - 1U) - i;
+      const unsigned char *ff = (const unsigned char *)memchr(&buffer[i], 0xFF, limit);
+      if(ff == NULL)
+      {
+        file_recovery->calculated_file_size += limit;
+        return DC_CONTINUE;
+      }
+      file_recovery->calculated_file_size += (uint64_t)(ff - &buffer[i]);
+      continue;
+    }
     if(buffer[i]==0xFF)
     {
       if(buffer[i+1]==0xFF)

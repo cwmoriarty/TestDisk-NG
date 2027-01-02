@@ -55,6 +55,7 @@
 
 #define SESSION_MAXSIZE 40960
 #define SESSION_FILENAME "photorec.ses"
+#define SESSION_TMP_FILENAME "photorec.ses.tmp"
 
 static int session_save_empty(void)
 {
@@ -137,17 +138,43 @@ int session_load(char **cmd_device, char **current_cmd, alloc_data_t *list_free_
     return 0;
   }
   pos++;
-  /* get current disk */
-  info=pos;
-  pos=strstr(info," ");
-  if(pos==NULL)
+  /* get current disk (supports quoted paths containing spaces as well as legacy unquoted paths) */
+  if(*pos == '"')
   {
-    free(buffer);
-    return 0;
+    char *dst;
+    pos++;
+    info = pos;
+    dst = pos;
+    while(*pos != '\0' && *pos != '\n' && *pos != '"')
+    {
+      if(*pos == '\\' && (pos[1] == '"' || pos[1] == '\\'))
+        pos++;
+      *dst++ = *pos++;
+    }
+    if(*pos != '"')
+    {
+      free(buffer);
+      return 0;
+    }
+    *dst = '\0';
+    pos++;
+    if(*pos == ' ')
+      pos++;
+    *cmd_device = strdup(info);
   }
-  *pos='\0';
-  pos++;
-  *cmd_device=strdup(info);
+  else
+  {
+    info=pos;
+    pos=strstr(info," ");
+    if(pos==NULL)
+    {
+      free(buffer);
+      return 0;
+    }
+    *pos='\0';
+    pos++;
+    *cmd_device=strdup(info);
+  }
   /* search part_name_option */
   info=pos;
   pos=strstr(pos,"\n");
@@ -200,9 +227,15 @@ int session_load(char **cmd_device, char **current_cmd, alloc_data_t *list_free_
 int session_save(const alloc_data_t *list_free_space, const struct ph_param *params,  const struct ph_options *options)
 {
   FILE *f_session;
+  int use_tmp = 1;
   if(params->status==STATUS_QUIT)
     return 0;
-  f_session=fopen(SESSION_FILENAME,"wb");
+  f_session=fopen(SESSION_TMP_FILENAME,"wb");
+  if(!f_session)
+  {
+    use_tmp = 0;
+    f_session=fopen(SESSION_FILENAME,"wb");
+  }
   if(!f_session)
   {
 #ifndef DISABLED_FOR_FRAMAC
@@ -225,8 +258,25 @@ int session_save(const alloc_data_t *list_free_space, const struct ph_param *par
     {
       log_trace("session_save\n");
     }
-    fprintf(f_session,"#%lu\n%s %s,%u,",
-	(unsigned long int)time(NULL), params->disk->device, params->disk->arch->part_name_option, params->partition->order);
+    fprintf(f_session,"#%lu\n", (unsigned long int)time(NULL));
+    if(params->disk->device != NULL && strchr(params->disk->device, ' ') != NULL)
+    {
+      const char *p;
+      fputc('"', f_session);
+      for(p = params->disk->device; *p != '\0'; p++)
+      {
+        if(*p == '"' || *p == '\\')
+          fputc('\\', f_session);
+        fputc(*p, f_session);
+      }
+      fputc('"', f_session);
+    }
+    else
+    {
+      fputs(params->disk->device ? params->disk->device : "", f_session);
+    }
+    fprintf(f_session," %s,%u,",
+	params->disk->arch->part_name_option, params->partition->order);
     if(params->blocksize>0)
       fprintf(f_session,"blocksize,%u,", params->blocksize);
     fprintf(f_session,"fileopt,");
@@ -359,16 +409,31 @@ int session_save(const alloc_data_t *list_free_space, const struct ph_param *par
     memset(buffer,0,SESSION_MAXSIZE);
     res=fwrite(buffer,1,SESSION_MAXSIZE,f_session);
     free(buffer);
-    if(res<SESSION_MAXSIZE)
+    if(res<SESSION_MAXSIZE || fflush(f_session) != 0)
     {
       fclose(f_session);
+      if(use_tmp)
+        unlink(SESSION_TMP_FILENAME);
       /*@ assert \valid_read(list_free_space); */
       /*@ assert valid_ph_param(params); */
       /*@ assert \valid_read(options); */
       return -1;
     }
   }
-  fclose(f_session);
+#ifdef HAVE_FSYNC
+  (void)fsync(fileno(f_session));
+#endif
+  if(fclose(f_session) != 0)
+  {
+    if(use_tmp)
+      unlink(SESSION_TMP_FILENAME);
+    return -1;
+  }
+  if(use_tmp && rename(SESSION_TMP_FILENAME, SESSION_FILENAME) != 0)
+  {
+    unlink(SESSION_TMP_FILENAME);
+    return -1;
+  }
   /*@ assert \valid_read(list_free_space); */
   /*@ assert valid_ph_param(params); */
   /*@ assert \valid_read(options); */

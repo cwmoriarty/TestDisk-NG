@@ -1065,6 +1065,7 @@ static int undelete_file(ntfs_volume *vol, uint64_t inode)
 	      errno = saved_errno;
 	      goto free;
 	    }
+	    cluster_count++;
 	  }
 	  continue;
 	}

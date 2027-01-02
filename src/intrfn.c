@@ -1049,20 +1049,35 @@ static void get_newterm_aux(void)
   if((screenp=newterm(NULL,stdout,stdin))!=NULL)
     return ;
 #if defined(TARGET_BSD)
-  if((screenp=newterm("cons25",stdout,stdin))!=NULL)
-    return ;
+  {
+    static char term_bsd[] = "cons25";
+    if((screenp=newterm(term_bsd,stdout,stdin))!=NULL)
+      return ;
+  }
 #elif defined(TARGET_LINUX)
-  if((screenp=newterm("linux",stdout,stdin))!=NULL)
-    return ;
+  {
+    static char term_linux[] = "linux";
+    if((screenp=newterm(term_linux,stdout,stdin))!=NULL)
+      return ;
+  }
 #elif defined(__CYGWIN__)
-  if((screenp=newterm("cygwin",stdout,stdin))!=NULL)
-    return ;
+  {
+    static char term_cygwin[] = "cygwin";
+    if((screenp=newterm(term_cygwin,stdout,stdin))!=NULL)
+      return ;
+  }
 #elif defined(__OS2__)
-  if((screenp=newterm("ansi",stdout,stdin))!=NULL)
-    return ;
+  {
+    static char term_ansi[] = "ansi";
+    if((screenp=newterm(term_ansi,stdout,stdin))!=NULL)
+      return ;
+  }
 #elif defined(__APPLE__)
-  if((screenp=newterm("xterm-color",stdout,stdin))!=NULL)
-    return ;
+  {
+    static char term_xterm[] = "xterm-color";
+    if((screenp=newterm(term_xterm,stdout,stdin))!=NULL)
+      return ;
+  }
 #endif
 }
 
@@ -1120,8 +1135,16 @@ int start_ncurses(const char *prog_name, const char *real_prog_name)
     printf("Terminfo file is missing.\n");
 #endif
     printf("Extract all files and subdirectories before running the program.\n");
+#if defined(HAVE_UNISTD_H)
+    if(isatty(STDIN_FILENO))
+    {
+      printf("Press Enter key to quit.\n");
+      (void)getchar();
+    }
+#else
     printf("Press Enter key to quit.\n");
     (void)getchar();
+#endif
     return 1;
   }
 #endif
@@ -1168,8 +1191,6 @@ int start_ncurses(const char *prog_name, const char *real_prog_name)
   curs_set(0);
 #ifdef NCURSES_VERSION
   keypad(stdscr, TRUE);
-  /* Do not enable REPORT_MOUSE_POSITION: hover events cause flicker and dismiss prompts */
-  mousemask(ALL_MOUSE_EVENTS, NULL);
 #endif
   {
     int quit=0;

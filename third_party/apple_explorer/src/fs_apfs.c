@@ -46,6 +46,7 @@ typedef struct {
     uint64_t xid;
     int64_t  create_sec;
     uint64_t root_tree_paddr;
+    uint64_t omap_tree_paddr;
     char     name[256];
     char     short_date[64];
 } apfs_snap_entry_t;
@@ -756,6 +757,7 @@ static int snap_meta_cb(
             se->xid = obj_id;
             se->create_sec = (int64_t)(ctime_ns / 1000000000ULL);
             se->root_tree_paddr = snap_root_paddr;
+            se->omap_tree_paddr = snap_omap_tree;
             size_t cpy = (nlen < sizeof(se->name) - 1U) ? nlen : (sizeof(se->name) - 1U);
             memcpy(se->name, val + 50U, cpy);
             se->name[cpy] = '\0';
@@ -1125,6 +1127,7 @@ static int read_extent_cb(
 static int read_dstream_bytes(
     apfs_priv_t *ap,
     uint64_t tree_paddr,
+    uint64_t omap_tree_paddr,
     uint64_t max_xid,
     uint64_t private_id,
     uint64_t logical_size,
@@ -1142,7 +1145,7 @@ static int read_dstream_bytes(
     apfs_ext_read_t er = { ap, tree_paddr, max_xid, offset, length, (uint8_t *)buffer, 0, 0 };
     uint32_t visits = 0;
     (void)apfs_btree_scan_id_impl(
-        ap, tree_paddr, ap->vol_omap_tree_paddr, max_xid, 1,
+        ap, tree_paddr, omap_tree_paddr, max_xid, 1,
         1, private_id, 1, offset, offset + (uint64_t)length, read_extent_cb, &er, 0, &visits
     );
     if (er.err != 0) return er.err;
@@ -1153,6 +1156,7 @@ static int read_dstream_bytes(
 static int apfs_load_xattr_bytes(
     apfs_priv_t *ap,
     uint64_t tree_paddr,
+    uint64_t omap_tree_paddr,
     uint64_t xid,
     uint64_t raw_ino,
     const char *name,
@@ -1163,7 +1167,7 @@ static int apfs_load_xattr_bytes(
     *out_data = NULL;
     *out_len = 0;
     apfs_xattr_query_t xq = { name, NULL, 0, 0, 0, 0 };
-    (void)apfs_btree_scan_id(ap, tree_paddr, ap->vol_omap_tree_paddr, xid, 1, 1, raw_ino, parse_xattr_cb, &xq, 0);
+    (void)apfs_btree_scan_id(ap, tree_paddr, omap_tree_paddr, xid, 1, 1, raw_ino, parse_xattr_cb, &xq, 0);
     if (!xq.found) return -ENOENT;
     if (xq.out_data) {
         *out_data = xq.out_data;
@@ -1175,7 +1179,7 @@ static int apfs_load_xattr_bytes(
     uint8_t *buf = (uint8_t *)malloc(want);
     if (!buf) return -ENOMEM;
     size_t got = 0;
-    int rc = read_dstream_bytes(ap, tree_paddr, xid, xq.dstream_oid, xq.dstream_size, 0ULL, want, buf, &got);
+    int rc = read_dstream_bytes(ap, tree_paddr, omap_tree_paddr, xid, xq.dstream_oid, xq.dstream_size, 0ULL, want, buf, &got);
     if (rc != 0) {
         free(buf);
         return rc;
@@ -1185,9 +1189,10 @@ static int apfs_load_xattr_bytes(
     return 0;
 }
 
-static void decode_ino_context(const apfs_priv_t *ap, uint64_t pub_ino, uint64_t *out_tree_paddr, uint64_t *out_xid, uint64_t *out_raw_ino, uint8_t *out_snap_tag) {
+static void decode_ino_context(const apfs_priv_t *ap, uint64_t pub_ino, uint64_t *out_tree_paddr, uint64_t *out_omap_paddr, uint64_t *out_xid, uint64_t *out_raw_ino, uint8_t *out_snap_tag) {
     if (ap->pinned_snap_idx >= 0 && (size_t)ap->pinned_snap_idx < ap->snap_count) {
         *out_tree_paddr = ap->snaps[ap->pinned_snap_idx].root_tree_paddr;
+        *out_omap_paddr = ap->snaps[ap->pinned_snap_idx].omap_tree_paddr ? ap->snaps[ap->pinned_snap_idx].omap_tree_paddr : ap->vol_omap_tree_paddr;
         *out_xid = ap->snaps[ap->pinned_snap_idx].xid;
         *out_raw_ino = pub_ino & 0x00FFFFFFFFFFFFFFULL;
         *out_snap_tag = 0;
@@ -1196,11 +1201,13 @@ static void decode_ino_context(const apfs_priv_t *ap, uint64_t pub_ino, uint64_t
     uint8_t tag = (uint8_t)(pub_ino >> 56);
     if (tag >= 1U && tag <= ap->snap_count) {
         *out_tree_paddr = ap->snaps[tag - 1U].root_tree_paddr;
+        *out_omap_paddr = ap->snaps[tag - 1U].omap_tree_paddr ? ap->snaps[tag - 1U].omap_tree_paddr : ap->vol_omap_tree_paddr;
         *out_xid = ap->snaps[tag - 1U].xid;
         *out_raw_ino = pub_ino & 0x00FFFFFFFFFFFFFFULL;
         *out_snap_tag = tag;
     } else {
         *out_tree_paddr = ap->live_root_tree_paddr;
+        *out_omap_paddr = ap->vol_omap_tree_paddr;
         *out_xid = ap->live_xid;
         *out_raw_ino = pub_ino;
         *out_snap_tag = 0;
@@ -1355,13 +1362,13 @@ static int apfs_getattr(void *priv, uint64_t ino, aex_attr_t *out_attr) {
         return 0;
     }
 
-    uint64_t tree_paddr = 0, xid = 0, raw_ino = 0;
+    uint64_t tree_paddr = 0, omap_paddr = 0, xid = 0, raw_ino = 0;
     uint8_t snap_tag = 0;
-    decode_ino_context(ap, ino, &tree_paddr, &xid, &raw_ino, &snap_tag);
+    decode_ino_context(ap, ino, &tree_paddr, &omap_paddr, &xid, &raw_ino, &snap_tag);
 
     apfs_inode_info_t ii;
     memset(&ii, 0, sizeof(ii));
-    (void)apfs_btree_scan_id(ap, tree_paddr, ap->vol_omap_tree_paddr, xid, 1, 1, raw_ino, parse_inode_cb, &ii, 0);
+    (void)apfs_btree_scan_id(ap, tree_paddr, omap_paddr, xid, 1, 1, raw_ino, parse_inode_cb, &ii, 0);
     if (!ii.found) return -ENOENT;
 
     out_attr->ino = ino;
@@ -1374,20 +1381,21 @@ static int apfs_getattr(void *priv, uint64_t ino, aex_attr_t *out_attr) {
     out_attr->atime_sec = ii.atime_sec;
 
     uint16_t fmt = ii.mode & S_IFMT;
+    uint32_t perms = (uint32_t)(ii.mode & 07777U);
     if (fmt == S_IFDIR) {
         out_attr->ftype = AEX_FT_DIR;
-        out_attr->mode = S_IFDIR | 0555;
+        out_attr->mode = S_IFDIR | (perms ? perms : 0755U);
     } else if (fmt == S_IFLNK) {
         out_attr->ftype = AEX_FT_SYMLINK;
-        out_attr->mode = S_IFLNK | 0777;
+        out_attr->mode = S_IFLNK | 0777U;
     } else {
         out_attr->ftype = AEX_FT_REG;
-        out_attr->mode = S_IFREG | 0444;
+        out_attr->mode = S_IFREG | (perms ? perms : 0644U);
         out_attr->size = ((ii.bsd_flags & 0x20U) != 0 && ii.uncomp_size > 0) ? ii.uncomp_size : ii.dstream_size;
         if ((ii.bsd_flags & 0x20U) != 0 && ii.uncomp_size == 0) {
             uint8_t *decmp_data = NULL;
             size_t decmp_len = 0;
-            if (apfs_load_xattr_bytes(ap, tree_paddr, xid, raw_ino, "com.apple.decmpfs", 32U, &decmp_data, &decmp_len) == 0 &&
+            if (apfs_load_xattr_bytes(ap, tree_paddr, omap_paddr, xid, raw_ino, "com.apple.decmpfs", 65536U, &decmp_data, &decmp_len) == 0 &&
                 decmp_data && decmp_len >= 16U && aex_le32(decmp_data) == 0x636D7066U) {
                 out_attr->size = aex_le64(decmp_data + 8U);
             }
@@ -1409,9 +1417,9 @@ static int apfs_readdir(void *priv, uint64_t dir_ino, aex_readdir_cb cb, void *u
         return 0;
     }
 
-    uint64_t tree_paddr = 0, xid = 0, raw_ino = 0;
+    uint64_t tree_paddr = 0, omap_paddr = 0, xid = 0, raw_ino = 0;
     uint8_t snap_tag = 0;
-    decode_ino_context(ap, dir_ino, &tree_paddr, &xid, &raw_ino, &snap_tag);
+    decode_ino_context(ap, dir_ino, &tree_paddr, &omap_paddr, &xid, &raw_ino, &snap_tag);
 
     /* Expose synthetic /Snapshots and /Backups (for Time Machine APFS volumes) at live root */
     if (raw_ino == 2ULL && snap_tag == 0 && ap->pinned_snap_idx < 0 && ap->snap_count > 0) {
@@ -1422,7 +1430,7 @@ static int apfs_readdir(void *priv, uint64_t dir_ino, aex_readdir_cb cb, void *u
     }
 
     apfs_readdir_ctx_t rcx = { cb, user_ctx, snap_tag, 0 };
-    (void)apfs_btree_scan_id(ap, tree_paddr, ap->vol_omap_tree_paddr, xid, 1, 1, raw_ino, drec_readdir_cb, &rcx, 0);
+    (void)apfs_btree_scan_id(ap, tree_paddr, omap_paddr, xid, 1, 1, raw_ino, drec_readdir_cb, &rcx, 0);
     return 0;
 }
 
@@ -1439,9 +1447,9 @@ static int apfs_lookup(void *priv, uint64_t dir_ino, const char *name, uint64_t 
         return -ENOENT;
     }
 
-    uint64_t tree_paddr = 0, xid = 0, raw_ino = 0;
+    uint64_t tree_paddr = 0, omap_paddr = 0, xid = 0, raw_ino = 0;
     uint8_t snap_tag = 0;
-    decode_ino_context(ap, dir_ino, &tree_paddr, &xid, &raw_ino, &snap_tag);
+    decode_ino_context(ap, dir_ino, &tree_paddr, &omap_paddr, &xid, &raw_ino, &snap_tag);
 
     if (raw_ino == 2ULL && snap_tag == 0 && ap->pinned_snap_idx < 0 && ap->snap_count > 0) {
         if (aex_strcasecmp_utf8(name, "Snapshots") == 0) {
@@ -1456,7 +1464,7 @@ static int apfs_lookup(void *priv, uint64_t dir_ino, const char *name, uint64_t 
     }
 
     apfs_lookup_ctx_t lcx = { name, ap->case_insensitive, snap_tag, 0, 0 };
-    (void)apfs_btree_scan_id(ap, tree_paddr, ap->vol_omap_tree_paddr, xid, 1, 1, raw_ino, drec_lookup_cb, &lcx, 0);
+    (void)apfs_btree_scan_id(ap, tree_paddr, omap_paddr, xid, 1, 1, raw_ino, drec_lookup_cb, &lcx, 0);
     if (!lcx.found) return -ENOENT;
     *out_ino = lcx.found_ino;
     return 0;
@@ -1474,19 +1482,19 @@ static int apfs_read_data(
     apfs_priv_t *ap = (apfs_priv_t *)priv;
     if (ino == APFS_SNAP_DIR_INO || ino == APFS_BACKUPS_DIR_INO) return -EISDIR;
 
-    uint64_t tree_paddr = 0, xid = 0, raw_ino = 0;
+    uint64_t tree_paddr = 0, omap_paddr = 0, xid = 0, raw_ino = 0;
     uint8_t snap_tag = 0;
-    decode_ino_context(ap, ino, &tree_paddr, &xid, &raw_ino, &snap_tag);
+    decode_ino_context(ap, ino, &tree_paddr, &omap_paddr, &xid, &raw_ino, &snap_tag);
 
     apfs_inode_info_t ii;
     memset(&ii, 0, sizeof(ii));
-    (void)apfs_btree_scan_id(ap, tree_paddr, ap->vol_omap_tree_paddr, xid, 1, 1, raw_ino, parse_inode_cb, &ii, 0);
+    (void)apfs_btree_scan_id(ap, tree_paddr, omap_paddr, xid, 1, 1, raw_ino, parse_inode_cb, &ii, 0);
     if (!ii.found) return -ENOENT;
     if ((ii.mode & S_IFMT) == S_IFDIR) return -EISDIR;
 
     if (is_rsrc) {
         apfs_xattr_query_t rq = { "com.apple.ResourceFork", NULL, 0, 0, 0, 0 };
-        (void)apfs_btree_scan_id(ap, tree_paddr, ap->vol_omap_tree_paddr, xid, 1, 1, raw_ino, parse_xattr_cb, &rq, 0);
+        (void)apfs_btree_scan_id(ap, tree_paddr, omap_paddr, xid, 1, 1, raw_ino, parse_xattr_cb, &rq, 0);
         if (!rq.found) { *out_read = 0; return 0; }
         if (rq.out_data) {
             if (offset >= rq.out_len) *out_read = 0;
@@ -1499,7 +1507,7 @@ static int apfs_read_data(
             free(rq.out_data);
             return 0;
         }
-        return read_dstream_bytes(ap, tree_paddr, xid, rq.dstream_oid, rq.dstream_size, offset, length, buffer, out_read);
+        return read_dstream_bytes(ap, tree_paddr, omap_paddr, xid, rq.dstream_oid, rq.dstream_size, offset, length, buffer, out_read);
     }
 
     /* Transparent UF_COMPRESSED (com.apple.decmpfs) decompression with 1-entry cache */
@@ -1517,10 +1525,10 @@ static int apfs_read_data(
         }
         uint8_t *decmp_data = NULL;
         size_t decmp_len = 0;
-        if (apfs_load_xattr_bytes(ap, tree_paddr, xid, raw_ino, "com.apple.decmpfs", (64U << 20), &decmp_data, &decmp_len) == 0 && decmp_data) {
+        if (apfs_load_xattr_bytes(ap, tree_paddr, omap_paddr, xid, raw_ino, "com.apple.decmpfs", (64U << 20), &decmp_data, &decmp_len) == 0 && decmp_data) {
             uint8_t *rbuf = NULL;
             size_t rlen = 0;
-            (void)apfs_load_xattr_bytes(ap, tree_paddr, xid, raw_ino, "com.apple.ResourceFork", (64U << 20), &rbuf, &rlen);
+            (void)apfs_load_xattr_bytes(ap, tree_paddr, omap_paddr, xid, raw_ino, "com.apple.ResourceFork", (64U << 20), &rbuf, &rlen);
             uint8_t *decomp = NULL;
             size_t decomp_len = 0;
             int rc = aex_decmpfs_decompress(decmp_data, decmp_len, rbuf, rlen, ii.uncomp_size, &decomp, &decomp_len);
@@ -1547,18 +1555,18 @@ static int apfs_read_data(
         free(decmp_data);
     }
 
-    return read_dstream_bytes(ap, tree_paddr, xid, ii.private_id, ii.dstream_size, offset, length, buffer, out_read);
+    return read_dstream_bytes(ap, tree_paddr, omap_paddr, xid, ii.private_id, ii.dstream_size, offset, length, buffer, out_read);
 }
 
 static int apfs_readlink(void *priv, uint64_t ino, char *buffer, size_t buffer_cap, size_t *out_len) {
     if (!buffer || buffer_cap == 0) return -EINVAL;
     apfs_priv_t *ap = (apfs_priv_t *)priv;
-    uint64_t tree_paddr = 0, xid = 0, raw_ino = 0;
+    uint64_t tree_paddr = 0, omap_paddr = 0, xid = 0, raw_ino = 0;
     uint8_t snap_tag = 0;
-    decode_ino_context(ap, ino, &tree_paddr, &xid, &raw_ino, &snap_tag);
+    decode_ino_context(ap, ino, &tree_paddr, &omap_paddr, &xid, &raw_ino, &snap_tag);
 
     apfs_xattr_query_t sq = { "com.apple.fs.symlink", NULL, 0, 0, 0, 0 };
-    (void)apfs_btree_scan_id(ap, tree_paddr, ap->vol_omap_tree_paddr, xid, 1, 1, raw_ino, parse_xattr_cb, &sq, 0);
+    (void)apfs_btree_scan_id(ap, tree_paddr, omap_paddr, xid, 1, 1, raw_ino, parse_xattr_cb, &sq, 0);
     if (sq.found && sq.out_data) {
         size_t slen = sq.out_len;
         while (slen > 0 && sq.out_data[slen - 1U] == '\0') slen--;
@@ -1573,7 +1581,7 @@ static int apfs_readlink(void *priv, uint64_t ino, char *buffer, size_t buffer_c
     if (sq.found && sq.dstream_size > 0) {
         size_t want = (sq.dstream_size < (uint64_t)(buffer_cap - 1U)) ? (size_t)sq.dstream_size : (buffer_cap - 1U);
         size_t got = 0;
-        int rc = read_dstream_bytes(ap, tree_paddr, xid, sq.dstream_oid, sq.dstream_size, 0ULL, want, buffer, &got);
+        int rc = read_dstream_bytes(ap, tree_paddr, omap_paddr, xid, sq.dstream_oid, sq.dstream_size, 0ULL, want, buffer, &got);
         if (rc != 0) return rc;
         while (got > 0 && buffer[got - 1U] == '\0') got--;
         buffer[got] = '\0';

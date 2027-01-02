@@ -28,9 +28,14 @@ testdisk-ng \- Scan and repair disk partitions
 .IR path ]
 .I device
 .sp
+.B testdisk-ng --inspect
+.I file.bin
+.RI [ --json ]
+.sp
 .B testdisk-ng --undo
 .I file.bin
 .RI [ device ]
+.RI [ --dry-run ]
 .RI [ --yes ]
 .sp
 .B testdisk-ng --version
@@ -68,8 +73,14 @@ capture a CRC32-verified TDUNDO02 safety rollback journal of critical MBR/GPT se
 .B \-\-auto-snapshot
 capture a pre-recovery rollback journal and continue the session
 .TP
-.B \-\-undo \fIfile.bin\fP [\fIdevice\fP] [\-\-yes]
-restore partition table sectors from a saved rollback journal (supports TDUNDO02 and legacy TDUNDO01)
+.B \-\-inspect \fIfile.bin\fP [\-\-json]
+verify a saved rollback journal header and every chunk CRC32 offline without touching any disk
+.TP
+.B \-\-undo \fIfile.bin\fP [\fIdevice\fP] [\-\-dry\-run] [\-\-yes]
+restore partition table sectors from a saved rollback journal (supports TDUNDO02 and legacy TDUNDO01); pass \fB\-\-dry\-run\fP to preview sectors without writing
+.TP
+.B \-\-sector\-size \fI512|1024|2048|4096\fP
+override logical sector size when inspecting disk images or 4Kn enclosures
 .TP
 .B \-\-handoff-report \fIpath\fP
 record a diagnostic report path in testdisk.log

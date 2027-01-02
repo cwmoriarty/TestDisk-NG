@@ -32,6 +32,13 @@
 #include "filegen.h"
 #include "common.h"
 
+#if !defined(SINGLE_FORMAT)
+extern const file_hint_t file_hint_mov;
+extern const file_hint_t file_hint_pdf;
+extern const file_hint_t file_hint_tiff;
+extern const file_hint_t file_hint_zip;
+#endif
+
 /* Bare JPEG XL codestream carver (ISO/IEC 18181-1, magic 0xFF 0x0A).
  * Container-wrapped .jxl files (00 00 00 0C 'JXL ') are handled by file_mov.c. */
 
@@ -363,12 +370,13 @@ static int jxl_validate_frame_prefix(jxl_br_t *br, const uint32_t xyb_encoded, c
       uint32_t perm = 0, sec0 = 0;
       if(!jxl_rd_bits(br, 1U, &perm))
         return 0;
-      if(perm != 0U)
-        return 0;
-      if(!jxl_rd_u32(br, 0U, 10U, 1024U, 14U, 17408U, 22U, 4211712U, 30U, &sec0))
-        return 0;
-      if(sec0 == 0U || sec0 > 50U * 1024U * 1024U)
-        return 0;
+      if(perm == 0U)
+      {
+        if(!jxl_rd_u32(br, 0U, 10U, 1024U, 14U, 17408U, 22U, 4211712U, 30U, &sec0))
+          return 0;
+        if(sec0 == 0U || sec0 > 50U * 1024U * 1024U)
+          return 0;
+      }
     }
     return 1;
   }
@@ -742,10 +750,16 @@ static int header_check_jxl(const unsigned char *buffer, const unsigned int buff
   (void)safe_header_only;
   if(buffer_size < 32U)
     return 0;
-  /* Do not carve an embedded bare codestream out of an active .jxl container or bare .jxl file */
+  /* Do not carve an embedded bare codestream out of an active .jxl, DNG 1.7 TIFF, MOV, ZIP, or PDF */
   if(file_recovery->file_stat != NULL &&
-     file_recovery->extension != NULL &&
-     strcmp(file_recovery->extension, "jxl") == 0)
+     ((file_recovery->extension != NULL && strcmp(file_recovery->extension, "jxl") == 0)
+#if !defined(SINGLE_FORMAT)
+      || file_recovery->file_stat->file_hint == &file_hint_tiff
+      || file_recovery->file_stat->file_hint == &file_hint_mov
+      || file_recovery->file_stat->file_hint == &file_hint_zip
+      || file_recovery->file_stat->file_hint == &file_hint_pdf
+#endif
+     ))
   {
     header_ignored(file_recovery_new);
     return 0;

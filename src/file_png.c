@@ -251,7 +251,12 @@ static data_check_t data_check_png(const unsigned char *buffer, const unsigned i
     }
     if(memcmp(&buffer[i+4], "IEND", 4)==0)
     {
-      file_recovery->calculated_file_size+=(uint64_t)12 + length;
+      if(length != 0)
+      {
+        file_recovery->offset_error=file_recovery->calculated_file_size;
+        return DC_ERROR;
+      }
+      file_recovery->calculated_file_size+=12ULL;
       return DC_STOP;
     }
 // PNG chunk code
@@ -367,7 +372,7 @@ static void file_rename_png(file_recovery_t *file_recovery)
         const uint8_t hour = tdata[4];
         const uint8_t min = tdata[5];
         const uint8_t sec = tdata[6];
-        if(year >= 1990 && year <= 2050 && mon >= 1 && mon <= 12 && day >= 1 && day <= 31 && hour < 24 && min < 60 && sec <= 60)
+        if(year >= 1970 && year <= 2099 && mon >= 1 && mon <= 12 && day >= 1 && day <= 31 && hour < 24 && min < 60 && sec <= 60)
         {
           struct tm tm_date;
           time_t t;
@@ -389,7 +394,7 @@ static void file_rename_png(file_recovery_t *file_recovery)
             snprintf(date_str, sizeof(date_str), "%04d%02d%02d_%02d%02d%02d",
                      year, mon, day, hour, min, sec);
             meta_time = t;
-            break;
+            /* Continue scanning in case an eXIf chunk follows with camera model + original capture time */
           }
         }
       }

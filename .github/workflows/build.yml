@@ -126,9 +126,17 @@ jobs:
           brew uninstall testdisk-ng
           brew untap local/verify
 
+      - name: Verify Headless (--without-ncurses) Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p build-headless
+          (cd build-headless && ../configure --without-ncurses --without-ewf --without-ntfs3g --disable-qt && make -j"$(nproc)" && ./src/testdisk-ng --version && ./src/photorec-ng --version && ./src/fidentify --version)
+          rm -rf build-headless
+
       - name: Package Release Archive
         run: |
-          VERSION_TAG="v7.13.0-ng"
+          CFG_VER="$(sed -n 's/^AC_INIT(\[testdisk-ng\],\[\([^]]*\)\].*/\1/p' configure.ac)"
+          VERSION_TAG="v${CFG_VER}-ng"
           if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
             VERSION_TAG="${GITHUB_REF#refs/tags/}"
           fi
@@ -137,6 +145,8 @@ jobs:
           cp src/testdisk-ng dist/bin/
           cp src/photorec-ng dist/bin/
           cp src/fidentify dist/bin/
+          ln -sf testdisk-ng dist/bin/testdisk
+          ln -sf photorec-ng dist/bin/photorec
           cp man/testdisk.8 dist/share/man/man8/testdisk-ng.8
           cp man/photorec.8 dist/share/man/man8/photorec-ng.8
           cp man/fidentify.8 dist/share/man/man8/fidentify.8

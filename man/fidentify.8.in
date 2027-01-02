@@ -7,6 +7,7 @@ fidentify \- Determine file type using PhotoRec-NG database
 .RI [ --check ]
 .RI [ --time ]
 .RI [ --json ]
+.RI [ --list-formats ]
 .RI [ --log ]
 .RI [ +file_format ]
 .RI [ directory | file ]
@@ -27,11 +28,14 @@ print embedded file timestamps when available
 .B \-\-json
 emit machine-readable JSON output
 .TP
+.B \-\-list\-formats
+list all supported signature families (supports \fB\-\-json\fP)
+.TP
 .B \-\-log, /log
 write fidentify.log in the current directory
 .TP
 .B +\fIfile_format\fP
-restrict identification to a specific signature family extension
+restrict identification to a specific signature family or alias (case-insensitive, e.g. \fB+mp4\fP, \fB+heic\fP, \fB+dng\fP, \fB+docx\fP)
 .TP
 .B \-\-version, \-V
 print version and compiled library details

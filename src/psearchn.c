@@ -73,6 +73,7 @@
 #endif
 #include "psearchn.h"
 #include "photorec_check_header.h"
+#include "phreport.h"
 
 extern const file_hint_t file_hint_mov;
 #include <signal.h>
@@ -106,14 +107,43 @@ typedef struct {
   int req_pending;
   int req_slot;
   uint64_t req_offset;
+  unsigned int req_len;
   int ready;
   int ready_slot;
   uint64_t ready_offset;
+  unsigned int ready_len;
   int ready_ret;
   uint64_t ready_bad_sectors;
   unsigned int ready_consec_errors;
 #endif
 } ph_reader_t;
+
+static unsigned int ph_calc_read_len(const uint64_t off,
+                                     const alloc_data_t *list_search_space,
+                                     const alloc_data_t *cur_sp,
+                                     const unsigned int io_read_size)
+{
+  uint64_t contig_end;
+  const alloc_data_t *sp = cur_sp;
+  if(sp == NULL || sp == list_search_space || sp->end < off)
+    return io_read_size;
+  contig_end = sp->end;
+  while(contig_end - off + 1ULL < (uint64_t)io_read_size &&
+        sp->list.next != &list_search_space->list)
+  {
+    const alloc_data_t *nxt = td_list_entry_const(sp->list.next, const alloc_data_t, list);
+    if(contig_end == UINT64_MAX || nxt->start != contig_end + 1ULL)
+      break;
+    contig_end = nxt->end;
+    sp = nxt;
+  }
+  {
+    const uint64_t avail = (contig_end < UINT64_MAX) ? ((contig_end - off) + 1ULL) : UINT64_MAX;
+    if(avail < (uint64_t)io_read_size)
+      return (avail > 0ULL) ? (unsigned int)avail : 1u;
+  }
+  return io_read_size;
+}
 
 #ifdef HAVE_PTHREAD
 static void *ph_reader_worker(void *arg)
@@ -124,26 +154,32 @@ static void *ph_reader_worker(void *arg)
   {
     int slot;
     uint64_t off;
+    unsigned int rlen;
     int ret;
     int all_zero;
     uint64_t bad_sec;
     unsigned int consec_err;
+    unsigned int valid_bytes;
     while(!r->req_pending && !r->shutdown)
       pthread_cond_wait(&r->cv_worker, &r->mu);
     if(r->shutdown)
       break;
     slot = r->req_slot;
     off = r->req_offset;
+    rlen = r->req_len;
     r->req_pending = 0;
     r->busy = 1;
     pthread_mutex_unlock(&r->mu);
 
-    ret = r->disk->pread(r->disk, r->buf[slot] + r->blocksize, r->io_read_size, off);
+    ret = r->disk->pread(r->disk, r->buf[slot] + r->blocksize, rlen, off);
+    valid_bytes = (ret > 0) ? (unsigned int)ret : 0u;
+    if(valid_bytes < r->io_read_size)
+      memset(r->buf[slot] + r->blocksize + valid_bytes, 0, r->io_read_size - valid_bytes);
     bad_sec = r->disk->total_bad_sectors;
     consec_err = (r->disk->consecutive_read_errors > 0) ? (unsigned int)r->disk->consecutive_read_errors : 0u;
     all_zero = fast_sig_scan_blocks_mt(r->buf[slot] + r->blocksize,
                                        r->io_read_size,
-                                       (ret > 0 ? (unsigned int)ret : 0u),
+                                       valid_bytes,
                                        r->blocksize, r->read_size,
                                        r->nblocks, 0, r->cand_flags[slot]);
 
@@ -153,6 +189,7 @@ static void *ph_reader_worker(void *arg)
     r->ready = 1;
     r->ready_slot = slot;
     r->ready_offset = off;
+    r->ready_len = rlen;
     r->ready_ret = ret;
     r->ready_bad_sectors = bad_sec;
     r->ready_consec_errors = consec_err;
@@ -174,7 +211,7 @@ static void ph_reader_init(ph_reader_t *r, disk_t *disk,
   r->io_read_size = io_read_size;
   r->read_size = read_size;
   r->buffer_size = blocksize + io_read_size;
-  r->nblocks = ((io_read_size - read_size) / blocksize) + 1U;
+  r->nblocks = (io_read_size > read_size) ? ((io_read_size - read_size) / blocksize) : 1U;
   {
     const unsigned int pad = (blocksize < 4096U) ? 4096U : ((blocksize + 4095U) & ~4095U);
     const size_t alloc_sz = (size_t)pad + (size_t)io_read_size;
@@ -232,12 +269,14 @@ static void ph_reader_init(ph_reader_t *r, disk_t *disk,
 #endif
 }
 
-static int ph_reader_fetch(ph_reader_t *r, const uint64_t off, unsigned char **out_buf,
+static int ph_reader_fetch(ph_reader_t *r, const uint64_t off, const unsigned int rlen,
+                           unsigned char **out_buf,
                            const uint8_t **out_flags, int *out_all_zero,
                            uint64_t *out_bad_sectors, unsigned int *out_consec_errors)
 {
   int target;
   int ret;
+  unsigned int valid_bytes;
 #ifdef HAVE_PTHREAD
   if(r->use_thread)
   {
@@ -246,7 +285,7 @@ static int ph_reader_fetch(ph_reader_t *r, const uint64_t off, unsigned char **o
     pthread_mutex_lock(&r->mu);
     while(r->busy || r->req_pending)
       pthread_cond_wait(&r->cv_main, &r->mu);
-    if(r->ready && r->ready_offset == off)
+    if(r->ready && r->ready_offset == off && r->ready_len == rlen)
     {
       target = r->ready_slot;
       ret = r->ready_ret;
@@ -266,6 +305,7 @@ static int ph_reader_fetch(ph_reader_t *r, const uint64_t off, unsigned char **o
     target = 1 - r->active;
     r->req_slot = target;
     r->req_offset = off;
+    r->req_len = rlen;
     r->req_pending = 1;
     pthread_cond_signal(&r->cv_worker);
     while(!r->ready)
@@ -285,14 +325,17 @@ static int ph_reader_fetch(ph_reader_t *r, const uint64_t off, unsigned char **o
   }
 #endif
   target = 1 - r->active;
-  ret = r->disk->pread(r->disk, r->buf[target] + r->blocksize, r->io_read_size, off);
+  ret = r->disk->pread(r->disk, r->buf[target] + r->blocksize, rlen, off);
+  valid_bytes = (ret > 0) ? (unsigned int)ret : 0u;
+  if(valid_bytes < r->io_read_size)
+    memset(r->buf[target] + r->blocksize + valid_bytes, 0, r->io_read_size - valid_bytes);
   if(out_bad_sectors != NULL)
     *out_bad_sectors = r->disk->total_bad_sectors;
   if(out_consec_errors != NULL)
     *out_consec_errors = (r->disk->consecutive_read_errors > 0) ? (unsigned int)r->disk->consecutive_read_errors : 0u;
   r->all_zero[target] = fast_sig_scan_blocks_mt(
       r->buf[target] + r->blocksize, r->io_read_size,
-      (ret > 0 ? (unsigned int)ret : 0u),
+      valid_bytes,
       r->blocksize, r->read_size,
       r->nblocks, 0, r->cand_flags[target]);
   r->active = target;
@@ -302,7 +345,7 @@ static int ph_reader_fetch(ph_reader_t *r, const uint64_t off, unsigned char **o
   return ret;
 }
 
-static void ph_reader_prefetch(ph_reader_t *r, const uint64_t off)
+static void ph_reader_prefetch(ph_reader_t *r, const uint64_t off, const unsigned int rlen)
 {
 #ifdef HAVE_PTHREAD
   if(!r->use_thread)
@@ -313,6 +356,7 @@ static void ph_reader_prefetch(ph_reader_t *r, const uint64_t off)
     r->ready = 0;
     r->req_slot = 1 - r->active;
     r->req_offset = off;
+    r->req_len = rlen;
     r->req_pending = 1;
     pthread_cond_signal(&r->cv_worker);
   }
@@ -320,6 +364,7 @@ static void ph_reader_prefetch(ph_reader_t *r, const uint64_t off)
 #else
   (void)r;
   (void)off;
+  (void)rlen;
 #endif
 }
 
@@ -591,8 +636,8 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
   unsigned int blk_idx = 0;
   uint64_t chunk_offset = 0;
   uint64_t chunk_valid_start = 0;
+  uint64_t chunk_valid_end = 0;
   char *write_buf = (char *)MALLOC(262144);
-  FILE *last_buf_handle = NULL;
   time_t start_time;
   time_t previous_time;
   time_t next_checkpoint;
@@ -601,7 +646,7 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
   const unsigned int buffer_size=blocksize + io_read_size;
   /*@ assert buffer_size==blocksize + io_read_size; */
   const unsigned int read_size=(blocksize>65536?blocksize:65536);
-  const unsigned int chunk_nblocks=((io_read_size - read_size) / blocksize) + 1U;
+  const unsigned int chunk_nblocks=(io_read_size > read_size) ? ((io_read_size - read_size) / blocksize) : 1U;
   const uint64_t next_stride=(uint64_t)chunk_nblocks * (uint64_t)blocksize;
   const uint64_t part_end=(params->partition!=NULL ? params->partition->part_offset + params->partition->part_size : 0);
   ph_reader_t reader;
@@ -642,11 +687,13 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
   {
     uint64_t init_bad = 0;
     unsigned int init_consec = 0;
-    const int init_ret = ph_reader_fetch(&reader, offset, &buffer_start, &cand_flags, &chunk_all_zero, &init_bad, &init_consec);
+    const unsigned int init_want = ph_calc_read_len(offset, list_search_space, current_search_space, io_read_size);
+    const int init_ret = ph_reader_fetch(&reader, offset, init_want, &buffer_start, &cand_flags, &chunk_all_zero, &init_bad, &init_consec);
     ph_record_chunk_telemetry(params, buffer_start + blocksize, io_read_size, init_ret, chunk_all_zero, offset, part_end);
-    ind_stop = ph_check_io_health(params, init_bad, init_consec, init_ret, io_read_size, offset);
+    ind_stop = ph_check_io_health(params, init_bad, init_consec, init_ret, init_want, offset);
     chunk_offset = offset;
     chunk_valid_start = offset;
+    chunk_valid_end = offset + ((init_ret > 0) ? (uint64_t)init_ret : 0ULL);
     blk_idx = 0;
     buffer_olddata=buffer_start;
     buffer=buffer_olddata+blocksize;
@@ -654,7 +701,10 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
     if(ind_stop == PSTATUS_OK && offset <= UINT64_MAX - next_stride &&
        offset + next_stride <= current_search_space->end && offset + next_stride < part_end &&
        ph_zero_map_val(params, (offset + next_stride) >> 20) == 0u)
-      ph_reader_prefetch(&reader, offset + next_stride);
+    {
+      const unsigned int pre_want = ph_calc_read_len(offset + next_stride, list_search_space, current_search_space, io_read_size);
+      ph_reader_prefetch(&reader, offset + next_stride, pre_want);
+    }
     if(ind_stop != PSTATUS_OK)
     {
       ph_reader_destroy(&reader);
@@ -723,17 +773,16 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
         blk_idx += jump;
       }
     }
-    if(file_recovery.handle == NULL)
-      last_buf_handle = NULL;
     /*@ assert valid_file_recovery(&file_recovery); */
     if(!chunk_all_zero && (blk_idx >= chunk_nblocks || cand_flags[blk_idx] != 0))
     {
       const uint8_t hint = (blk_idx < chunk_nblocks) ? cand_flags[blk_idx] : (uint8_t)FAST_CAND_ALL;
       ind_stop=photorec_check_header_hint(&file_recovery, params, options, list_search_space, buffer, &file_recovered, offset, hint);
-      if(file_recovery.handle != NULL && file_recovery.handle != last_buf_handle)
+      if(file_recovery.handle != NULL && file_recovery.file_size == 0)
       {
         setvbuf(file_recovery.handle, write_buf, _IOFBF, 262144);
-        last_buf_handle = file_recovery.handle;
+        if(params->report != NULL)
+          ph_report_stream_begin(params->report, file_recovery.location.start);
       }
     }
     /*@ assert valid_file_recovery(&file_recovery); */
@@ -765,22 +814,26 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 	   file_recovery.handle != NULL &&
 	   params->status != STATUS_EXT2_ON &&
 	   params->status != STATUS_EXT2_ON_SAVE_EVERYTHING &&
-	   (file_recovery.data_check == &data_check_size ||
-	    (file_recovery.file_stat->file_hint == &file_hint_mov && file_recovery.data_check != NULL)) &&
-	   file_recovery.calculated_file_size > file_recovery.file_size + (uint64_t)blocksize * 2ULL &&
+	   ((file_recovery.data_check == NULL) ||
+	    ((file_recovery.data_check == &data_check_size ||
+	      (file_recovery.file_stat->file_hint == &file_hint_mov && file_recovery.data_check != NULL)) &&
+	     file_recovery.calculated_file_size > file_recovery.file_size + (uint64_t)blocksize * 2ULL)) &&
 	   blk_idx + 1U < chunk_nblocks &&
 	   offset <= current_search_space->end)
 	{
 	  const uint64_t span_blocks = ((current_search_space->end - offset) + 1ULL) / (uint64_t)blocksize;
-	  const uint64_t calc_blocks = (file_recovery.calculated_file_size - 1ULL - file_recovery.file_size) / (uint64_t)blocksize;
 	  unsigned int max_run = chunk_nblocks - blk_idx;
 	  const unsigned int cap_blocks = (blocksize < 1048576U) ? (1048576U / blocksize) : 1U;
 	  if(max_run > cap_blocks)
 	    max_run = cap_blocks;
 	  if(span_blocks < (uint64_t)max_run)
 	    max_run = (unsigned int)span_blocks;
-	  if(calc_blocks < (uint64_t)max_run)
-	    max_run = (unsigned int)calc_blocks;
+	  if(file_recovery.data_check != NULL)
+	  {
+	    const uint64_t calc_blocks = (file_recovery.calculated_file_size - 1ULL - file_recovery.file_size) / (uint64_t)blocksize;
+	    if(calc_blocks < (uint64_t)max_run)
+	      max_run = (unsigned int)calc_blocks;
+	  }
 	  if(file_recovery.file_stat->file_hint->max_filesize > 0)
 	  {
 	    if(file_recovery.file_size + (uint64_t)blocksize >= file_recovery.file_stat->file_hint->max_filesize)
@@ -794,11 +847,11 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 	  }
 	  if(is_fat(params->partition))
 	  {
-	    if(file_recovery.file_size + (uint64_t)blocksize * 2ULL >= PHOTOREC_MAX_SIZE_32)
+	    if(file_recovery.file_size + (uint64_t)blocksize * 2ULL >= PHOTOREC_MAX_SIZE_FAT32)
 	      max_run = 1U;
 	    else
 	    {
-	      const uint64_t fat_blocks = (PHOTOREC_MAX_SIZE_32 - (uint64_t)blocksize - 1ULL - file_recovery.file_size) / (uint64_t)blocksize;
+	      const uint64_t fat_blocks = (PHOTOREC_MAX_SIZE_FAT32 - (uint64_t)blocksize - 1ULL - file_recovery.file_size) / (uint64_t)blocksize;
 	      if(fat_blocks < (uint64_t)max_run)
 	        max_run = (unsigned int)fat_blocks;
 	    }
@@ -836,6 +889,8 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 	  }
 	  if(ind_stop == PSTATUS_OK && data_check_status != DC_STOP)
 	  {
+	    if(params->report != NULL)
+	      ph_report_stream_feed(params->report, file_recovery.location.start, buffer, (size_t)run_bytes);
 	    old_offset = offset + run_bytes - (uint64_t)blocksize;
 	    file_block_append(&file_recovery, list_search_space, &current_search_space, &offset, (unsigned int)run_bytes, 1);
 	    file_recovery.file_size += run_bytes;
@@ -866,6 +921,10 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 	      params->offset=file_recovery.location.start;
 	    }
 	  }
+	  else if(params->report != NULL)
+	  {
+	    ph_report_stream_feed(params->report, file_recovery.location.start, buffer, blocksize);
+	  }
 	}
 	if(ind_stop==PSTATUS_OK)
 	{
@@ -895,7 +954,7 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 	    (long long unsigned)file_recovery.file_stat->file_hint->max_filesize);
 #endif
       }
-      if(data_check_status!=DC_STOP && data_check_status!=DC_ERROR && file_recovery.file_size + blocksize >= PHOTOREC_MAX_SIZE_32 && is_fat(params->partition))
+      if(data_check_status!=DC_STOP && data_check_status!=DC_ERROR && file_recovery.file_size + blocksize >= PHOTOREC_MAX_SIZE_FAT32 && is_fat(params->partition))
       {
 	data_check_status=DC_STOP;
 #ifndef DISABLED_FOR_FRAMAC
@@ -1004,12 +1063,16 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
     blk_idx++;
     if(current_search_space!=list_search_space &&
         (old_offset+blocksize!=offset ||
-         buffer+read_size>buffer_start+buffer_size))
+         buffer+read_size>buffer_start+buffer_size ||
+         (offset < chunk_valid_end && offset + read_size > chunk_valid_end && chunk_valid_end < part_end) ||
+         offset >= chunk_valid_end))
     {
       /* Fast path: if offset still lies inside the already-loaded & pre-scanned 4 MiB chunk, reuse it in RAM! */
       if(file_recovery.file_stat == NULL &&
          offset >= chunk_valid_start &&
          offset >= chunk_offset &&
+         offset < chunk_valid_end &&
+         (offset + read_size <= chunk_valid_end || chunk_valid_end >= part_end) &&
          offset - chunk_offset <= (uint64_t)(io_read_size - read_size) &&
          ((offset - chunk_offset) % (uint64_t)blocksize) == 0)
       {
@@ -1044,12 +1107,14 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
       {
         uint64_t cur_bad = 0;
         unsigned int cur_consec = 0;
-        read_ret = ph_reader_fetch(&reader, offset, &new_buffer_start, &cand_flags, &chunk_all_zero, &cur_bad, &cur_consec);
+        const unsigned int read_want = ph_calc_read_len(offset, list_search_space, current_search_space, io_read_size);
+        read_ret = ph_reader_fetch(&reader, offset, read_want, &new_buffer_start, &cand_flags, &chunk_all_zero, &cur_bad, &cur_consec);
         ph_record_chunk_telemetry(params, new_buffer_start + blocksize, io_read_size, read_ret, chunk_all_zero, offset, part_end);
-        ind_stop = ph_check_io_health(params, cur_bad, cur_consec, read_ret, io_read_size, offset);
+        ind_stop = ph_check_io_health(params, cur_bad, cur_consec, read_ret, read_want, offset);
       }
       chunk_offset = offset;
       chunk_valid_start = offset;
+      chunk_valid_end = offset + ((read_ret > 0) ? (uint64_t)read_ret : 0ULL);
       blk_idx = 0;
       if(file_recovery.file_stat==NULL)
         memset(new_buffer_start,0,blocksize);
@@ -1061,7 +1126,10 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
       if(ind_stop == PSTATUS_OK && offset <= UINT64_MAX - next_stride &&
          offset + next_stride <= current_search_space->end && offset + next_stride < part_end &&
          ph_zero_map_val(params, (offset + next_stride) >> 20) == 0u)
-        ph_reader_prefetch(&reader, offset + next_stride);
+      {
+        const unsigned int pre_want = ph_calc_read_len(offset + next_stride, list_search_space, current_search_space, io_read_size);
+        ph_reader_prefetch(&reader, offset + next_stride, pre_want);
+      }
       if(ind_stop != PSTATUS_OK)
       {
         file_recovery_aborted(&file_recovery, params, list_search_space);
@@ -1069,7 +1137,7 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
         free(write_buf);
         return ind_stop;
       }
-      if(read_ret != (int)io_read_size)
+      if(read_ret < 0)
       {
 #ifdef HAVE_NCURSES
 	wmove(stdscr,12,2);

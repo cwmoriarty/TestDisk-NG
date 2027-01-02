@@ -35,6 +35,9 @@ extern volatile sig_atomic_t need_to_stop;
 #ifdef HAVE_STDLIB_H
 #include <stdlib.h>
 #endif
+#ifdef HAVE_UNISTD_H
+#include <unistd.h>
+#endif
 #ifdef HAVE_STRING_H
 #include <string.h>
 #endif
@@ -100,28 +103,44 @@ void menu_photorec(struct ph_param *params, struct ph_options *options, alloc_da
     /*@ assert valid_read_string(params->cmd_run); */
     if(menu_photorec_cli(list_part, params, options, list_search_space) > 0)
     {
+      if(options->dry_run)
+      {
+        photorec(params, options, list_search_space);
+      }
+      else
+      {
       if(params->recup_dir==NULL)
       {
-	char dst_path[4096];
-	dst_path[0]='\0';
-#ifdef HAVE_NCURSES
-	ask_location(dst_path, sizeof(dst_path), "Please select a destination to save the recovered files to.\nDo not choose to write the files to the same partition they were stored on.", "");
-#else
-	td_getcwd(dst_path, sizeof(dst_path));
+        char dst_path[4096];
+        dst_path[0]='\0';
+#if !defined(DJGPP) && !defined(__MINGW32__) && defined(HAVE_UNISTD_H)
+        if(options->json_output || !isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
+        {
+          fprintf(stderr, "photorec-ng: non-interactive --cmd requires an output directory (-o <dir>) or --dry-run.\n");
+          params->exit_status = 1;
+          part_free_list(list_part);
+          return;
+        }
 #endif
-	if(dst_path[0]!='\0')
-	{
-	  params->recup_dir=(char *)MALLOC(strlen(dst_path)+1+strlen(DEFAULT_RECUP_DIR)+1);
-	  strcpy(params->recup_dir, dst_path);
-	  if(strcmp(params->recup_dir,"/")!=0)
-	    strcat(params->recup_dir,"/");
-	  strcat(params->recup_dir,DEFAULT_RECUP_DIR);
-	}
+#ifdef HAVE_NCURSES
+        ask_location(dst_path, sizeof(dst_path), "Please select a destination to save the recovered files to.\nDo not choose to write the files to the same partition they were stored on.", "");
+#else
+        td_getcwd(dst_path, sizeof(dst_path));
+#endif
+        if(dst_path[0]!='\0')
+        {
+          params->recup_dir=(char *)MALLOC(strlen(dst_path)+1+strlen(DEFAULT_RECUP_DIR)+1);
+          strcpy(params->recup_dir, dst_path);
+          if(strcmp(params->recup_dir,"/")!=0)
+            strcat(params->recup_dir,"/");
+          strcat(params->recup_dir,DEFAULT_RECUP_DIR);
+        }
       }
       if(params->recup_dir!=NULL)
       {
-	/*@ assert valid_read_string(params->recup_dir); */
-	photorec(params, options, list_search_space);
+        /*@ assert valid_read_string(params->recup_dir); */
+        photorec(params, options, list_search_space);
+      }
       }
     }
   }

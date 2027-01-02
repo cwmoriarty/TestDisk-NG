@@ -1727,7 +1727,7 @@ static int erase_list_part_i386(disk_t *disk)
     free(xboxlabel);
   }
   {
-    /* Erase EFI GPT signature if present */
+    /* Erase primary and backup EFI GPT signatures if present so OS does not resurrect old GPT */
     struct gpt_hdr *gpt=(struct gpt_hdr*)MALLOC(disk->sector_size);
     if((unsigned)disk->pread(disk, gpt, disk->sector_size, disk->sector_size) == disk->sector_size)
     {
@@ -1739,6 +1739,21 @@ static int erase_list_part_i386(disk_t *disk)
 	  free(gpt);
 	  return 1;
 	}
+      }
+    }
+    if(disk->disk_size >= (uint64_t)disk->sector_size * 2ULL)
+    {
+      const uint64_t alt_off = ((disk->disk_size - 1ULL) / disk->sector_size) * (uint64_t)disk->sector_size;
+      if(alt_off > disk->sector_size &&
+         (unsigned)disk->pread(disk, gpt, disk->sector_size, alt_off) == disk->sector_size &&
+         memcmp(gpt->hdr_sig, GPT_HDR_SIG, 8) == 0)
+      {
+        memset(gpt->hdr_sig, 0, 8);
+        if((unsigned)disk->pwrite(disk, gpt, disk->sector_size, alt_off) != disk->sector_size)
+        {
+          free(gpt);
+          return 1;
+        }
       }
     }
     free(gpt);

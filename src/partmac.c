@@ -253,7 +253,12 @@ static list_part_t *read_part_mac(disk_t *disk_car, const int verbose, const int
 	free(new_partition);
       if(i==1)
       {
-	limit=be32(dpme->dpme_map_entries);
+	const unsigned int map_entries = be32(dpme->dpme_map_entries);
+	const uint64_t max_disk_entries = (disk_car->disk_size > PBLOCK_SIZE) ? (disk_car->disk_size / PBLOCK_SIZE - 1ULL) : 1ULL;
+	unsigned int capped = (map_entries > 4096U) ? 4096U : map_entries;
+	if((uint64_t)capped > max_disk_entries)
+	  capped = (unsigned int)max_disk_entries;
+	limit = (capped >= 1U) ? capped : 1U;
       }
     }
   }

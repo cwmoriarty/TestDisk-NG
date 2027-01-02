@@ -370,49 +370,10 @@ static void file_date_pdf(file_recovery_t *file_recovery)
   @*/
 static void file_check_pdf(file_recovery_t *file_recovery)
 {
-  const unsigned char pdf_footer[4]= { '%', 'E', 'O', 'F'};
+  const unsigned char pdf_footer[5]= { '%', '%', 'E', 'O', 'F'};
   file_search_footer(file_recovery, pdf_footer, sizeof(pdf_footer), 0);
   file_allow_nl(file_recovery, NL_BARENL|NL_CRLF|NL_BARECR);
   file_date_pdf(file_recovery);
-}
-
-/*@
-  @ requires valid_file_check_param(file_recovery);
-  @ ensures  valid_file_check_result(file_recovery);
-  @ assigns *file_recovery->handle, file_recovery->time, file_recovery->file_size;
-  @ assigns errno;
-  @ assigns Frama_C_entropy_source;
-  @*/
-static void file_check_pdf_and_size(file_recovery_t *file_recovery)
-{
-  char buffer[PDF_READ_SIZE + 3];
-  int i;
-  int taille;
-  if( file_recovery->file_size < file_recovery->calculated_file_size ||
-      file_recovery->calculated_file_size < PDF_READ_SIZE)
-  {
-    file_recovery->file_size=0;
-    return;
-  }
-  /*@ assert file_recovery->calculated_file_size >= PDF_READ_SIZE; */
-  if(my_fseek(file_recovery->handle,file_recovery->calculated_file_size-PDF_READ_SIZE,SEEK_SET)==0)
-  {
-    taille=fread(buffer, 1, PDF_READ_SIZE, file_recovery->handle);
-#if defined(__FRAMAC__)
-    Frama_C_make_unknown(&buffer, sizeof(buffer));
-#endif
-    for(i=taille-4;i>=0;i--)
-    {
-      if(buffer[i]=='%' && buffer[i+1]=='E' && buffer[i+2]=='O' && buffer[i+3]=='F')
-      {
-        file_recovery->file_size=file_recovery->calculated_file_size;
-        file_date_pdf(file_recovery);
-        return ;
-      }
-    }
-  }
-  /* Linearized /L may predate incremental updates — fall back to scanning for the last %%EOF */
-  file_check_pdf(file_recovery);
 }
 
 /*@

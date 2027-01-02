@@ -69,7 +69,8 @@ static void fat12_remove_used_space(disk_t *disk,const partition_t *partition, a
       offset_s_prev=offset_s;
       if((unsigned)disk->pread(disk, buffer, 2*sector_size, hd_offset + offset_s * disk->sector_size) != 2*sector_size)
       {
-	/* Consider these FAT sectors points to free clusters */
+	/* Consider these FAT sectors point to free clusters */
+	memset(buffer, 0, 2*sector_size);
       }
     }
     if((cluster&1)!=0)
@@ -125,7 +126,8 @@ static void fat16_remove_used_space(disk_t *disk_car,const partition_t *partitio
     {
       if((unsigned)disk_car->pread(disk_car, buffer, sector_size, hd_offset) != sector_size)
       {
-	/* Consider these FAT sectors points to free clusters */
+	/* Consider these FAT sectors point to free clusters */
+	memset(buffer, 0, sector_size);
       }
       hd_offset+=sector_size;
     }
@@ -179,7 +181,8 @@ static void fat32_remove_used_space(disk_t *disk_car,const partition_t *partitio
     {
       if((unsigned)disk_car->pread(disk_car, buffer, sector_size, hd_offset) != sector_size)
       {
-	/* Consider these FAT sectors points to free clusters */
+	/* Consider these FAT sectors point to free clusters */
+	memset(buffer, 0, sector_size);
       }
       hd_offset+=sector_size;
     }
@@ -187,8 +190,8 @@ static void fat32_remove_used_space(disk_t *disk_car,const partition_t *partitio
     if(cluster!=0)
     {
       /* Not free */
-      if(end_free+1==partition->part_offset+(uint64_t)(start_data+(prev_cluster-2)*cluster_size)*sector_size)
-	end_free+=cluster_size*sector_size;
+      if(end_free+1==partition->part_offset+(start_data+(uint64_t)(prev_cluster-2)*cluster_size)*sector_size)
+	end_free+=(uint64_t)cluster_size*sector_size;
       else
       {
 	if(start_free != end_free)
@@ -222,7 +225,7 @@ unsigned int fat_remove_used_space(disk_t *disk_car, const partition_t *partitio
       return 0;
     }
     sector_size=fat_sector_size(fat_header);
-    if(sector_size==0)
+    if(sector_size==0 || fat_header->sectors_per_cluster==0)
     {
       free(buffer);
       return 0;
@@ -231,6 +234,11 @@ unsigned int fat_remove_used_space(disk_t *disk_car, const partition_t *partitio
     part_size=(fat_sectors(fat_header)>0?fat_sectors(fat_header):le32(fat_header->total_sect));
     start_fat1=le16(fat_header->reserved);
     start_data=start_fat1+fat_header->fats*fat_length+(get_dir_entries(fat_header)*32+sector_size-1)/sector_size;
+    if(part_size <= start_data)
+    {
+      free(buffer);
+      return 0;
+    }
     no_of_cluster=(part_size-start_data)/fat_header->sectors_per_cluster;
     if(partition->upart_type==UP_FAT12)
       fat12_remove_used_space(disk_car,partition, list_search_space, start_fat1, no_of_cluster, start_data, fat_header->sectors_per_cluster,sector_size);

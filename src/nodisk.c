@@ -61,11 +61,7 @@ int intrf_no_disk_ncurses(const char *prog_name)
   wmove(stdscr,8,0);
   wprintw(stdscr,"You need to be administrator to use %s.\n", prog_name);
   wmove(stdscr,9,0);
-  wprintw(stdscr,"Under Win9x, use the DOS version instead.\n");
-  wmove(stdscr,10,0);
-  wprintw(stdscr,"Under Vista or later, select %s, right-click and\n", prog_name);
-  wmove(stdscr,11,0);
-  wprintw(stdscr,"choose \"Run as administrator\".\n");
+  wprintw(stdscr,"Right-click %s and choose \"Run as administrator\".\n", prog_name);
 #elif defined(DJGPP)
 #elif defined(HAVE_GETEUID)
   if(geteuid()!=0)

@@ -89,6 +89,15 @@ static int header_check_sqlite(const unsigned char *buffer, const unsigned int b
     pagesize=65536;
   if(pagesize<512 || ((pagesize-1) & pagesize)!=0)
     return 0;
+  /* Validate mandatory SQLite 3 format header invariants to prevent false matches inside binaries */
+  if((hdr->ffwrite != 1 && hdr->ffwrite != 2) ||
+     (hdr->ffread != 1 && hdr->ffread != 2) ||
+     hdr->max_emb_payload_frac != 64 ||
+     hdr->min_emb_payload_frac != 32 ||
+     hdr->leaf_payload_frac != 32 ||
+     be32(hdr->schema_format) > 4U ||
+     be32(hdr->text_encoding) > 3U)
+    return 0;
   reset_file_recovery(file_recovery_new);
 #ifdef DJGPP
   file_recovery_new->extension="sql";

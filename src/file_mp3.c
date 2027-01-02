@@ -37,7 +37,11 @@
 #endif
 
 #if !defined(SINGLE_FORMAT)
+extern const file_hint_t file_hint_aif;
+extern const file_hint_t file_hint_flac;
 extern const file_hint_t file_hint_mkv;
+extern const file_hint_t file_hint_mov;
+extern const file_hint_t file_hint_riff;
 extern const file_hint_t file_hint_tiff;
 #endif
 
@@ -462,6 +466,24 @@ static int header_check_id3(const unsigned char *buffer, const unsigned int buff
   if(buffer[0]=='I' && buffer[1]=='D' && buffer[2]=='3' && (buffer[3]==2 || buffer[3]==3 || buffer[3]==4) && buffer[4]==0)
   {
     unsigned int potential_frame_offset=0;
+    /* ID3v2 size bytes are 7-bit synchsafe integers (MSB must be 0) */
+    if(((buffer[6] | buffer[7] | buffer[8] | buffer[9]) & 0x80U) != 0)
+      return 0;
+    /* Do not split active audio/video containers on embedded ID3 tags */
+    if(file_recovery->file_stat != NULL && file_recovery->file_check != NULL &&
+       (file_recovery->file_stat->file_hint == &file_hint_mp3
+#if !defined(SINGLE_FORMAT)
+        || file_recovery->file_stat->file_hint == &file_hint_aif
+        || file_recovery->file_stat->file_hint == &file_hint_flac
+        || file_recovery->file_stat->file_hint == &file_hint_mkv
+        || file_recovery->file_stat->file_hint == &file_hint_mov
+        || file_recovery->file_stat->file_hint == &file_hint_riff
+#endif
+       ))
+    {
+      header_ignored(file_recovery_new);
+      return 0;
+    }
     /*
      * TODO Handle ID3 tag
      * http://www.id3.org/id3v2-00
@@ -531,8 +553,8 @@ static int header_check_mp3(const unsigned char *buffer, const unsigned int buff
     @ loop assigns potential_frame_offset,nbr;
     @ loop variant  8192 - potential_frame_offset;
     @*/
-  while(potential_frame_offset+1 < buffer_size &&
-      potential_frame_offset+1 < 8192)
+  while(potential_frame_offset+2 < buffer_size &&
+      potential_frame_offset+2 < 8192)
   {
     if(buffer[potential_frame_offset+0]!=0xFF)
       return 0;

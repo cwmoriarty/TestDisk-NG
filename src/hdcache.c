@@ -95,6 +95,12 @@ static int cache_pread_aux(disk_t *disk_car, void *buffer, const unsigned int co
     direct_res = data->disk_car->pread(data->disk_car, buffer, count, offset);
     disk_car->consecutive_read_errors = data->disk_car->consecutive_read_errors;
     disk_car->total_bad_sectors = data->disk_car->total_bad_sectors;
+    disk_car->io_fatal_errno = data->disk_car->io_fatal_errno;
+    if(disk_car->io_fatal_errno != 0)
+    {
+      memset(buffer, 0, count);
+      return -1;
+    }
     if(direct_res >= (int)expected)
     {
       data->last_io_error_nbr = 0;
@@ -102,21 +108,64 @@ static int cache_pread_aux(disk_t *disk_car, void *buffer, const unsigned int co
     }
     data->last_io_error_nbr++;
     if(count <= disk_car->sector_size || disk_car->sector_size <= 0 || data->last_io_error_nbr > 64)
-      return direct_res;
     {
-      unsigned int off;
+      if(direct_res <= 0)
+        memset(buffer, 0, count);
+      else if((unsigned int)direct_res < count)
+        memset((unsigned char *)buffer + direct_res, 0, count - (unsigned int)direct_res);
+      return direct_res;
+    }
+    /* Isolate bad sectors via 64 KiB sub-chunks so one bad sector never drops 4 MiB of intact data */
+    {
+      const unsigned int ss = disk_car->sector_size;
+      const unsigned int sub_sz = (ss < 65536U) ? (65536U / ss) * ss : ss;
+      unsigned int off = 0;
+      unsigned int chunk_bad = 0;
+      int any_ok = 0;
       memset(buffer, 0, count);
-      for(off = 0; off < count; off += disk_car->sector_size)
+      while(off < expected)
       {
-        if(cache_pread_aux(disk_car,
-            (unsigned char *)buffer + off,
-            (disk_car->sector_size < count - off ? disk_car->sector_size : count - off),
-            offset + off, 0) <= 0)
+        const unsigned int step = (expected - off < sub_sz) ? (expected - off) : sub_sz;
+        const int sres = data->disk_car->pread(data->disk_car, (unsigned char *)buffer + off, step, offset + off);
+        disk_car->consecutive_read_errors = data->disk_car->consecutive_read_errors;
+        disk_car->total_bad_sectors = data->disk_car->total_bad_sectors;
+        disk_car->io_fatal_errno = data->disk_car->io_fatal_errno;
+        if(disk_car->io_fatal_errno != 0)
+          return -1;
+        if(sres >= (int)step)
         {
-          return off;
+          any_ok = 1;
         }
+        else if(step > ss && chunk_bad < 16U)
+        {
+          unsigned int soff;
+          for(soff = 0; soff < step; soff += ss)
+          {
+            const unsigned int sstep = (step - soff < ss) ? (step - soff) : ss;
+            const int bres = data->disk_car->pread(data->disk_car, (unsigned char *)buffer + off + soff, sstep, offset + off + soff);
+            disk_car->consecutive_read_errors = data->disk_car->consecutive_read_errors;
+            disk_car->total_bad_sectors = data->disk_car->total_bad_sectors;
+            disk_car->io_fatal_errno = data->disk_car->io_fatal_errno;
+            if(disk_car->io_fatal_errno != 0)
+              return -1;
+            if(bres > 0)
+              any_ok = 1;
+            else
+            {
+              memset((unsigned char *)buffer + off + soff, 0, sstep);
+              if(++chunk_bad >= 16U)
+                break;
+            }
+          }
+        }
+        else
+        {
+          memset((unsigned char *)buffer + off, 0, step);
+          chunk_bad++;
+        }
+        off += step;
       }
-      return count;
+      return any_ok ? (int)expected : direct_res;
     }
   }
   {
@@ -189,9 +238,16 @@ static int cache_pread_aux(disk_t *disk_car, void *buffer, const unsigned int co
     cache->cache_size=count_new;
     cache->cache_offset=offset;
     cache->cache_status=data->disk_car->pread(data->disk_car, cache->buffer, count_new, offset);
-    /* Propagate bad-sector telemetry from inner disk_t to outer wrapper */
+    /* Propagate bad-sector and disconnect telemetry from inner disk_t to outer wrapper */
     disk_car->consecutive_read_errors = data->disk_car->consecutive_read_errors;
     disk_car->total_bad_sectors = data->disk_car->total_bad_sectors;
+    disk_car->io_fatal_errno = data->disk_car->io_fatal_errno;
+    if(disk_car->io_fatal_errno != 0)
+    {
+      cache->cache_size=0;
+      memset(buffer, 0, count);
+      return -1;
+    }
 #ifdef DEBUG_CACHE
     data->nbr_fnct_sect+=count;
     data->nbr_pread_call++;

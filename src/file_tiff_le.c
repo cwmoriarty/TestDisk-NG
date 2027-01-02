@@ -233,6 +233,32 @@ static uint64_t parse_strip_le(FILE *handle, const TIFFDirEntry *entry_strip_off
       (off_type != 3U && off_type != 4U) ||
       (sz_type != 3U && sz_type != 4U))
     return TIFF_ERROR;
+  /* TIFF 6.0 stores 2-entry TIFF_SHORT arrays (4 bytes) inline inside tdir_offset */
+  if(total_nbr == 2U && (off_type == 3U || sz_type == 3U))
+  {
+    unsigned char off_inline[4];
+    unsigned char sz_inline[4];
+    unsigned int i;
+    if(off_type == 3U)
+      memcpy(off_inline, &entry_strip_offsets->tdir_offset, 4);
+    else if(my_fseek(handle, (off_t)le32(entry_strip_offsets->tdir_offset), SEEK_SET) < 0 ||
+        fread(off_raw, 4, 2, handle) != 2)
+      return TIFF_ERROR;
+    if(sz_type == 3U)
+      memcpy(sz_inline, &entry_strip_bytecounts->tdir_offset, 4);
+    else if(my_fseek(handle, (off_t)le32(entry_strip_bytecounts->tdir_offset), SEEK_SET) < 0 ||
+        fread(sz_raw, 4, 2, handle) != 2)
+      return TIFF_ERROR;
+    for(i = 0; i < 2U; i++)
+    {
+      const uint64_t off_v = (off_type == 3U) ? td_read_le16(off_inline + i * 2U) : td_read_le32(off_raw + i * 4U);
+      const uint64_t sz_v = (sz_type == 3U) ? td_read_le16(sz_inline + i * 2U) : td_read_le32(sz_raw + i * 4U);
+      const uint64_t tmp = off_v + sz_v;
+      if(max_offset < tmp)
+        max_offset = tmp;
+    }
+    return max_offset;
+  }
   while(done < max_nbr)
   {
     const unsigned int chunk = ((max_nbr - done) < 2048U) ? (max_nbr - done) : 2048U;
@@ -300,7 +326,7 @@ static uint64_t tiff_le_makernote(FILE *in, const uint32_t tiff_diroff)
   const TIFFDirEntry *entry;
   if(tiff_diroff < sizeof(TIFFHeader))
     return TIFF_ERROR;
-  if(fseek(in, tiff_diroff, SEEK_SET) < 0)
+  if(my_fseek(in, (off_t)tiff_diroff, SEEK_SET) < 0)
     return TIFF_ERROR;
   data_read=fread(buffer, 1, sizeof(buffer), in);
   if(data_read<2)
@@ -324,6 +350,12 @@ static uint64_t tiff_le_makernote(FILE *in, const uint32_t tiff_diroff)
     n=(data_read-2)/12;
   if(n==0)
     return TIFF_ERROR;
+  {
+    /* Include the IFD table itself (2B count + 12*n entries + 4B next-IFD ptr) so trailing-IFD TIFFs aren't truncated */
+    const uint64_t ifd_end = (uint64_t)tiff_diroff + 2ULL + 12ULL * (uint64_t)n + 4ULL;
+    if(max_offset < ifd_end)
+      max_offset = ifd_end;
+  }
   for(i=0;i<n;i++)
   {
     const uint64_t val=(uint64_t)le32(entry->tdir_count) * tiff_type2size(le16(entry->tdir_type));
@@ -383,7 +415,12 @@ static uint64_t tiff_le_makernote(FILE *in, const uint32_t tiff_diroff)
 #endif
 
 #if !defined(MAIN_tiff_be) && !defined(MAIN_jpg) && !defined(SINGLE_FORMAT_jpg)
-static uint64_t file_check_tiff_le_aux(file_recovery_t *fr, const uint32_t tiff_diroff, const unsigned int depth, const unsigned int count);
+typedef struct {
+  uint32_t visited[128];
+  unsigned int n_visited;
+} tiff_le_walk_t;
+
+static uint64_t file_check_tiff_le_aux(file_recovery_t *fr, const uint32_t tiff_diroff, const unsigned int depth, const unsigned int count, tiff_le_walk_t *walk);
 
 /*@
   @ requires \valid(fr);
@@ -399,7 +436,7 @@ static uint64_t file_check_tiff_le_aux(file_recovery_t *fr, const uint32_t tiff_
   @ assigns *fr->handle, errno;
   @ assigns Frama_C_entropy_source;
   @*/
-static uint64_t file_check_tiff_le_aux_next(file_recovery_t *fr, const unsigned int depth, const unsigned int count, const unsigned char *buffer, const unsigned int buffer_size, const unsigned int offset_ptr_offset)
+static uint64_t file_check_tiff_le_aux_next(file_recovery_t *fr, const unsigned int depth, const unsigned int count, const unsigned char *buffer, const unsigned int buffer_size, const unsigned int offset_ptr_offset, tiff_le_walk_t *walk)
 {
   if(buffer_size < 4)
     return 0;
@@ -419,7 +456,7 @@ static uint64_t file_check_tiff_le_aux_next(file_recovery_t *fr, const unsigned 
     /*@ assert \valid(fr->handle); */
     /*@ assert \valid_read(&fr->extension); */
     /*@ assert valid_read_string(fr->extension); */
-    return file_check_tiff_le_aux(fr, next_diroff, depth, count+1);
+    return file_check_tiff_le_aux(fr, next_diroff, depth, count+1, walk);
   }
 }
 
@@ -436,7 +473,7 @@ static uint64_t file_check_tiff_le_aux_next(file_recovery_t *fr, const unsigned 
   @ assigns *fr->handle, errno;
   @ assigns Frama_C_entropy_source;
   @*/
-static uint64_t file_check_tiff_le_aux(file_recovery_t *fr, const uint32_t tiff_diroff, const unsigned int depth, const unsigned int count)
+static uint64_t file_check_tiff_le_aux(file_recovery_t *fr, const uint32_t tiff_diroff, const unsigned int depth, const unsigned int count, tiff_le_walk_t *walk)
 {
   char buffer[8192];
   const unsigned char *ubuffer=(const unsigned char *)buffer;
@@ -474,7 +511,17 @@ static uint64_t file_check_tiff_le_aux(file_recovery_t *fr, const uint32_t tiff_
     return TIFF_ERROR;
   if(tiff_diroff < sizeof(TIFFHeader))
     return TIFF_ERROR;
-  if(fseek(fr->handle, tiff_diroff, SEEK_SET) < 0)
+  if(walk != NULL)
+  {
+    unsigned int vi;
+    for(vi = 0; vi < walk->n_visited; vi++)
+      if(walk->visited[vi] == tiff_diroff)
+        return 0;
+    if(walk->n_visited >= 128U)
+      return 0;
+    walk->visited[walk->n_visited++] = tiff_diroff;
+  }
+  if(my_fseek(fr->handle, (off_t)tiff_diroff, SEEK_SET) < 0)
     return TIFF_ERROR;
   data_read=fread(buffer, 1, sizeof(buffer), fr->handle);
 #if defined(__FRAMAC__)
@@ -491,6 +538,12 @@ static uint64_t file_check_tiff_le_aux(file_recovery_t *fr, const uint32_t tiff_
 #endif
   if(n==0)
     return TIFF_ERROR;
+  {
+    /* Include the IFD table itself (2B count + 12*n entries + 4B next-IFD ptr) so trailing-IFD TIFFs aren't truncated */
+    const uint64_t ifd_end = (uint64_t)tiff_diroff + 2ULL + 12ULL * (uint64_t)n + 4ULL;
+    if(max_offset < ifd_end)
+      max_offset = ifd_end;
+  }
   /*@ assert 0 < n <= 65535; */
   /*@ assert sizeof(TIFFDirEntry)==12; */
   /*X
@@ -582,7 +635,7 @@ static uint64_t file_check_tiff_le_aux(file_recovery_t *fr, const uint32_t tiff_
 	    /*@ assert \valid(fr->handle); */
 	    /*@ assert \valid_read(&fr->extension); */
 	    /*@ assert valid_read_string(fr->extension); */
-	    const uint64_t new_offset=file_check_tiff_le_aux(fr, tmp, depth+1, 0);
+	    const uint64_t new_offset=file_check_tiff_le_aux(fr, tmp, depth+1, 0, walk);
 	    /*@ assert \valid(fr); */
 	    /*@ assert \valid(fr->handle); */
 	    /*@ assert \valid_read(&fr->extension); */
@@ -608,7 +661,7 @@ static uint64_t file_check_tiff_le_aux(file_recovery_t *fr, const uint32_t tiff_
 	    /*@ assert \valid(fr->handle); */
 	    /*@ assert \valid_read(&fr->extension); */
 	    /*@ assert valid_read_string(fr->extension); */
-	    const uint64_t new_offset=file_check_tiff_le_aux(fr, tmp, depth+1, 0);
+	    const uint64_t new_offset=file_check_tiff_le_aux(fr, tmp, depth+1, 0, walk);
 	    /*@ assert \valid(fr); */
 	    /*@ assert \valid(fr->handle); */
 	    /*@ assert \valid_read(&fr->extension); */
@@ -682,7 +735,7 @@ static uint64_t file_check_tiff_le_aux(file_recovery_t *fr, const uint32_t tiff_
 	      /*@ assert \valid(fr->handle); */
 	      /*@ assert \valid_read(&fr->extension); */
 	      /*@ assert valid_read_string(fr->extension); */
-	      const uint64_t new_offset=file_check_tiff_le_aux(fr, le32(subifd_offsetp[j]), depth+1, 0);
+	      const uint64_t new_offset=file_check_tiff_le_aux(fr, le32(subifd_offsetp[j]), depth+1, 0, walk);
 	      /*@ assert \valid(fr); */
 	      /*@ assert \valid(fr->handle); */
 	      /*@ assert \valid_read(&fr->extension); */
@@ -742,7 +795,7 @@ static uint64_t file_check_tiff_le_aux(file_recovery_t *fr, const uint32_t tiff_
   }
   {
     const unsigned int offset_ptr_offset=2+12*n;
-    const uint64_t new_offset=file_check_tiff_le_aux_next(fr, depth, count, ubuffer, data_read, offset_ptr_offset);
+    const uint64_t new_offset=file_check_tiff_le_aux_next(fr, depth, count, ubuffer, data_read, offset_ptr_offset, walk);
     /*@ assert \valid(fr); */
     /*@ assert \valid(fr->handle); */
     /*@ assert \valid_read(&fr->extension); */
@@ -760,7 +813,7 @@ void file_check_tiff_le(file_recovery_t *fr)
   char buffer[sizeof(TIFFHeader)];
   const TIFFHeader *header=(const TIFFHeader *)&buffer;
   /*@ assert \valid_read(header); */
-  if(fseek(fr->handle, 0, SEEK_SET) < 0 ||
+  if(my_fseek(fr->handle, 0, SEEK_SET) < 0 ||
       fread(&buffer, sizeof(TIFFHeader), 1, fr->handle) != 1)
   {
     fr->file_size=0;
@@ -770,7 +823,11 @@ void file_check_tiff_le(file_recovery_t *fr)
   Frama_C_make_unknown(&buffer, sizeof(TIFFHeader));
 #endif
   if(header->tiff_magic==TIFF_LITTLEENDIAN)
-    calculated_file_size=file_check_tiff_le_aux(fr, le32(header->tiff_diroff), 0, 0);
+  {
+    tiff_le_walk_t walk;
+    walk.n_visited = 0;
+    calculated_file_size=file_check_tiff_le_aux(fr, le32(header->tiff_diroff), 0, 0, &walk);
+  }
   /*@ assert \valid(fr->handle); */
 #ifdef DEBUG_TIFF
   log_info("TIFF Current   %llu\n", (unsigned long long)fr->file_size);
@@ -787,6 +844,7 @@ void file_check_tiff_le(file_recovery_t *fr)
       strcmp(fr->extension,"orf")==0 ||
       strcmp(fr->extension,"pef")==0 ||
       strcmp(fr->extension,"arw")==0 ||
+      strcmp(fr->extension,"arq")==0 ||
       strcmp(fr->extension,"3fr")==0 ||
       strcmp(fr->extension,"iiq")==0 ||
       strcmp(fr->extension,"tif")==0 ||

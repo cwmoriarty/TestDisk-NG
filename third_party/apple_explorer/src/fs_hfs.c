@@ -3006,12 +3006,12 @@ static int hfs_getattr(void *priv, uint64_t ino, aex_attr_t *out_attr) {
         out_attr->mode = it->mode;
     } else if (out_attr->ftype == AEX_FT_SYMLINK) {
         out_attr->mode = S_IFLNK | 0777;
-    } else if ((it->mode & 0777U) != 0) {
-        out_attr->mode = (uint32_t)(it->mode & ~0222U);
+    } else if ((it->mode & 07777U) != 0) {
+        out_attr->mode = (uint32_t)it->mode;
     } else if (out_attr->ftype == AEX_FT_DIR) {
-        out_attr->mode = S_IFDIR | 0555;
+        out_attr->mode = S_IFDIR | 0755;
     } else {
-        out_attr->mode = S_IFREG | 0444;
+        out_attr->mode = S_IFREG | 0644;
     }
     out_attr->uid = it->uid;
     out_attr->gid = it->gid;

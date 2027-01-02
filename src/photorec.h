@@ -47,8 +47,12 @@ struct ph_options
   int organize;
   int no_report;
   int allow_same_device;
+  int dry_run;
   int verbose;
   int json_output;
+  uint64_t min_size;
+  uint64_t max_size;
+  const char *only_subext_spec;
   const char *mapfile_path;
   const char *case_id;
   const char *examiner;
@@ -74,6 +78,11 @@ struct ph_param
   file_stat_t *file_stats;
   uint64_t offset;
   struct ph_report_ctx *report;
+  uint64_t filter_min_size;
+  uint64_t filter_max_size;
+  const char *filter_ext_spec;
+  uint64_t dry_run_bytes;
+  unsigned int dry_run_files;
   uint8_t *zero_map;
   size_t zero_map_chunks;
   uint64_t phbs_zero_bytes;

@@ -132,44 +132,37 @@ static void check_riff_list(file_recovery_t *fr, const unsigned int depth, const
     @*/
   for(file_size=start; file_size < end;)
   {
-    char buf[sizeof(riff_list_header_t)];
+    unsigned char hdr[8];
     uint64_t next_fs;
-    const riff_list_header_t *list_header=(const riff_list_header_t *)&buf;
+    uint32_t dw_size;
     if(my_fseek(fr->handle, file_size, SEEK_SET)<0)
     {
       fr->offset_error=file_size;
       return;
     }
-    if (fread(buf, sizeof(buf), 1, fr->handle)!=1)
+    if (fread(hdr, sizeof(hdr), 1, fr->handle)!=1)
     {
       fr->offset_error=file_size;
       return;
     }
 #if defined(__FRAMAC__)
-    Frama_C_make_unknown(buf, sizeof(buf));
+    Frama_C_make_unknown(hdr, sizeof(hdr));
 #endif
-    /*@ assert \initialized((char *)list_header+ (0 .. sizeof(riff_list_header_t)-1)); */
-    next_fs=file_size + (uint64_t)8 + le32(list_header->dwSize);
-    /*@ assert next_fs > file_size; */
+    dw_size = td_read_le32(hdr + 4);
+    next_fs=file_size + (uint64_t)8 + dw_size;
     if(next_fs > end)
     {
       fr->offset_error=file_size;
       return;
     }
-    /*@ assert valid_file_recovery(fr); */
-    if(memcmp(&list_header->dwList, "LIST", 4) == 0)
+    if(memcmp(hdr, "LIST", 4) == 0)
     {
-#ifdef DEBUG_RIFF
-      log_riff_list(file_size, depth, list_header);
-#endif
+      if(dw_size < 4U)
+      {
+        fr->offset_error=file_size;
+        return;
+      }
       check_riff_list(fr, depth+1, file_size + sizeof(riff_list_header_t), next_fs);
-    }
-    else
-    {
-#ifdef DEBUG_RIFF
-      /* It's a chunk */
-      log_riff_chunk(file_size, depth, list_header);
-#endif
     }
     /* align to word boundary */
 #ifdef __FRAMAC__
@@ -481,6 +474,11 @@ static int header_check_riff(const unsigned char *buffer, const unsigned int buf
   /* https://en.wikipedia.org/wiki/WebP */
   else if(memcmp(&buffer[8],"WEBP",4)==0)
   {
+    if(buffer_size < 16U ||
+       (memcmp(&buffer[12], "VP8 ", 4) != 0 &&
+        memcmp(&buffer[12], "VP8L", 4) != 0 &&
+        memcmp(&buffer[12], "VP8X", 4) != 0))
+      return 0;
     file_recovery_new->extension="webp";
     file_recovery_new->file_rename=&file_rename_webp;
   }

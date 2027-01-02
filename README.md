@@ -26,8 +26,8 @@ brew install cwmoriarty/tap/testdisk-ng
 ### Prebuilt Binaries
 Download the archive for **macOS 13+ (`arm64`)** or **Linux (`x86_64`, glibc 2.35+)** from [Releases](https://github.com/cwmoriarty/TestDisk-NG/releases/latest) (Intel Macs and Linux `arm64` are supported via Homebrew or building from source):
 ```bash
-shasum -a 256 -c testdisk-ng-v7.13.0-ng-macos-arm64.tar.gz.sha256
-tar -xzf testdisk-ng-v7.13.0-ng-macos-arm64.tar.gz
+shasum -a 256 -c testdisk-ng-v7.14.0-ng-macos-arm64.tar.gz.sha256
+tar -xzf testdisk-ng-v7.14.0-ng-macos-arm64.tar.gz
 # macOS only: clear Gatekeeper quarantine on unsigned release binaries
 xattr -dr com.apple.quarantine ./bin
 sudo ./bin/testdisk-ng
@@ -43,10 +43,10 @@ sudo ./bin/testdisk-ng
 
 ## What It Recovers
 
-- **Apple Drives & Time Machine (`apple-explorer` v0.4.4):** Browse and copy files from Classic HFS, HFS+/HFSX (including `Backups.backupdb` and Alternate Volume Header recovery), and APFS volumes (with cached OMAP/B-tree lookups, `/Snapshots` and `/Backups` timelines, stream-backed `decmpfs`, and LZFSE decompression).
-- **Linux, BSD, Flash & Pool Drives (`legacyfs` v0.7.1):** Browse and copy files from `Bcachefs`, `F2FS`, `OpenZFS` (with Zstd and RAID-Z2 Q-parity), multi-device `Btrfs` pools, `XFS`, `ReiserFS`, `UFS/UFS2`, `JFS`, `UDF`, `SquashFS`, `EROFS`, `ISO9660`, `CramFS`, `ROMFS`, `Minix`, and `SysV` partitions.
-- **Standard Partitions, Fast Carving & Forensic Reports:** Built-in `[P] List Files` for `FAT`, `exFAT`, Apple, and Unix filesystems on both macOS and Linux (`ext2/3/4` browsing is enabled on Linux releases and optional on macOS with `e2fsprogs`; `NTFS` browsing is available when linked against `ntfs-3g`), multi-core partition Quick Search, plus multi-core `photorec-ng` carving across 355+ file families (420+ extensions including `.dng`, `.cr2`, `.cr3`, `.arw`, `.nef`, `.raf`, `.heic`, `.braw`, `.avif`, `.jxl`, `.ivf`, `.zst`, `.lz4`, ZIP64, and PDF 2.0) with `libjpeg-turbo` JPEG validation on macOS and Linux, GNU `ddrescue` `--mapfile` support, and automatic session-resume dossier merging. Every recovery run atomically writes an offline HTML recovery dossier (`recovery_report.html` with CSP isolation, EXIF/QuickTime/HEIC/CR3/RAF camera & dimensions, clickable disk heatmap, SHA-256-verified duplicate cleanup script, and sandboxed preview), `recovery_manifest.json`, and `SHA256SUMS.txt` checksums (disable with `--no-report`).
-- **Built-In Safety Guardrails:** Same-physical-device destination blocking (including macOS APFS containers and Linux LVM/Btrfs) and upfront destination free-space checks across both `testdisk-ng` and `photorec-ng`, on-screen failing-drive I/O warnings with `ddrescue` pause/abort prompts, SSD/TRIM advisories, and automatic zero-file root-cause diagnosis for LUKS, BitLocker, FileVault/APFS, high-entropy ciphertext, and trimmed/zeroed media.
+- **Apple Drives & Time Machine (`apple-explorer` v0.4.4):** Browse and copy files from Classic HFS, HFS+/HFSX (including `Backups.backupdb` and Alternate Volume Header recovery), and APFS volumes (with cached OMAP/B-tree lookups, `/Snapshots` and `/Backups` timelines using per-snapshot OMAP trees, preserved POSIX permissions, stream-backed `decmpfs`, and LZFSE decompression).
+- **Linux, BSD, Flash & Pool Drives (`legacyfs` v0.7.1):** Browse and copy files from `Bcachefs`, `F2FS`, `OpenZFS` (with recursive child datasets, Zstd, and RAID-Z2 Q-parity), multi-device `Btrfs` pools (including subvolumes and snapshots), `XFS` (with multi-block directories), `ReiserFS`, `UFS/UFS2`, `JFS`, `UDF`, `SquashFS`, `EROFS`, `ISO9660`, `CramFS`, `ROMFS`, `Minix`, and `SysV` partitions.
+- **Standard Partitions, Fast Carving & Forensic Reports:** Built-in `[P] List Files` for `FAT`, `exFAT` (Allocation Bitmap and `NoFatChain`), Apple, and Unix filesystems on both macOS and Linux (`ext2/3/4` browsing is enabled on Linux releases and optional on macOS with `e2fsprogs`; `NTFS` browsing is available when linked against `ntfs-3g`), multi-core partition Quick Search, plus multi-core `photorec-ng` carving across 355+ file families (420+ extensions including `.dng`, `.cr2`, `.cr3`, `.arw`, `.nef`, `.raf`, `.heic`, `.braw`, `.avif`, `.jxl`, `.ivf`, `.zst`, `.lz4`, ZIP64, and PDF 2.0) with `libjpeg-turbo` JPEG validation, `--dry-run` estimation, `--only` sub-extension filtering, `--min-size`/`--max-size` bounds, `--list-formats`, GNU `ddrescue` `--mapfile` support, and automatic session-resume dossier merging. Every recovery run streams inline SHA-256 hashes and atomically writes an offline HTML recovery dossier (`recovery_report.html` with CSP isolation, EXIF/QuickTime/HEIC/CR3/RAF camera & dimensions, clickable disk heatmap, SHA-256-verified duplicate cleanup script, and sandboxed preview), `recovery_manifest.json`, and `SHA256SUMS.txt` checksums (disable with `--no-report`).
+- **Built-In Safety Guardrails:** Same-physical-device destination blocking (including macOS APFS containers and Linux LVM/Btrfs), upfront destination free-space checks, bad-sector sub-chunk isolation, `--sector-size` override, offline rollback journal verification (`--inspect`) and dry-run (`--undo --dry-run`), SSD/TRIM advisories, and automatic zero-file root-cause diagnosis for LUKS, BitLocker, FileVault/APFS, high-entropy ciphertext, and trimmed/zeroed media.
 
 ## Common Commands
 
@@ -62,19 +62,24 @@ sudo testdisk-ng --list
 sudo testdisk-ng --json --list
 testdisk-ng --json --cmd disk.img analyze,search
 
-# Carve only photos & RAW files into a chosen folder with dedup and date sorting
-sudo photorec-ng --only photos,raw -o ./recovered --dedup --organize --case-id CASE-01 --examiner "Your Name"
+# Estimate recoverable files without writing anything to disk
+photorec-ng --dry-run --only photos,raw disk.img
+photorec-ng --dry-run --json disk.img
+
+# Carve only specific sub-extensions or presets with size bounds, dedup, and date sorting
+sudo photorec-ng --only heic,dng,cr2 --min-size 64K --max-size 250M -o ./recovered --dedup --organize --case-id CASE-01 --examiner "Your Name"
+
+# List all supported carving formats or identify file types as JSON
+photorec-ng --list-formats --json
+fidentify --json --check +mp4 ./recovered/
 
 # Skip bad/unrescued sectors using a GNU ddrescue mapfile
 photorec-ng --mapfile disk.map --dedup -o ./recovered disk.img
 
-# Identify file types in a folder as JSON
-fidentify --json --check ./recovered/
-
-# Save a manual safety snapshot before making changes
+# Save, verify offline, dry-run, or apply a partition table rollback snapshot
 sudo testdisk-ng --snapshot /dev/rdisk2 "Pre-repair backup"
-
-# Roll back a partition table write from a saved snapshot
+testdisk-ng --inspect testdisk_undo_disk2_<timestamp>.bin
+sudo testdisk-ng --undo testdisk_undo_disk2_<timestamp>.bin /dev/rdisk2 --dry-run
 sudo testdisk-ng --undo testdisk_undo_disk2_<timestamp>.bin /dev/rdisk2
 
 # Copy files non-interactively from a disk image

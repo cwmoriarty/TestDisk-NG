@@ -301,7 +301,13 @@ static void recovery_finished(const struct ph_param *params, const pstatus_t ind
       wprintw(stdscr,"Recovery completed.");
       break;
     case PSTATUS_STOP:
-      wprintw(stdscr,"Recovery aborted by the user.");
+      if(params->disk != NULL && params->disk->io_fatal_errno != 0)
+        wprintw(stdscr,"Recovery stopped: source drive disconnected or unreadable (%s).",
+                strerror(params->disk->io_fatal_errno));
+      else if(params->io_user_aborted != 0)
+        wprintw(stdscr,"Recovery stopped due to drive read errors.");
+      else
+        wprintw(stdscr,"Recovery aborted by the user.");
       break;
     case PSTATUS_EACCES:
       wprintw(stdscr,"Cannot create file in current directory.");
@@ -313,15 +319,16 @@ static void recovery_finished(const struct ph_param *params, const pstatus_t ind
   if((ind_stop == PSTATUS_OK || ind_stop == PSTATUS_STOP) &&
      report_html != NULL && report_html[0] != '\0')
   {
+    const int max_path_w = (COLS > 24) ? (COLS - 18) : 20;
     wmove(stdscr, next_y++, 0);
     wclrtoeol(stdscr);
-    wprintw(stdscr, "Dossier : %s", report_html);
+    wprintw(stdscr, "Dossier : %.*s", max_path_w, report_html);
     wmove(stdscr, next_y++, 0);
     wclrtoeol(stdscr);
 #if defined(__APPLE__)
-    wprintw(stdscr, "Open    : open \"%s\"", report_html);
+    wprintw(stdscr, "Open    : open \"%.*s\"", max_path_w, report_html);
 #else
-    wprintw(stdscr, "Open    : xdg-open \"%s\"", report_html);
+    wprintw(stdscr, "Open    : xdg-open \"%.*s\"", max_path_w, report_html);
 #endif
     next_y++;
   }
@@ -452,6 +459,11 @@ int photorec(struct ph_param *params, const struct ph_options *options, alloc_da
   const unsigned int blocksize_is_known=params->blocksize;
   /*@ assert valid_read_string(params->recup_dir); */
   params_reset(params, options);
+  params->filter_min_size = options->min_size;
+  params->filter_max_size = options->max_size;
+  params->filter_ext_spec = options->only_subext_spec;
+  params->dry_run_bytes = 0ULL;
+  params->dry_run_files = 0u;
   /*@ assert valid_read_string(params->recup_dir); */
 #ifndef DISABLED_FOR_FRAMAC
   if(options->mapfile_path != NULL && options->mapfile_path[0] != '\0')
@@ -525,6 +537,99 @@ int photorec(struct ph_param *params, const struct ph_options *options, alloc_da
 #endif
   /*@ assert valid_read_string(params->recup_dir); */
 #ifndef DISABLED_FOR_FRAMAC
+  if(options->dry_run)
+  {
+    uint64_t start_offset = 0;
+    struct td_list_head *sw;
+    unsigned int j;
+    int first_ext = 1;
+    if(blocksize_is_known > 0)
+    {
+      ind_stop = PSTATUS_OK;
+      if(!td_list_empty(&list_search_space->list))
+        start_offset = (td_list_first_entry(&list_search_space->list, alloc_data_t, list))->start % params->blocksize;
+    }
+    else
+    {
+      ind_stop = photorec_find_blocksize(params, options, list_search_space);
+      params->blocksize = find_blocksize(list_search_space, params->disk->sector_size, &start_offset);
+    }
+    if(ind_stop == PSTATUS_OK)
+      update_blocksize(params->blocksize, list_search_space, start_offset);
+    td_list_for_each(sw, &list_search_space->list)
+    {
+      const alloc_data_t *sp = td_list_entry_const(sw, const alloc_data_t, list);
+      if(sp->file_stat != NULL && sp->file_stat->file_hint != NULL)
+      {
+        const uint64_t span = (sp->end >= sp->start) ? (sp->end - sp->start + 1ULL) : 0ULL;
+        const uint64_t est = (sp->file_stat->file_hint->max_filesize > 0 && span > sp->file_stat->file_hint->max_filesize)
+            ? sp->file_stat->file_hint->max_filesize : span;
+        if((options->min_size > 0 && est < options->min_size) ||
+           (options->max_size > 0 && est > options->max_size))
+          continue;
+        params->dry_run_files++;
+        params->dry_run_bytes += est;
+        sp->file_stat->recovered++;
+      }
+    }
+    {
+      const time_t now_t = time(NULL);
+      const long long elapsed = (now_t >= params->real_start_time) ? (long long)(now_t - params->real_start_time) : 0LL;
+      if(options->json_output)
+      {
+        fputs("{\n  \"tool\": \"photorec-ng\",\n  \"version\": ", stdout);
+        json_write_escaped_str(stdout, VERSION);
+        fputs(",\n  \"command\": \"dry-run\",\n  \"dry_run\": true,\n  \"device\": ", stdout);
+        json_write_escaped_str(stdout, params->disk ? params->disk->device : NULL);
+        fprintf(stdout, ",\n  \"blocksize\": %u,\n  \"estimated_files\": %u,\n  \"estimated_bytes\": %llu,\n  \"bad_sectors\": %llu,\n  \"elapsed_sec\": %lld,\n  \"by_extension\": {",
+                params->blocksize, params->dry_run_files,
+                (unsigned long long)params->dry_run_bytes,
+                (unsigned long long)params->io_bad_sectors, elapsed);
+        if(params->file_stats != NULL)
+        {
+          for(j = 0; params->file_stats[j].file_hint != NULL; j++)
+          {
+            if(params->file_stats[j].recovered > 0)
+            {
+              if(!first_ext)
+                fputc(',', stdout);
+              first_ext = 0;
+              fputs("\n    ", stdout);
+              json_write_escaped_str(stdout, params->file_stats[j].file_hint->extension);
+              fprintf(stdout, ": %u", params->file_stats[j].recovered);
+            }
+          }
+        }
+        if(!first_ext)
+          fputs("\n  ", stdout);
+        fputs("}\n}\n", stdout);
+        fflush(stdout);
+      }
+      else
+      {
+        char sz_buf[64];
+        size_to_unit(params->dry_run_bytes, sz_buf);
+        printf("Dry run complete (no files written): %u candidate files (~%s, blocksize %u B, %lld s)\n",
+               params->dry_run_files, sz_buf, params->blocksize, elapsed);
+        if(params->file_stats != NULL)
+        {
+          for(j = 0; params->file_stats[j].file_hint != NULL; j++)
+          {
+            if(params->file_stats[j].recovered > 0)
+              printf("  %-10s %u\n", params->file_stats[j].file_hint->extension, params->file_stats[j].recovered);
+          }
+        }
+      }
+    }
+    free_search_space(list_search_space);
+    free(params->zero_map);
+    params->zero_map = NULL;
+    params->zero_map_chunks = 0;
+    free(params->file_stats);
+    params->file_stats = NULL;
+    free_header_check();
+    return 0;
+  }
   if(ph_check_same_device_dest(params->disk, params->recup_dir, params->cmd_run, options->allow_same_device) != 0 ||
      ph_check_dest_free_space(params, options) != 0)
   {
@@ -976,11 +1081,11 @@ void interface_options_photorec_ncurses(struct ph_options *options)
   unsigned int menu = 7;
   struct MenuItem menuOptions[]=
   {
-    { 'P', NULL, "Check JPG files" },
+    { 'P', NULL, "Validate recovered file structure and headers" },
     { 'K',NULL,"Keep corrupted files"},
-    { 'S',NULL,"Try to skip indirect block"},
+    { 'S',NULL,"Try to skip ext2/ext3/ext4 indirect blocks"},
     { 'E',NULL,"Provide additional controls"},
-    { 'L',NULL,"Low memory"},
+    { 'L',NULL,"Use less RAM when carving large disks"},
     { 'D',NULL,"Remove exact SHA-256 duplicates"},
     { 'O',NULL,"Sort into category/YYYY-MM folders"},
     { 'Q',"Quit","Return to main menu"},
@@ -1003,9 +1108,9 @@ void interface_options_photorec_ncurses(struct ph_options *options)
 	break;
     }
     menuOptions[1].name=options->keep_corrupted_file?"Keep corrupted files : Yes":"Keep corrupted files : No";
-    menuOptions[2].name=options->mode_ext2?"ext2/ext3 mode: Yes":"ext2/ext3 mode : No";
+    menuOptions[2].name=options->mode_ext2?"ext2/ext3/ext4 mode : Yes":"ext2/ext3/ext4 mode : No";
     menuOptions[3].name=options->expert?"Expert mode : Yes":"Expert mode : No";
-    menuOptions[4].name=options->lowmem?"Low memory: Yes":"Low memory: No";
+    menuOptions[4].name=options->lowmem?"Low memory : Yes":"Low memory : No";
     menuOptions[5].name=options->dedup?"Deduplicate : Yes":"Deduplicate : No";
     menuOptions[6].name=options->organize?"Organize : Yes":"Organize : No";
     aff_copy(stdscr);

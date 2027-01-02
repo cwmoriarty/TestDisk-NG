@@ -1182,7 +1182,7 @@ if subprocess.run(["which", "node"], stdout=subprocess.DEVNULL, stderr=subproces
 # 10g. CLI consistency: -V, fidentify nonexistent file exit 1, photorec-ng --list partitions
 for b in (TD, PR, FI):
     v_out = subprocess.check_output([b, "-V"], text=True)
-    assert "7.13.0" in v_out, f"-V failed on {b}: {v_out}"
+    assert "7.14.0" in v_out, f"-V failed on {b}: {v_out}"
 p_fi_miss = subprocess.run([FI, os.path.join(TMP, "definitely_does_not_exist_999.bin")],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 assert p_fi_miss.returncode == 1 and "cannot access" in p_fi_miss.stderr, f"fidentify missing file didn't fail: {p_fi_miss}"
@@ -1190,6 +1190,268 @@ pr_list_out = subprocess.check_output([PR, "--list", gpt_img], text=True)
 assert "EFI GPT" in pr_list_out and "Disk " in pr_list_out, f"photorec-ng --list missing partition info: {pr_list_out}"
 
 print("  PASS (v7.13.0-ng: -o dir, EOF moov/QT meta, MOV+JPEG, 6-page TIFF, DNG, macOS ZIP64, linearized PDF, CSP/<dialog>, CLI)")
+
+# ========================================================================
+# 11. v7.14.0-ng Regressions: Carver fixes (JPEG/t*.jpg, back-to-back MP4,
+#     trailing-IFD & 2-strip SHORT TIFF, TAR checksum, WinZip PK00, APK,
+#     Fujifilm RAF, UTF-8 CJK/Cyrillic TXT), --only sub-ext, --min/max-size,
+#     --dry-run, --list-formats, --inspect, --undo --dry-run, --sector-size,
+#     fidentify +alias, and Dossier dark-mode-toggle / a11y checks
+# ========================================================================
+print("[Reg 11/11] v7.14.0-ng carver fixes, CLI features, rollback inspect & dossier UI...", flush=True)
+
+# 11a. Back-to-back MP4s with zero gap on exact 4096B boundary + trailing-IFD 2-strip SHORT TIFF
+#      + bad-checksum TAR vs valid TAR + WinZip PK00 + APK vs JAR + Fujifilm RAF + UTF-8 CJK/Cyrillic TXT
+def make_exact_mp4(total_len):
+    ftyp = box(b"ftyp", b"isom" + be32(512) + b"isomiso2mp41")
+    moov = box(b"moov", box(b"mvhd", b"\x00" * 100))
+    rem = total_len - len(ftyp) - len(moov) - 8
+    assert rem > 0
+    return ftyp + moov + box(b"mdat", bytes((i * 17 + 5) & 255 for i in range(rem)))
+
+def make_trailing_ifd_short_tiff():
+    # Pixel data comes FIRST (2 strips of 256 bytes each at offset 16 and 272), IFD at offset 528!
+    # StripOffsets and StripByteCounts use TIFF_SHORT (type=3, count=2) inline in value_offset!
+    hdr = b"II\x2a\x00" + struct.pack("<I", 528) + b"\x00" * 8
+    s1 = bytes([0x41] * 256)
+    s2 = bytes([0x42] * 256)
+    ifd = bytearray(struct.pack("<H", 6))
+    ifd += struct.pack("<HHII", 0x0100, 4, 1, 16)
+    ifd += struct.pack("<HHII", 0x0101, 4, 1, 32)
+    ifd += struct.pack("<HHII", 0x0102, 3, 1, 8)
+    ifd += struct.pack("<HHII", 0x0103, 3, 1, 1)
+    ifd += struct.pack("<HHIHH", 0x0111, 3, 2, 16, 272)   # 2-strip TIFF_SHORT offsets
+    ifd += struct.pack("<HHIHH", 0x0117, 3, 2, 256, 256)  # 2-strip TIFF_SHORT byte counts
+    ifd += struct.pack("<I", 0)
+    return hdr + s1 + s2 + bytes(ifd)
+
+def make_tar_entry(name, payload, bad_checksum=False):
+    hdr = bytearray(512)
+    hdr[0:len(name)] = name
+    hdr[100:108] = b"0000644\x00"
+    hdr[108:116] = b"0000000\x00"
+    hdr[116:124] = b"0000000\x00"
+    hdr[124:136] = f"{len(payload):011o}\x00".encode("ascii")
+    hdr[136:148] = b"15000000000\x00"
+    hdr[148:156] = b"        "
+    hdr[156:157] = b"0"
+    hdr[257:263] = b"ustar\x00"
+    hdr[263:265] = b"00"
+    chk = sum(hdr)
+    if bad_checksum:
+        chk ^= 0x55
+    hdr[148:156] = f"{chk:06o}\x00 ".encode("ascii")
+    pad = (512 - (len(payload) % 512)) % 512
+    return bytes(hdr) + payload + b"\x00" * pad + b"\x00" * 1024
+
+def make_zip_with_files(entries, pk00=False):
+    out = bytearray(b"PK00" if pk00 else b"")
+    cds = bytearray()
+    base_off = len(out)
+    for fname, data in entries:
+        crc = zlib.crc32(data) & 0xFFFFFFFF
+        rel_off = len(out) - base_off
+        lfh = struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, 0, 0, 0, crc, len(data), len(data), len(fname), 0) + fname + data
+        cd = struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, 0, 0, 0, crc, len(data), len(data), len(fname), 0, 0, 0, 0, 0, rel_off) + fname
+        out += lfh
+        cds += cd
+    cd_off = len(out) - base_off
+    eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(entries), len(entries), len(cds), cd_off, 0)
+    return bytes(out + cds + eocd)
+
+def make_heic():
+    return box(b"ftyp", b"heic" + be32(0) + b"mif1heic") + box(b"meta", b"\x00" * 64) + box(b"mdat", b"\xcc" * 512)
+
+def make_raf_with_embedded_jpg():
+    # Fujifilm RAF header: magic "FUJIFILMCCD-RAW " (16B) + format/id/model + jpeg_off at 0x54, jpeg_len at 0x58, cfa_off at 0x5C, cfa_len at 0x60
+    hdr = bytearray(4096)
+    hdr[0:16] = b"FUJIFILMCCD-RAW "
+    hdr[16:20] = b"0201"
+    hdr[20:28] = b"FF199501"
+    hdr[28:35] = b"X-T5\x00\x00\x00"
+    jpg_off = 4096
+    jpg_blob = mini_jpg_embed
+    cfa_off = 8192
+    cfa_blob = b"\x88" * 4096
+    struct.pack_into(">IIII", hdr, 0x54, jpg_off, len(jpg_blob), cfa_off, len(cfa_blob))
+    out = bytearray(hdr)
+    out += jpg_blob + b"\x00" * (cfa_off - jpg_off - len(jpg_blob))
+    out += cfa_blob
+    return bytes(out)
+
+btb_mp4_1 = make_exact_mp4(8192)
+btb_mp4_2 = make_exact_mp4(4096)
+trail_tif = make_trailing_ifd_short_tiff()
+good_tar  = make_tar_entry(b"hello.txt", b"valid tar payload\n", bad_checksum=False)
+bad_tar   = make_tar_entry(b"corrupt.txt", b"bad tar checksum\n", bad_checksum=True)
+pk00_zip  = make_zip_with_files([(b"winzip_note.txt", b"PK00 WinZip recovery test!\n")], pk00=True)
+apk_blob  = make_zip_with_files([(b"META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\n"), (b"AndroidManifest.xml", b"\x03\x00\x08\x00test")])
+docx_blob = make_zip_with_files([(b"[Content_Types].xml", b"<Types/>"), (b"word/document.xml", b"<w:document/>")])
+heic_blob = make_heic()
+raf_blob  = make_raf_with_embedded_jpg()
+utf8_txt  = (
+    "TestDisk-NG UTF-8 recovery check\n"
+    "日本語のテスト文書 — Кириллица и проверка UTF-8 — Café naïve résumé\n"
+    "Line 3: ensuring multi-byte RFC 3629 UTF-8 prose passes fast_txt_plausible cleanly.\n"
+).encode("utf-8")
+
+v714_img = os.path.join(TMP, "v714_reg.img")
+with open(v714_img, "wb") as f:
+    f.truncate(2 * 1024 * 1024)
+    f.seek(0x008000); f.write(utf8_txt)
+    f.seek(0x010000); f.write(btb_mp4_1 + btb_mp4_2)  # exact zero-gap back-to-back MP4s!
+    f.seek(0x020000); f.write(trail_tif)
+    f.seek(0x030000); f.write(good_tar)
+    f.seek(0x040000); f.write(bad_tar)
+    f.seek(0x050000); f.write(pk00_zip)
+    f.seek(0x060000); f.write(apk_blob)
+    f.seek(0x070000); f.write(docx_blob)
+    f.seek(0x080000); f.write(heic_blob)
+    f.seek(0x090000); f.write(dng13_blob)
+    f.seek(0x0A0000); f.write(raf_blob)
+    f.seek(0x0D0000); f.write(jxl_cont)
+    f.seek(0x0E0000); f.write(jxl_bare)
+
+rec_v714 = os.path.join(TMP, "rec_v714")
+j_v714 = json.loads(subprocess.check_output(
+    [PR, "--json", "-o", rec_v714, "/cmd", v714_img, "partition_none,options,mode_ext2,search"], text=True
+))
+mf_v714 = json.loads(open(j_v714["manifest_json"]).read())
+by_ext14 = {}
+for ent in mf_v714["files"]:
+    by_ext14.setdefault(ent["ext"], []).append(ent)
+
+# Back-to-back zero-gap MP4s
+assert len(by_ext14.get("mp4", [])) == 2, f"Back-to-back MP4s failed: {by_ext14.get('mp4')}"
+mp4_sizes = sorted(e["size"] for e in by_ext14["mp4"])
+assert mp4_sizes == [4096, 8192], f"Back-to-back MP4 sizes wrong: {mp4_sizes}"
+# Trailing-IFD + 2-strip TIFF_SHORT
+assert len(by_ext14.get("tif", [])) == 1 and by_ext14["tif"][0]["size"] == len(trail_tif), f"Trailing-IFD SHORT TIFF failed: {by_ext14.get('tif')}"
+# TAR bad checksum rejected, valid TAR kept
+assert len(by_ext14.get("tar", [])) == 1, f"Expected 1 valid TAR (bad checksum rejected), got: {by_ext14.get('tar')}"
+# WinZip PK00 recovered
+assert len(by_ext14.get("zip", [])) == 1 and by_ext14["zip"][0]["size"] == len(pk00_zip), f"WinZip PK00 failed: {by_ext14.get('zip')}"
+# APK classified as apk (not jar)
+assert len(by_ext14.get("apk", [])) == 1 and "jar" not in by_ext14, f"APK vs JAR failed: {by_ext14}"
+# RAF protected from embedded JPEG splitting
+assert len(by_ext14.get("raf", [])) == 1 and "jpg" not in by_ext14, f"RAF protection failed: {by_ext14}"
+# UTF-8 CJK/Cyrillic text recovered intact
+assert len(by_ext14.get("txt", [])) == 1, f"UTF-8 CJK/Cyrillic TXT not recovered: {by_ext14}"
+txt_recovered = open(os.path.join(rec_v714 + ".1", by_ext14["txt"][0]["path"]), "rb").read()
+assert "日本語".encode("utf-8") in txt_recovered and "Кириллица".encode("utf-8") in txt_recovered, "UTF-8 content corrupted"
+# Integrity field present in manifest
+assert all(e.get("integrity") in ("verified", "structure", "header-only", "partial") for e in mf_v714["files"]), mf_v714["files"]
+# Dossier HTML v7.14.0-ng UI/a11y checks (dark-mode-toggle meta, icon button, h2 lightbox, no #hmap-status filler)
+html14 = open(j_v714["report_html"], "r", encoding="utf-8").read()
+assert '<meta name="color-scheme" content="light dark">' in html14, "Missing color-scheme meta"
+assert 'class="theme-btn"' in html14 and '>Theme<' not in html14, "Expected icon-only theme button"
+assert '<h2 id="lb-title">' in html14 and '<h1 id="lb-title">' not in html14, "Duplicate h1 in lightbox"
+assert 'id="hmap-status"' not in html14, "Filler #hmap-status text should be removed"
+
+# 11b. Broken JPEG must NOT create t*.jpg spam
+if "libjpeg: none" not in pr_ver:
+    bad_jpg_dir = os.path.join(TMP, "rec_badjpg14")
+    subprocess.check_output(
+        [PR, "--json", "--only", "jpg", "--no-report", "-o", bad_jpg_dir, "/cmd", bad_jpg_img, "partition_none,search"],
+        text=True,
+    )
+    assert not any(fn.startswith("t") and fn.endswith(".jpg") for fn in os.listdir(bad_jpg_dir + ".1")), f"t*.jpg spam created: {os.listdir(bad_jpg_dir + '.1')}"
+
+# 11c. --only true sub-extension filtering (heic, dng, docx, jxl)
+for sub_ext, exp_count, forbidden in (
+    ("heic", 1, ("mp4",)),
+    ("dng",  1, ("tif",)),
+    ("docx", 1, ("zip", "apk")),
+    ("jxl",  2, ("mp4", "heic")),
+):
+    rdir = os.path.join(TMP, f"rec_sub_{sub_ext}")
+    jsub = json.loads(subprocess.check_output(
+        [PR, "--json", "--only", sub_ext, "-o", rdir, "/cmd", v714_img, "partition_none,options,mode_ext2,search"],
+        text=True,
+    ))
+    msub = json.loads(open(jsub["manifest_json"]).read())
+    got_exts = [e["ext"] for e in msub["files"]]
+    assert got_exts == [sub_ext] * exp_count, f"--only {sub_ext} expected {exp_count} {sub_ext} only, got {got_exts}"
+    for forb in forbidden:
+        assert forb not in got_exts, f"--only {sub_ext} leaked sibling {forb}"
+
+# 11d. --min-size / --max-size filtering
+rec_sz = os.path.join(TMP, "rec_sz")
+j_sz = json.loads(subprocess.check_output(
+    [PR, "--json", "--min-size", "4K", "--max-size", "6K", "-o", rec_sz, "/cmd", v714_img, "partition_none,options,mode_ext2,search"],
+    text=True,
+))
+m_sz = json.loads(open(j_sz["manifest_json"]).read())
+assert len(m_sz["files"]) >= 1, f"Expected files in 4K..6K range, got {m_sz['files']}"
+assert all(4096 <= e["size"] <= 6144 for e in m_sz["files"]), f"Size bounds violated: {[(e['ext'], e['size']) for e in m_sz['files']]}"
+
+# 11e. --dry-run (JSON + zero directory creation) & --list-formats (PR + FI)
+dry_out_dir = os.path.join(TMP, "must_not_exist_dry")
+j_dry = json.loads(subprocess.check_output(
+    [PR, "--dry-run", "--json", "-o", dry_out_dir, v714_img], text=True
+))
+assert j_dry["command"] == "dry-run" and j_dry["estimated_files"] >= 5, f"--dry-run JSON unexpected: {j_dry}"
+assert not os.path.exists(dry_out_dir) and not os.path.exists(dry_out_dir + ".1"), "--dry-run created output directory!"
+
+for bin_path, tool_name in ((PR, "photorec-ng"), (FI, "fidentify")):
+    j_lf = json.loads(subprocess.check_output([bin_path, "--list-formats", "--json"], text=True))
+    assert j_lf["tool"] == tool_name and len(j_lf["formats"]) >= 350, f"--list-formats failed for {tool_name}"
+    if tool_name == "photorec-ng":
+        assert "photos" in j_lf.get("presets", []) and "raw" in j_lf.get("presets", []), j_lf.get("presets")
+
+# --cmd without -o must fail with exit 1
+p_no_out = subprocess.run([PR, "/cmd", v714_img, "partition_none,search"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+assert p_no_out.returncode == 1, f"Expected exit 1 for --cmd without -o, got {p_no_out.returncode}"
+
+# 11f. testdisk-ng --inspect (valid + tampered), --undo --dry-run, --yes before --undo, --sector-size 4096, deferred --log
+insp_dir = os.path.join(TMP, "insp_test")
+os.makedirs(insp_dir, exist_ok=True)
+snap_disk = os.path.join(insp_dir, "snap.img")
+open(snap_disk, "wb").write(open(gpt_img, "rb").read())
+subprocess.check_output([TD, "--snapshot", snap_disk, "Inspect test"], cwd=insp_dir, text=True)
+jfile = [os.path.join(insp_dir, x) for x in os.listdir(insp_dir) if x.startswith("testdisk_undo_")][0]
+
+j_insp = json.loads(subprocess.check_output([TD, "--inspect", jfile, "--json"], text=True))
+assert j_insp["valid"] is True and j_insp["command"] == "inspect" and len(j_insp["chunks"]) >= 1, j_insp
+
+tamper_j = os.path.join(insp_dir, "tamper.bin")
+tbytes = bytearray(open(jfile, "rb").read())
+tbytes[-1] ^= 0xFF
+open(tamper_j, "wb").write(tbytes)
+p_tamp = subprocess.run([TD, "--inspect", tamper_j, "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+assert p_tamp.returncode != 0 and "Checksum mismatch" in p_tamp.stderr, f"Tampered --inspect should fail: rc={p_tamp.returncode} err={p_tamp.stderr}"
+
+# Zero head sectors of snap_disk, verify --undo --dry-run leaves zeros untouched, then --yes before --undo restores!
+orig_head = open(snap_disk, "rb").read(64 * 512)
+with open(snap_disk, "r+b") as sf:
+    sf.write(b"\x00" * (64 * 512))
+subprocess.check_call([TD, "--undo", jfile, snap_disk, "--dry-run"], stdout=subprocess.DEVNULL)
+assert open(snap_disk, "rb").read(512) == b"\x00" * 512, "--undo --dry-run modified disk!"
+subprocess.check_call([TD, "--yes", "--undo", jfile, snap_disk], stdout=subprocess.DEVNULL)
+assert open(snap_disk, "rb").read(64 * 512) == orig_head, "--yes before --undo failed to restore!"
+
+j_ss = json.loads(subprocess.check_output([TD, "--sector-size", "4096", "--json", "--list", gpt_img], text=True))
+assert j_ss["disks"][0]["sector_size"] == 4096, f"--sector-size 4096 failed: {j_ss}"
+
+# Deferred --log must not create stray log files when CLI validation fails
+log_hyg_dir = os.path.join(TMP, "log_hyg")
+os.makedirs(log_hyg_dir, exist_ok=True)
+for bin_path, log_name in ((TD, "testdisk.log"), (FI, "fidentify.log")):
+    subprocess.run([bin_path, "--log", "--definitely-unknown-flag"], cwd=log_hyg_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert not os.path.exists(os.path.join(log_hyg_dir, log_name)), f"{bin_path} created stray {log_name} on CLI error"
+
+# 11g. fidentify case-insensitive +alias (+mp4, +HEIC, +dng, +DOCX)
+alias_dir = os.path.join(TMP, "fi_aliases")
+os.makedirs(alias_dir, exist_ok=True)
+open(os.path.join(alias_dir, "a.mp4"), "wb").write(btb_mp4_2)
+open(os.path.join(alias_dir, "b.heic"), "wb").write(heic_blob)
+open(os.path.join(alias_dir, "c.dng"), "wb").write(dng13_blob)
+open(os.path.join(alias_dir, "d.docx"), "wb").write(docx_blob)
+for flag, fname, exp_fmt in (("+mp4", "a.mp4", "mp4"), ("+HEIC", "b.heic", "heic"), ("+dng", "c.dng", "dng"), ("+DOCX", "d.docx", "docx")):
+    fi_al = json.loads(subprocess.check_output([FI, "--json", flag, os.path.join(alias_dir, fname)], text=True))
+    assert fi_al["files"][0]["format"] == exp_fmt, f"fidentify {flag} failed on {fname}: {fi_al}"
+
+print("  PASS (v7.14.0-ng: carvers, --only sub-ext, --min/max-size, --dry-run, --list-formats, --inspect, --undo --dry-run, --sector-size, fidentify +alias, dossier UI)")
 PY
 
 # ========================================================================

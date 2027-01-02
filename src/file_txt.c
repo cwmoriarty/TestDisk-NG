@@ -560,14 +560,38 @@ static int UTF2Lat(unsigned char *buffer_lower, const unsigned char *buffer, con
     @ loop variant buf_len - 1 - offset_dst;
     @*/
   for (offset_dst = 0, p = buffer, q = buffer_lower;
-      p+2-buffer<buf_len && offset_dst < buf_len-1 && *p!='\0';)
+      p < buffer + buf_len && offset_dst < (unsigned int)(buf_len - 1) && *p != '\0';)
   {
-    if((*p & 0xf0)==0xe0 && (*(p+1) & 0xc0)==0x80 && (*(p+2) & 0xc0)==0x80)
+    if((*p & 0xf8)==0xf0 && p + 3 < buffer + buf_len &&
+       (*(p+1) & 0xc0)==0x80 && (*(p+2) & 0xc0)==0x80 && (*(p+3) & 0xc0)==0x80)
+    { /* Valid RFC 3629 4-byte UTF-8 (U+10000..U+10FFFF: Emoji, CJK Ext B+) */
+      const uint32_t cp = (((uint32_t)(*p & 0x07U)) << 18) |
+                          (((uint32_t)(*(p+1) & 0x3fU)) << 12) |
+                          (((uint32_t)(*(p+2) & 0x3fU)) << 6) |
+                          ((uint32_t)(*(p+3) & 0x3fU));
+      if(cp < 0x10000U || cp > 0x10FFFFU)
+      {
+        *q = '\0';
+        return offset_dst;
+      }
+      *q = ' ';
+      p += 4;
+    }
+    else if((*p & 0xf0)==0xe0 && p + 2 < buffer + buf_len &&
+       (*(p+1) & 0xc0)==0x80 && (*(p+2) & 0xc0)==0x80)
     { /* UTF8 l=3 */
+      const uint32_t cp = (((uint32_t)(*p & 0x0fU)) << 12) |
+                          (((uint32_t)(*(p+1) & 0x3fU)) << 6) |
+                          ((uint32_t)(*(p+2) & 0x3fU));
+      if(cp < 0x800U || (cp >= 0xD800U && cp <= 0xDFFFU))
+      {
+        *q = '\0';
+        return offset_dst;
+      }
 #ifdef DEBUG_TXT
       log_info("UTF8 l=3 0x%02x 0x%02x 0x%02x\n", *p, *(p+1),*(p+2));
 #endif
-      *q = '\0';
+      *q = ' ';
       switch (*p)
       {
         case 0xE2 :
@@ -611,9 +635,9 @@ static int UTF2Lat(unsigned char *buffer_lower, const unsigned char *buffer, con
       }
       p+=3;
     }
-    else if((*p & 0xe0)==0xc0 && (*(p+1) & 0xc0)==0x80)
-    { /* UTF8 l=2 */
-      *q = '\0';
+    else if((*p & 0xe0)==0xc0 && *p >= 0xc2 && p + 1 < buffer + buf_len && (*(p+1) & 0xc0)==0x80)
+    { /* UTF8 l=2 (valid non-overlong: Latin, Greek, Cyrillic, Hebrew, Arabic, etc.) */
+      *q = ' ';
       switch (*p)
       {
         case 0xC2 :

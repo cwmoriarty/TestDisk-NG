@@ -1782,7 +1782,10 @@ static void file_rename_doc(file_recovery_t *file_recovery)
   free(fat);
   fclose(file);
   if(file_time!=0 && file_time!=(time_t)-1)
+  {
+    file_recovery->time = file_time;
     set_date(file_recovery->filename, file_time, file_time);
+  }
   if(title[0]!='\0')
   {
     file_rename(file_recovery, &title, strlen((const char *)title), 0, ext, 1);

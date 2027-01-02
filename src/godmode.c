@@ -606,7 +606,7 @@ static void *godmode_scan_worker_fn(void *arg)
     sector_size = p->sector_size;
     cand = p->cand;
     chunk = (p->nsec + total_threads - 1U) / total_threads;
-    chunk = (chunk + 63U) & ~63U;
+    chunk = (chunk + 127U) & ~127U;
     start_i = (wid + 1U) * chunk;
     end_i = start_i + chunk;
     if(start_i > p->nsec)
@@ -710,7 +710,7 @@ static void godmode_scan_pool_run(godmode_scan_pool_t *p, const unsigned char *b
     const unsigned int total_threads = p->nworkers + 1U;
     unsigned int chunk = (nsec + total_threads - 1U) / total_threads;
     unsigned int end_i;
-    chunk = (chunk + 63U) & ~63U;
+    chunk = (chunk + 127U) & ~127U;
     end_i = (chunk < nsec) ? chunk : nsec;
 
     pthread_mutex_lock(&p->mu);
@@ -775,18 +775,33 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
       ((uint64_t) disk_car->geom.heads_per_cylinder * disk_car->geom.sectors_per_head * disk_car->sector_size) + 1 ) *
       ((uint64_t) disk_car->geom.heads_per_cylinder * disk_car->geom.sectors_per_head * disk_car->sector_size),
       disk_car->disk_real_size);
+  const int sparse_scan = ((disk_car->arch == &arch_i386 && fast_mode <= 1) ||
+                           disk_car->arch == &arch_sun);
   assert(disk_car->sector_size>0);
   partition=partition_new(disk_car->arch);
   buffer_disk=(unsigned char*)MALLOC(16*DEFAULT_SECTOR_SIZE);
   buffer_disk0=(unsigned char*)MALLOC(16*DEFAULT_SECTOR_SIZE);
+#if defined(_POSIX_VERSION) && _POSIX_VERSION >= 200112L && !defined(__MINGW32__) && !defined(DJGPP)
+  {
+    void *aligned_win = NULL;
+    if(posix_memalign(&aligned_win, 4096U, GODMODE_SCAN_WIN_SIZE) == 0 && aligned_win != NULL)
+      scan_win = (unsigned char *)aligned_win;
+    else
+      scan_win = (unsigned char *)malloc(GODMODE_SCAN_WIN_SIZE);
+  }
+#else
   scan_win=(unsigned char*)malloc(GODMODE_SCAN_WIN_SIZE);
-  if(scan_win != NULL && disk_car->sector_size > 0)
+#endif
+  if(!sparse_scan && scan_win != NULL && disk_car->sector_size > 0)
   {
     scan_cand_cap = ((GODMODE_SCAN_WIN_SIZE - GODMODE_SCAN_NEED) / disk_car->sector_size) + 1U;
     scan_cand = (uint8_t *)malloc(scan_cand_cap);
   }
 #if defined(HAVE_PTHREAD) && !defined(DISABLED_FOR_FRAMAC)
-  godmode_scan_pool_init(&scan_pool, disk_car->disk_real_size);
+  if(!sparse_scan)
+    godmode_scan_pool_init(&scan_pool, disk_car->disk_real_size);
+  else
+    memset(&scan_pool, 0, sizeof(scan_pool));
 #endif
   {
     /* Will search for partition at current known partition location */
@@ -837,9 +852,27 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
           want = (want / disk_car->sector_size) * disk_car->sector_size;
         if(want >= GODMODE_SCAN_NEED)
         {
-          const int got = disk_car->pread(disk_car, scan_win, want, search_location);
-          if(got < (int)want)
-            io_failed_reads++;
+          size_t keep = 0;
+          int got;
+          if(scan_win_valid && search_location > scan_win_off &&
+             search_location < scan_win_off + scan_win_len)
+          {
+            const uint64_t avail = (scan_win_off + scan_win_len) - search_location;
+            if(avail < (uint64_t)want)
+            {
+              keep = (size_t)avail;
+              memmove(scan_win, scan_win + (scan_win_len - keep), keep);
+            }
+          }
+          {
+            const unsigned int to_read = want - (unsigned int)keep;
+            const int r = (to_read > 0U)
+              ? disk_car->pread(disk_car, scan_win + keep, to_read, search_location + keep)
+              : 0;
+            if(r < (int)to_read)
+              io_failed_reads++;
+            got = (r > 0) ? ((int)keep + r) : (int)keep;
+          }
           if(got >= (int)GODMODE_SCAN_NEED)
           {
             scan_win_off = search_location;
@@ -847,7 +880,7 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
             scan_win_valid = 1;
             scan_win_all_zero = td_mem_is_zero(scan_win, scan_win_len) || td_mem_is_ff(scan_win, scan_win_len);
             scan_cand_valid = 0;
-            if(!scan_win_all_zero && scan_cand != NULL && disk_car->sector_size > 0)
+            if(!scan_win_all_zero && !sparse_scan && scan_cand != NULL && disk_car->sector_size > 0)
             {
               scan_cand_count = ((scan_win_len - GODMODE_SCAN_NEED) / disk_car->sector_size) + 1U;
               if(scan_cand_count <= scan_cand_cap)
@@ -892,6 +925,11 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
           const unsigned int sec_idx = (unsigned int)((search_location - scan_win_off) / disk_car->sector_size);
           if(sec_idx < scan_cand_count && scan_cand[sec_idx] == 0)
             skip_fast = 2;
+        }
+        else if(sparse_scan)
+        {
+          if(analyse_sector_has_magic(scan_win + (size_t)(search_location - scan_win_off)) == 0)
+            skip_fast = 3;
         }
         if(skip_fast == 0)
         {
@@ -1135,7 +1173,7 @@ static list_part_t *search_part(disk_t *disk_car, const list_part_t *list_part_o
           if(disk_car->sector_size > 0)
             skip_to = (skip_to / disk_car->sector_size) * disk_car->sector_size;
         }
-        else
+        else if(skip_fast == 2)
         {
           const unsigned int sec_idx = (unsigned int)((search_location - scan_win_off) / disk_car->sector_size);
           unsigned int run = 1U;
@@ -1882,6 +1920,7 @@ static list_part_t *add_ext_part_i386(const disk_t *disk, list_part_t *list_part
 static int use_backup(disk_t *disk_car, const list_part_t *list_part, const int verbose,const int dump_ind, const unsigned int expert, char**current_cmd)
 {
   const list_part_t *element;
+  int backup_taken = 0;
   if(verbose>1)
   {
     log_trace("use_backup\n");
@@ -1890,6 +1929,13 @@ static int use_backup(disk_t *disk_car, const list_part_t *list_part, const int 
   {
     if(element->part->sb_offset!=0)
     {
+      if(!backup_taken)
+      {
+        char jpath[256];
+        jpath[0] = '\0';
+        (void)safety_rollback_backup(disk_car, "Restore Backup Boot Sector", jpath, sizeof(jpath));
+        backup_taken = 1;
+      }
       switch(element->part->upart_type)
       {
 	case UP_FAT32:

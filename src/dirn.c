@@ -233,7 +233,7 @@ static long int dir_aff_ncurses(disk_t *disk, const partition_t *partition, dir_
 	wmove(window, 4, (COLS > 35 ? COLS - 16 : 40));
 	if(has_colors())
 	  wattrset(window, A_BOLD | COLOR_PAIR(4));
-	wprintw(window, "[▲ More above]");
+	wprintw(window, "[^ More above]");
       }
       if(has_colors())
 	wattrset(window, COLOR_PAIR(0));
@@ -392,6 +392,7 @@ static long int dir_aff_ncurses(disk_t *disk, const partition_t *partition, dir_
 #endif
 	case key_ESC:
 	case 'q':
+	case 'Q':
 	case 'M':
 	  quit=1;
 	  break;
@@ -601,6 +602,23 @@ static long int dir_aff_ncurses(disk_t *disk, const partition_t *partition, dir_
 	  case 'C':
 	    if(dir_data->copy_file!=NULL)
 	    {
+	      unsigned int marked_count=0;
+	      {
+		struct td_list_head *mw=NULL;
+		td_list_for_each(mw, &dir_list->list)
+		{
+		  const file_info_t *mi=td_list_entry(mw, file_info_t, list);
+		  if((mi->status & FILE_STATUS_MARKED)!=0)
+		    marked_count++;
+		}
+	      }
+	      if(marked_count==0)
+	      {
+		snprintf(g_copy_status_msg, sizeof(g_copy_status_msg),
+		         "No files marked (press ':' to mark items, or 'c' to copy the current item)");
+		g_copy_status_err = 1;
+		break;
+	      }
 	      if(dir_data->local_dir==NULL || ask_destination>0)
 	      {
 		char dst_directory[4096];

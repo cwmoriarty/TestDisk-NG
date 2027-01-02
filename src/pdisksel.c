@@ -32,6 +32,7 @@
 #include "common.h"
 #include "list.h"
 #include "filegen.h"
+#include "hdaccess.h"
 #include "partauto.h"
 #include "pdisksel.h"
 extern const arch_fnct_t arch_none;
@@ -49,6 +50,9 @@ disk_t *photorec_disk_selection_cli(const char *cmd_device, const list_disk_t *l
     if(strcmp(element_disk->disk->device, cmd_device)==0)
       disk=element_disk->disk;
   }
+  /* When resuming a session on a disk image file not present in physical list_disk, reopen it directly */
+  if(disk==NULL && cmd_device!=NULL && cmd_device[0]!='\0')
+    disk = file_test_availability(cmd_device, 0, TESTDISK_O_RDONLY);
   if(disk==NULL)
     return NULL;
   /*@ assert valid_disk(disk); */

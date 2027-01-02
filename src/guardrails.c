@@ -1279,13 +1279,13 @@ void td_probe_encryption(disk_t *disk, const partition_t *partition, td_media_di
         out->enc_type = td_probe_whole_disk_parts(disk, buf, (size_t)got,
                                                   &out->is_apfs, &is_cs, &apple_off, &apple_sz);
       }
-      if(out->enc_type == TD_ENC_NONE && is_cs)
+      if(out->enc_type == TD_ENC_NONE && (is_cs || out->is_apfs))
       {
         double ent = 0.0, zp = 0.0, fp = 0.0;
         td_sample_region_stats(disk, apple_off, apple_sz, &ent, &zp, &fp);
         out->entropy_bits = ent;
         if(ent >= 7.85 && (zp + fp) <= 20.0)
-          out->enc_type = TD_ENC_CORESTORAGE;
+          out->enc_type = is_cs ? TD_ENC_CORESTORAGE : TD_ENC_FILEVAULT;
       }
     }
     free(buf);

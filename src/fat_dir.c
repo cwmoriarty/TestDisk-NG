@@ -37,6 +37,9 @@
 #ifdef HAVE_SYS_STAT_H
 #include <sys/stat.h>
 #endif
+#ifdef HAVE_UNISTD_H
+#include <unistd.h>
+#endif
 #include <errno.h>
 #include "types.h"
 #include "common.h"
@@ -147,6 +150,11 @@ ParseLongDeleted:
 	goto ParseLongDeleted;
       de++;
       long_slots++;
+      if(long_slots >= 20)
+      {
+        long_slots = 0;
+        goto RecEnd;
+      }
     }
 ParseLongDeletedNext:
     if ((de->attr & ATTR_VOLUME)!=0)
@@ -293,7 +301,7 @@ RecEnd:
       unsigned int i,o;
       file_info_t *new_file=(file_info_t *)MALLOC(sizeof(*new_file));
       new_file->name=(char*)MALLOC(DIR_NAME_LEN);
-      for(i=0,o=0; o<DIR_NAME_LEN-2 && unicode[i]!=0; i++)
+      for(i=0,o=0; o + 8 < DIR_NAME_LEN && unicode[i]!=0; i++)
       {
 	if(utf8 && unicode[i]>0x7f)
 	{
@@ -304,14 +312,14 @@ RecEnd:
 #endif
 	  if(sizec <= 0)
 	  {
-	    new_file->name[o++]=unicode[i];
+	    new_file->name[o++]=(char)unicode[i];
 	    utf8=0;
 	  }
 	  else
 	    o += sizec;
 	}
 	else
-	  new_file->name[o++]=unicode[i];
+	  new_file->name[o++]=(char)unicode[i];
       }
       new_file->name[o]='\0';
       new_file->st_ino=inode;
@@ -414,11 +422,16 @@ static int fat_dir(disk_t *disk_car, const partition_t *partition, dir_data_t *d
     part_size=(fat_sectors(fat_header)>0?fat_sectors(fat_header):le32(fat_header->total_sect));
     start_fat1=le16(fat_header->reserved);
     start_data=start_fat1+fat_header->fats*fat_length+(get_dir_entries(fat_header)*32+disk_car->sector_size-1)/disk_car->sector_size;
+    if(part_size <= start_data)
+    {
+      free(buffer_dir);
+      return -1;
+    }
     no_of_cluster=(part_size-start_data)/fat_header->sectors_per_cluster;
     nbr_cluster=0;
     while(!is_EOC(cluster, partition->upart_type) && cluster>=2 && nbr_cluster<nbr_cluster_max && stop==0)
     {
-      const uint64_t start=partition->part_offset+(uint64_t)(start_data+(cluster-2)*fat_header->sectors_per_cluster)*fat_sector_size(fat_header);
+      const uint64_t start=partition->part_offset+(start_data+(uint64_t)(cluster-2)*fat_header->sectors_per_cluster)*fat_sector_size(fat_header);
 //      if(dir_data->verbose>0)
       {
 #ifndef DISABLED_FOR_FRAMAC
@@ -434,7 +447,7 @@ static int fat_dir(disk_t *disk_car, const partition_t *partition, dir_data_t *d
       }
       if(stop==0 && nbr_cluster==0 &&
 	  !(partition->upart_type==UP_FAT32 && first_cluster==0) &&
-	  !(buffer_dir[0]=='.' && buffer_dir[0x20]=='.' && buffer_dir[0x21]=='.'))
+	  !((buffer_dir[0]=='.' || buffer_dir[0]==DELETED_FLAG) && buffer_dir[0x20]=='.' && buffer_dir[0x21]=='.'))
       {
 	stop=1;
       }
@@ -561,26 +574,38 @@ static void dir_partition_fat_close(dir_data_t *dir_data)
   @*/
 static copy_file_t fat_copy(disk_t *disk_car, const partition_t *partition, dir_data_t *dir_data, const file_info_t *file)
 {
-  char *new_file;	
+  char *new_file = NULL;
   FILE *f_out;
   const struct fat_dir_struct *ls=(const struct fat_dir_struct*)dir_data->private_dir_data;
   const struct fat_boot_sector *fat_header=ls->boot_sector;
   const unsigned int sectors_per_cluster=fat_header->sectors_per_cluster;
-  const unsigned int block_size=fat_sector_size(fat_header)*sectors_per_cluster;
-  unsigned char *buffer_file=(unsigned char *)MALLOC(block_size);
+  const unsigned int fsect = fat_sector_size(fat_header);
+  const unsigned int block_size=fsect*sectors_per_cluster;
+  unsigned char *buffer_file;
   unsigned int cluster;
-  unsigned int file_size=file->st_size;
+  uint64_t file_size=file->st_size;
   fat_method_t fat_meth=FAT_FOLLOW_CLUSTER;
   uint64_t start_fat1,start_data,part_size;
-  unsigned long int no_of_cluster,fat_length;
+  uint64_t no_of_cluster,fat_length;
+  copy_file_t res = CP_OK;
+  if(sectors_per_cluster == 0 || fsect == 0 || block_size == 0)
+    return CP_READ_FAILED;
+  buffer_file=(unsigned char *)MALLOC(block_size);
   f_out=fopen_local(&new_file, dir_data->local_dir, dir_data->current_directory);
   if(!f_out)
   {
+    const int open_err = errno;
 #ifndef DISABLED_FOR_FRAMAC
-    log_critical("Can't create file %s: \n",new_file);
+    log_critical("Can't create file %s: %s\n", (new_file ? new_file : dir_data->current_directory), strerror(open_err));
 #endif
     free(new_file);
     free(buffer_file);
+    if(open_err == ENOSPC
+#ifdef EDQUOT
+       || open_err == EDQUOT
+#endif
+      )
+      return CP_NOSPACE;
     return CP_CREATE_FAILED;
   }
   cluster = file->st_ino;
@@ -588,23 +613,24 @@ static copy_file_t fat_copy(disk_t *disk_car, const partition_t *partition, dir_
   part_size=(fat_sectors(fat_header)>0?fat_sectors(fat_header):le32(fat_header->total_sect));
   start_fat1=le16(fat_header->reserved);
   start_data=start_fat1+fat_header->fats*fat_length+(get_dir_entries(fat_header)*32+disk_car->sector_size-1)/disk_car->sector_size;
-  no_of_cluster=(part_size-start_data)/sectors_per_cluster;
+  no_of_cluster=(part_size > start_data) ? (part_size-start_data)/sectors_per_cluster : 0;
 #ifndef DISABLED_FOR_FRAMAC
-  log_trace("fat_copy dst=%s first_cluster=%u (%llu) size=%lu\n", new_file,
+  log_trace("fat_copy dst=%s first_cluster=%u (%llu) size=%llu\n", new_file,
       cluster,
-      (long long unsigned)start_data+(cluster-2)*sectors_per_cluster,
-      (long unsigned)file_size);
+      (long long unsigned)(start_data+(uint64_t)(cluster>=2?cluster-2:0)*sectors_per_cluster),
+      (long long unsigned)file_size);
 #endif
 
   /*@
     @ loop variant file_size;
     @*/
-  while(cluster>=2 && cluster<=no_of_cluster+2 && file_size>0)
+  while(cluster>=2 && (uint64_t)cluster<=no_of_cluster+2 && file_size>0)
   {
-    const uint64_t start=partition->part_offset+(uint64_t)(start_data+(cluster-2)*sectors_per_cluster)*fat_sector_size(fat_header);
+    const uint64_t start=partition->part_offset+(start_data+(uint64_t)(cluster-2)*sectors_per_cluster)*fsect;
     unsigned int toread = block_size;
-    if (toread > file_size)
-      toread = file_size;
+    if ((uint64_t)toread > file_size)
+      toread = (unsigned int)file_size;
+    memset(buffer_file, 0, toread);
     if((unsigned)disk_car->pread(disk_car, buffer_file, toread, start) != toread)
     {
 #ifndef DISABLED_FOR_FRAMAC
@@ -616,11 +642,8 @@ static copy_file_t fat_copy(disk_t *disk_car, const partition_t *partition, dir_
 #ifndef DISABLED_FOR_FRAMAC
       log_error("fat_copy: failed to write data %s\n", strerror(errno));
 #endif
-      fclose(f_out);
-      set_date(new_file, file->td_atime, file->td_mtime);
-      free(new_file);
-      free(buffer_file);
-      return CP_NOSPACE;
+      res = CP_NOSPACE;
+      break;
     }
     file_size -= toread;
     if(file_size>0)
@@ -628,7 +651,7 @@ static copy_file_t fat_copy(disk_t *disk_car, const partition_t *partition, dir_
       if(fat_meth==FAT_FOLLOW_CLUSTER)
       {
 	const unsigned int next_cluster=get_next_cluster(disk_car, partition, partition->upart_type, start_fat1, cluster);
-	if(next_cluster>=2 && next_cluster<=no_of_cluster+2)
+	if(next_cluster>=2 && (uint64_t)next_cluster<=no_of_cluster+2)
 	  cluster=next_cluster;
 	else if(cluster==file->st_ino && next_cluster==0)
 	  fat_meth=FAT_NEXT_FREE_CLUSTER;	/* Recovery of a deleted file */
@@ -639,14 +662,25 @@ static copy_file_t fat_copy(disk_t *disk_car, const partition_t *partition, dir_
 	cluster++;
       else if(fat_meth==FAT_NEXT_FREE_CLUSTER)
       {	/* Deleted file are composed of "free" clusters */
-	while(++cluster<no_of_cluster+2 &&
+	while((uint64_t)(++cluster)<no_of_cluster+2 &&
 	    get_next_cluster(disk_car, partition, partition->upart_type, start_fat1, cluster)!=0);
       }
     }
   }
-  fclose(f_out);
-  set_date(new_file, file->td_atime, file->td_mtime);
+  if(fclose(f_out) != 0 && res == CP_OK)
+  {
+    const int close_err = errno;
+    res = (close_err == ENOSPC
+#ifdef EDQUOT
+           || close_err == EDQUOT
+#endif
+          ) ? CP_NOSPACE : CP_CLOSE_FAILED;
+  }
+  if(res != CP_OK)
+    unlink(new_file);
+  else
+    set_date(new_file, file->td_atime, file->td_mtime);
   free(new_file);
   free(buffer_file);
-  return CP_OK;
+  return res;
 }

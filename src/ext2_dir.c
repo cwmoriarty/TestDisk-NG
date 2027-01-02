@@ -198,7 +198,7 @@ static errcode_t my_write_blk64(io_channel channel, unsigned long long block, in
   EXT2_CHECK_MAGIC(channel, EXT2_ET_MAGIC_IO_CHANNEL);
 #if 1
   {
-    const my_data_t *my_data=(const my_data_t*)channel;
+    const my_data_t *my_data=(const my_data_t*)channel->private_data;
     if(my_data->disk_car->pwrite(my_data->disk_car, buf, count * channel->block_size, my_data->partition->part_offset + (uint64_t)block * channel->block_size) != count * channel->block_size)
       return 1;
     return 0;
@@ -341,6 +341,7 @@ static copy_file_t ext2_copy(disk_t *disk_car, const partition_t *partition, dir
       {
 	log_error("Error while reading ext2 file %s\n", dir_data->current_directory);
 	error = CP_READ_FAILED;
+	break;
       }
       if (got == 0)
 	break;
@@ -397,7 +398,9 @@ dir_partition_t dir_partition_ext2_init(disk_t *disk_car, const partition_t *par
   /* An alternate superblock may be used if the calling function has set an IO redirection */
   if(ext2fs_open ("/dev/testdisk", 0, 0, 0, &my_struct_manager, &ls->current_fs)!=0)
   {
-//    free(my_data);
+    free(ioch);
+    free(my_data);
+    shared_ioch=NULL;
     free(ls);
     return DIR_PART_EIO;
   }

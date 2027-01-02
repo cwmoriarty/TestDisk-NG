@@ -64,9 +64,9 @@ int ask_testdisk_log_creation(void)
     wbkgdset(stdscr,' ' | COLOR_PAIR(0));
   wprintw(stdscr," , it");
   wmove(stdscr,12,0);
-  wprintw(stdscr,"will contain TestDisk options, technical information and various");
+  wprintw(stdscr,"will contain TestDisk-NG options, technical information and various");
   wmove(stdscr,13,0);
-  wprintw(stdscr,"outputs; including any folder/file names TestDisk was used to find and");
+  wprintw(stdscr,"outputs; including any folder/file names TestDisk-NG was used to find and");
   wmove(stdscr,14,0);
   wprintw(stdscr,"list onscreen.");
   wmove(stdscr,16,0);
@@ -92,7 +92,7 @@ int ask_testdisk_log_creation(void)
   }
 }
 #else
-int ask_testdisk_log_creation()
+int ask_testdisk_log_creation(void)
 {
   return TD_LOG_NONE;
 }

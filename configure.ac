@@ -2,11 +2,11 @@
 # Process this file with autoconf to produce a configure script.
 
 AC_PREREQ([2.59])
-AC_INIT([testdisk-ng],[7.13.0],[oss@cwmoriarty.com])
+AC_INIT([testdisk-ng],[7.14.0],[oss@cwmoriarty.com])
 AC_LANG(C)
 sinclude(acx_pthread.m4)
 sinclude(mkdir.m4)
-TESTDISKDATE="December 2026"
+TESTDISKDATE="January 2027"
 AC_SUBST(TESTDISKDATE)
 AC_DEFINE_UNQUOTED([TESTDISKDATE],"$TESTDISKDATE",[Date of release])
 AC_CONFIG_AUX_DIR(config)
@@ -202,11 +202,11 @@ AC_ARG_WITH(uuid-includes,
 
 
 AC_ARG_ENABLE([missing-uuid-ok],
-    AS_HELP_STRING([--enable-missing-uuid-ok], [force compilation even if both uuidgen and uuid_generate are missing, for developpement only (default is NO)]),
+    AS_HELP_STRING([--enable-missing-uuid-ok], [force compilation even if both uuidgen and uuid_generate are missing, for development only (default is NO)]),
     [case "${enableval}" in
        yes) missing_uuid_ok=true ;;
        no)  missing_uuid_ok=false ;;
-       *) AC_MSG_ERROR([bad value ${enableval} for --enable-missing_uuid_ok]) ;;
+       *) AC_MSG_ERROR([bad value ${enableval} for --enable-missing-uuid-ok]) ;;
      esac],
      [missing_uuid_ok=false])
 
@@ -944,9 +944,11 @@ done
 unset option
 AC_LANG_POP([C++])
 
-#if defined __GNUC__ && !defined _FORTIFY_SOURCE
-AC_DEFINE([_FORTIFY_SOURCE], 2, [enable compile-time and run-time bounds-checking, and some warnings])
-#endif
+AH_VERBATIM([_FORTIFY_SOURCE],
+[/* Enable compile-time and run-time bounds checking when building optimized with GCC/Clang. */
+#if defined(__GNUC__) && !defined(_FORTIFY_SOURCE) && defined(__OPTIMIZE__) && __OPTIMIZE__ > 0
+#define _FORTIFY_SOURCE 2
+#endif])
 
 case "$target" in
   *hpux*)
@@ -968,8 +970,11 @@ fi
 if test "$ac_cv_func_execv" = "yes" -a "$use_sudo" = "true";
 then
     if test -z "$SUDO_BIN"; then
-        AC_PATH_PROG([SUDO], [sudo], [AC_MSG_ERROR([sudo requested but not found])])
-	SUDO_BIN="$SUDO"
+        AC_PATH_PROG([SUDO], [sudo])
+        if test -z "$SUDO"; then
+            AC_MSG_ERROR([sudo requested but not found (use --disable-sudo or --with-sudo-bin=PROG)])
+        fi
+        SUDO_BIN="$SUDO"
     fi
     AC_DEFINE_UNQUOTED([SUDO_BIN], "$SUDO_BIN", [Path to sudo for privileged operations])
 fi

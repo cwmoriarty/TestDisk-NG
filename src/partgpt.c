@@ -355,7 +355,7 @@ static list_part_t *read_part_gpt_aux(disk_t *disk_car, const int verbose, const
     const struct gpt_ent* gpt_entry;
     gpt_entry=(const struct gpt_ent*)((const char*)gpt_entries + (unsigned long)i*le32(gpt->hdr_entsz));
     if(guid_cmp(gpt_entry->ent_type, GPT_ENT_TYPE_UNUSED)!=0 &&
-        le64(gpt_entry->ent_lba_start) < le64(gpt_entry->ent_lba_end))
+        le64(gpt_entry->ent_lba_start) <= le64(gpt_entry->ent_lba_end))
     {
       int insert_error=0;
       partition_t *new_partition=partition_new(&arch_gpt);

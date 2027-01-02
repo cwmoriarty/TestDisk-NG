@@ -43,10 +43,15 @@ class TestdiskNg < Formula
 
   test do
     assert_match "TestDisk-NG", shell_output("#{bin}/testdisk-ng --version")
+    assert_match "TestDisk-NG", shell_output("#{bin}/testdisk --version")
     ph_ver = shell_output("#{bin}/photorec-ng --version")
     assert_match "PhotoRec-NG", ph_ver
+    assert_match "PhotoRec-NG", shell_output("#{bin}/photorec --version")
     refute_match "libjpeg: none", ph_ver
     assert_match "fidentify", shell_output("#{bin}/fidentify --version")
     assert_match '"command": "doctor"', shell_output("#{bin}/testdisk-ng --doctor --json")
+    assert_match '"presets":', shell_output("#{bin}/photorec-ng --list-formats --json")
+    (testpath/"sample.pdf").write("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
+    assert_match '"format": "pdf"', shell_output("#{bin}/fidentify --json #{testpath}/sample.pdf")
   end
 end

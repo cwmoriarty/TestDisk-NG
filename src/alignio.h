@@ -65,7 +65,19 @@ static int align_pread(int (*fnct_pread)(const disk_t *disk_car, void *buf, cons
 	disk_car->rbuffer_size*=2;
       }
       /*@ assert disk_car->rbuffer_size >= count_new; */
+#if defined(HAVE_POSIX_MEMALIGN) || defined(__APPLE__) || defined(__linux__)
+      {
+        void *aligned_buf = NULL;
+        const size_t align = (disk_car->sector_size >= sizeof(void *) && (disk_car->sector_size & (disk_car->sector_size - 1U)) == 0)
+          ? (size_t)disk_car->sector_size : 4096U;
+        if(posix_memalign(&aligned_buf, align, disk_car->rbuffer_size) == 0)
+          disk_car->rbuffer = (char *)aligned_buf;
+        else
+          disk_car->rbuffer = (char *)MALLOC(disk_car->rbuffer_size);
+      }
+#else
       disk_car->rbuffer=(char*)MALLOC(disk_car->rbuffer_size);
+#endif
       /*@ assert valid_disk(disk_car); */
     }
     /*@ assert \freeable(disk_car->rbuffer); */
@@ -120,7 +132,19 @@ static int align_pwrite(int (*fnct_pread)(const disk_t *disk_car, void *buf, con
 	disk_car->wbuffer_size*=2;
       }
       /*@ assert disk_car->wbuffer_size >= count_new; */
+#if defined(HAVE_POSIX_MEMALIGN) || defined(__APPLE__) || defined(__linux__)
+      {
+        void *aligned_buf = NULL;
+        const size_t align = (disk_car->sector_size >= sizeof(void *) && (disk_car->sector_size & (disk_car->sector_size - 1U)) == 0)
+          ? (size_t)disk_car->sector_size : 4096U;
+        if(posix_memalign(&aligned_buf, align, disk_car->wbuffer_size) == 0)
+          disk_car->wbuffer = (char *)aligned_buf;
+        else
+          disk_car->wbuffer = (char *)MALLOC(disk_car->wbuffer_size);
+      }
+#else
       disk_car->wbuffer=(char*)MALLOC(disk_car->wbuffer_size);
+#endif
       /*@ assert valid_disk(disk_car); */
     }
     /*@ assert \freeable(disk_car->wbuffer); */

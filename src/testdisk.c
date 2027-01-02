@@ -111,7 +111,7 @@ static void sighup_hdlr(int sig)
   {
     action.sa_handler=SIG_DFL;
     sigaction(sig,&action,NULL);
-    kill(0, sig);
+    raise(sig);
     return ;
   }
   need_to_stop=1;
@@ -132,7 +132,10 @@ static int is_testdisk_slash_flag(const char *arg)
           strcmp(arg, "/h") == 0 || strcmp(arg, "/?") == 0 ||
           strcmp(arg, "/version") == 0 || strcmp(arg, "/v") == 0 ||
           strcmp(arg, "/json") == 0 || strcmp(arg, "/doctor") == 0 ||
-          strcmp(arg, "/undo") == 0 || strcmp(arg, "/allow-same-device") == 0 ||
+          strcmp(arg, "/undo") == 0 || strcmp(arg, "/inspect") == 0 ||
+          strcmp(arg, "/dry-run") == 0 || strcmp(arg, "/sector-size") == 0 ||
+          strcmp(arg, "/yes") == 0 || strcmp(arg, "/noconfirm") == 0 ||
+          strcmp(arg, "/allow-same-device") == 0 ||
           strcmp(arg, "/auto-snapshot") == 0 || strcmp(arg, "/handoff-report") == 0);
 }
 
@@ -144,17 +147,20 @@ static void display_help(void)
       "       testdisk-ng --doctor [--json]\n" \
       "       testdisk-ng --snapshot <device> [description]\n" \
       "       testdisk-ng --auto-snapshot [--log] [--handoff-report <path>] <device>\n" \
-      "       testdisk-ng --undo <file.bin> [device] [--yes]\n" \
+      "       testdisk-ng --inspect <file.bin> [--json]\n" \
+      "       testdisk-ng --undo <file.bin> [device] [--yes] [--dry-run]\n" \
       "       testdisk-ng --version\n" \
       "\n" \
       "--log, /log             : create a testdisk.log file\n" \
       "--debug, /debug         : add debug information\n" \
       "--list, -l, /list       : display current partitions\n" \
       "--doctor                : check permissions, Full Disk Access, and free space\n" \
-      "--json                  : emit machine-readable JSON output with --list, --doctor, or --cmd\n" \
+      "--json                  : emit machine-readable JSON output with --list, --doctor, --inspect, or --cmd\n" \
+      "--sector-size <bytes>   : override logical sector size for raw disk images (512, 1024, 2048, 4096)\n" \
       "--snapshot <device>     : capture safety rollback journal before disk modifications\n" \
       "--auto-snapshot         : capture pre-recovery rollback journal and continue session\n" \
       "--handoff-report <path> : record diagnostic report path in testdisk.log\n" \
+      "--inspect <file>        : verify CRC32 checksums and display rollback journal details without writing\n" \
       "--undo <file>           : restore partition table from safety rollback journal\n" \
       "--allow-same-device     : allow copying files onto the same physical disk as source\n" \
       "--cmd <dev> <commands>  : run scripted non-interactive recovery commands\n" \
@@ -304,6 +310,10 @@ int main( int argc, char **argv )
   int log_opened=0;
   int log_errno=0;
   int auto_snapshot=0;
+  int undo_yes=0;
+  int undo_dry_run=0;
+  unsigned int forced_sector_size=0;
+  const char *inspect_file=NULL;
   const char *handoff_report_path=NULL;
 #ifdef HAVE_NCURSES
   SCREEN *json_screen=NULL;
@@ -380,16 +390,51 @@ int main( int argc, char **argv )
     {
       if(create_log==TD_LOG_NONE)
         create_log=TD_LOG_APPEND;
-      if(log_opened==0)
-	log_opened=log_open(logfile, create_log, &log_errno);
     }
     else if((strcmp(argv[i],"/debug")==0) || (strcmp(argv[i],"-debug")==0) || (strcmp(argv[i],"--debug")==0))
     {
       verbose++;
       if(create_log==TD_LOG_NONE)
         create_log=TD_LOG_APPEND;
-      if(log_opened==0)
-	log_opened=log_open(logfile, create_log, &log_errno);
+    }
+    else if(strcmp(argv[i],"-y")==0 || strcmp(argv[i],"--yes")==0 || strcmp(argv[i],"/yes")==0 ||
+            strcmp(argv[i],"-noconfirm")==0 || strcmp(argv[i],"--noconfirm")==0 || strcmp(argv[i],"/noconfirm")==0)
+    {
+      undo_yes=1;
+    }
+    else if(strcmp(argv[i],"--dry-run")==0 || strcmp(argv[i],"-dry-run")==0 || strcmp(argv[i],"/dry-run")==0)
+    {
+      undo_dry_run=1;
+    }
+    else if(strcmp(argv[i],"--sector-size")==0 || strcmp(argv[i],"-sector-size")==0 || strcmp(argv[i],"/sector-size")==0)
+    {
+      char *endp = NULL;
+      unsigned long ss_val;
+      if(i+1>=argc)
+      {
+        fprintf(stderr, "Missing value for --sector-size (512, 1024, 2048, or 4096)\n");
+        delete_list_disk(list_disk);
+        return 1;
+      }
+      ss_val = strtoul(argv[++i], &endp, 10);
+      if(endp == NULL || *endp != '\0' ||
+         (ss_val != 512UL && ss_val != 1024UL && ss_val != 2048UL && ss_val != 4096UL))
+      {
+        fprintf(stderr, "Invalid --sector-size '%s' (supported: 512, 1024, 2048, 4096)\n", argv[i]);
+        delete_list_disk(list_disk);
+        return 1;
+      }
+      forced_sector_size = (unsigned int)ss_val;
+    }
+    else if(strcmp(argv[i],"--inspect")==0 || strcmp(argv[i],"-inspect")==0 || strcmp(argv[i],"/inspect")==0)
+    {
+      if(i+1>=argc)
+      {
+        fprintf(stderr, "Missing journal path for --inspect\n");
+        delete_list_disk(list_disk);
+        return 1;
+      }
+      inspect_file = argv[++i];
     }
     else if((strcmp(argv[i],"/all")==0) || (strcmp(argv[i],"-all")==0) || (strcmp(argv[i],"--all")==0))
       testdisk_mode|=TESTDISK_O_ALL;
@@ -436,7 +481,8 @@ int main( int argc, char **argv )
     {
       const char *undo_file;
       const char *override_dev = NULL;
-      int non_interactive = 0;
+      int non_interactive = undo_yes;
+      int is_dry = undo_dry_run;
       int res;
       if(i + 1 >= argc)
       {
@@ -455,6 +501,18 @@ int main( int argc, char **argv )
           non_interactive = 1;
           i++;
         }
+        else if(strcmp(argv[i + 1], "--dry-run") == 0 || strcmp(argv[i + 1], "-dry-run") == 0 ||
+                strcmp(argv[i + 1], "/dry-run") == 0)
+        {
+          is_dry = 1;
+          i++;
+        }
+        else if(strcmp(argv[i + 1], "--json") == 0 || strcmp(argv[i + 1], "/json") == 0 ||
+                strcmp(argv[i + 1], "-json") == 0)
+        {
+          json_output = 1;
+          i++;
+        }
         else if(override_dev == NULL && argv[i + 1][0] != '-' && !is_testdisk_slash_flag(argv[i + 1]))
         {
           override_dev = argv[++i];
@@ -464,7 +522,9 @@ int main( int argc, char **argv )
           break;
         }
       }
-      res = testdisk_rollback_restore(undo_file, override_dev, non_interactive);
+      res = is_dry
+          ? testdisk_rollback_inspect(undo_file, json_output)
+          : testdisk_rollback_restore(undo_file, override_dev, non_interactive);
       delete_list_disk(list_disk);
       log_close();
       return (res == 0 ? 0 : (res == 2 ? 2 : 1));
@@ -570,6 +630,29 @@ int main( int argc, char **argv )
       list_disk=insert_new_disk(list_disk,disk_car);
     }
   }
+  if(inspect_file != NULL)
+  {
+    int rc = testdisk_rollback_inspect(inspect_file, json_output);
+    delete_list_disk(list_disk);
+    return (rc == 0 ? 0 : 1);
+  }
+  if(forced_sector_size > 0)
+  {
+    for(element_disk = list_disk; element_disk != NULL; element_disk = element_disk->next)
+    {
+      disk_t *d = element_disk->disk;
+      if(d != NULL)
+      {
+        d->sector_size = forced_sector_size;
+        d->geom.bytes_per_sector = forced_sector_size;
+        if(d->geom.heads_per_cylinder > 0 && d->geom.sectors_per_head > 0)
+          d->geom.cylinders = (unsigned long)(d->disk_size /
+              ((uint64_t)d->geom.heads_per_cylinder * d->geom.sectors_per_head * forced_sector_size));
+      }
+    }
+  }
+  if(create_log!=TD_LOG_NONE && log_opened==0)
+    log_opened=log_open(logfile, create_log, &log_errno);
   if(do_doctor != 0)
   {
     int rc = td_run_doctor("testdisk-ng", json_output, NULL);
@@ -805,7 +888,9 @@ int main( int argc, char **argv )
   end_ncurses();
   if(json_screen != NULL)
   {
+#ifdef HAVE_DELSCREEN
     delscreen(json_screen);
+#endif
     json_screen = NULL;
   }
   if(json_devnull_out != NULL)

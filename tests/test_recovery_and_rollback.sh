@@ -44,7 +44,7 @@ echo "========================================================================"
 echo -n "[Test 1/9] Checking binary versions and CLI options... "
 TD_VER="$("$TESTDISK" /version)"
 echo "$TD_VER" | grep -q "TestDisk-NG" || { echo "FAILED: testdisk-ng /version"; exit 1; }
-echo "$TD_VER" | grep -q "Version: 7.13.0" || { echo "FAILED: expected Version: 7.13.0 in /version"; exit 1; }
+echo "$TD_VER" | grep -q "Version: 7.14.0" || { echo "FAILED: expected Version: 7.14.0 in /version"; exit 1; }
 if [ "$(uname -s)" = "Darwin" ]; then
   echo "$TD_VER" | grep -q "Clang" || { echo "FAILED: expected Clang in macOS Compiler line"; exit 1; }
 fi
@@ -59,6 +59,8 @@ echo "$HELP_OUT" | grep -q -- "--undo" || { echo "FAILED: --undo option missing 
 echo "$HELP_OUT" | grep -q -- "--snapshot" || { echo "FAILED: --snapshot option missing in help"; exit 1; }
 echo "$HELP_OUT" | grep -q -- "--auto-snapshot" || { echo "FAILED: --auto-snapshot option missing in help"; exit 1; }
 echo "$HELP_OUT" | grep -q -- "--handoff-report" || { echo "FAILED: --handoff-report option missing in help"; exit 1; }
+echo "$HELP_OUT" | grep -q -- "--inspect" || { echo "FAILED: --inspect option missing in help"; exit 1; }
+echo "$HELP_OUT" | grep -q -- "--sector-size" || { echo "FAILED: --sector-size option missing in help"; exit 1; }
 echo "$HELP_OUT" | grep -q -- "--doctor" || { echo "FAILED: --doctor option missing in help"; exit 1; }
 echo "PASSED"
 

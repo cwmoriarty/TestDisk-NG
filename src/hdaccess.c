@@ -717,8 +717,11 @@ list_disk_t *hd_parse(list_disk_t *list_disk, const int verbose, const int testd
     list_disk=hd_glob_parse("/dev/xvd?", list_disk, verbose, testdisk_mode);
     /* Loop devices */
     list_disk=hd_glob_parse("/dev/loop[0-9]*", list_disk, verbose, testdisk_mode);
-    /* NVME */
+    /* NVME (support multi-digit controllers/namespaces while excluding p* partition nodes) */
     list_disk=hd_glob_parse("/dev/nvme[0-9]n[0-9]", list_disk, verbose, testdisk_mode);
+    list_disk=hd_glob_parse("/dev/nvme[0-9]n[0-9][0-9]", list_disk, verbose, testdisk_mode);
+    list_disk=hd_glob_parse("/dev/nvme[0-9][0-9]n[0-9]", list_disk, verbose, testdisk_mode);
+    list_disk=hd_glob_parse("/dev/nvme[0-9][0-9]n[0-9][0-9]", list_disk, verbose, testdisk_mode);
 #endif
   }
 #elif defined(TARGET_SOLARIS)
@@ -1823,28 +1826,67 @@ static int file_pread_aux(const disk_t *disk, void *buf, const unsigned int coun
   ret=read(fd, buf, count);
 #else
 #if defined(HAVE_PREAD)
-  ret=pread(fd,buf,count,offset);
-  if(ret<0 && (errno == EAGAIN || errno == EINTR))
   {
-    usleep(10000);
-    ret=pread(fd,buf,count,offset);
-  }
-  if(ret<0 && errno == ENOSYS)
-#endif
-  {
-    if(lseek(fd,offset,SEEK_SET)==(off_t)-1)
+    unsigned int done = 0;
+    int use_lseek_fallback = 0;
+    ret = 0;
+    while(done < count)
     {
-      log_error("file_pread(%d,%u,buffer,%lu(%u/%u/%u)) lseek err %s\n",
-	  fd, (unsigned)(count/disk->sector_size),
-	  (long unsigned int)(offset/disk->sector_size),
-          offset2cylinder(disk, offset),
-	  offset2head(disk, offset),
-	  offset2sector(disk, offset),
-          strerror(errno));
-      return -1;
+      ssize_t n = pread(fd, (char *)buf + done, count - done, offset + done);
+      if(n > 0)
+      {
+        done += (unsigned int)n;
+        ret = (long int)done;
+        continue;
+      }
+      if(n == 0)
+      {
+        ret = (long int)done;
+        break;
+      }
+      if(errno == EINTR || errno == EAGAIN)
+      {
+        usleep(10000);
+        n = pread(fd, (char *)buf + done, count - done, offset + done);
+        if(n > 0)
+        {
+          done += (unsigned int)n;
+          ret = (long int)done;
+          continue;
+        }
+        if(n == 0)
+        {
+          ret = (long int)done;
+          break;
+        }
+      }
+      if(errno == ENOSYS)
+      {
+        use_lseek_fallback = 1;
+        break;
+      }
+      ret = (done > 0) ? (long int)done : -1;
+      break;
     }
-    ret=read(fd, buf, count);
+    if(use_lseek_fallback)
+#endif
+    {
+      if(lseek(fd,offset,SEEK_SET)==(off_t)-1)
+      {
+        log_error("file_pread(%d,%u,buffer,%lu(%u/%u/%u)) lseek err %s\n",
+            fd, (unsigned)(count/disk->sector_size),
+            (long unsigned int)(offset/disk->sector_size),
+            offset2cylinder(disk, offset),
+            offset2head(disk, offset),
+            offset2sector(disk, offset),
+            strerror(errno));
+        return -1;
+      }
+      ret=read(fd, buf, count);
+    }
+#if defined(HAVE_PREAD)
   }
+#endif
 #endif
   if(ret!=count)
   {
@@ -1985,31 +2027,60 @@ static int file_pread(disk_t *disk_car, void *buf, const unsigned int count, con
 static int file_pwrite_aux(disk_t *disk_car, const void *buf, const unsigned int count, const uint64_t offset)
 {
   int fd=((struct info_file_struct *)disk_car->data)->handle;
-  long int ret;
-#if defined(HAVE_PWRITE) && !defined(__CYGWIN__)
-  ret=pwrite(fd,buf,count,offset);
-  if(ret<0 && errno == ENOSYS)
-#endif
+  long int ret = 0;
+  if(disk_car->io_fatal_errno != 0)
   {
-#ifdef __MINGW32__
-    if(_lseeki64(fd,offset,SEEK_SET)==-1)
-    {
-      log_error("file_pwrite(%d,%u,buffer,%lu(%u/%u/%u)) seek err %s\n", fd,
-          (unsigned)(count/disk_car->sector_size),
-          (long unsigned)(offset/disk_car->sector_size),
-          offset2cylinder(disk_car,offset),offset2head(disk_car,offset),offset2sector(disk_car,offset),strerror(errno));
-      return -1;
-    }
-#else
-    if(lseek(fd,offset,SEEK_SET)==-1)
-    {
-      log_error("file_pwrite(%d,%u,buffer,%lu(%u/%u/%u)) seek err %s\n", fd,(unsigned)(count/disk_car->sector_size),(long unsigned)(offset/disk_car->sector_size),
-          offset2cylinder(disk_car,offset),offset2head(disk_car,offset),offset2sector(disk_car,offset),strerror(errno));
-      return -1;
-    }
-#endif
-    ret=write(fd, buf, count);
+    errno = disk_car->io_fatal_errno;
+    return -1;
   }
+#if defined(HAVE_PWRITE) && !defined(__CYGWIN__)
+  {
+    unsigned int done = 0;
+    int use_lseek_fallback = 0;
+    while(done < count)
+    {
+      ssize_t n = pwrite(fd, (const char *)buf + done, count - done, offset + done);
+      if(n > 0)
+      {
+        done += (unsigned int)n;
+        ret = (long int)done;
+        continue;
+      }
+      if(n < 0 && errno == EINTR)
+        continue;
+      if(n < 0 && errno == ENOSYS && done == 0)
+      {
+        use_lseek_fallback = 1;
+        break;
+      }
+      ret = -1;
+      break;
+    }
+    if(use_lseek_fallback)
+#endif
+    {
+#ifdef __MINGW32__
+      if(_lseeki64(fd,offset,SEEK_SET)==-1)
+      {
+        log_error("file_pwrite(%d,%u,buffer,%lu(%u/%u/%u)) seek err %s\n", fd,
+            (unsigned)(count/disk_car->sector_size),
+            (long unsigned)(offset/disk_car->sector_size),
+            offset2cylinder(disk_car,offset),offset2head(disk_car,offset),offset2sector(disk_car,offset),strerror(errno));
+        return -1;
+      }
+#else
+      if(lseek(fd,offset,SEEK_SET)==-1)
+      {
+        log_error("file_pwrite(%d,%u,buffer,%lu(%u/%u/%u)) seek err %s\n", fd,(unsigned)(count/disk_car->sector_size),(long unsigned)(offset/disk_car->sector_size),
+            offset2cylinder(disk_car,offset),offset2head(disk_car,offset),offset2sector(disk_car,offset),strerror(errno));
+        return -1;
+      }
+#endif
+      ret=write(fd, buf, count);
+    }
+#if defined(HAVE_PWRITE) && !defined(__CYGWIN__)
+  }
+#endif
   disk_car->write_used=1;
   if(ret!=count)
   {
@@ -2061,7 +2132,17 @@ static int file_sync(disk_t *disk_car)
   struct info_file_struct *data=(struct info_file_struct *)disk_car->data;
   int rc = fsync(data->handle);
 #ifdef __APPLE__
-  if(rc == 0)
+  if(rc != 0 && (errno == EINVAL || errno == ENOTTY || errno == ENOTSUP))
+  {
+    /* Raw macOS character devices (/dev/rdiskN) reject fsync(); flush drive cache via DKIOCSYNCHRONIZECACHE */
+#ifdef DKIOCSYNCHRONIZECACHE
+    if(ioctl(data->handle, DKIOCSYNCHRONIZECACHE) == 0 || errno == ENOTTY || errno == ENOTSUP || errno == EINVAL)
+      rc = 0;
+#else
+    rc = 0;
+#endif
+  }
+  else if(rc == 0)
   {
     if(fcntl(data->handle, F_FULLFSYNC) != 0 && errno != ENOTSUP && errno != EINVAL && errno != ENOTTY)
       rc = -1;
@@ -2069,8 +2150,8 @@ static int file_sync(disk_t *disk_car)
 #endif
   return rc;
 #else
-  errno=EINVAL;
-  return -1;
+  (void)disk_car;
+  return 0;
 #endif
 }
 

@@ -34,8 +34,8 @@
 #define LEGACYFS_MAX_POOL_VDEVS 32U
 #define LEGACYFS_STACK_BOUNCE_SIZE 8192U
 #define LEGACYFS_COPY_BUF_SIZE (1024U * 1024U)
-#define LEGACYFS_READDIR_GETATTR_CAP 256U
-#define LEGACYFS_READDIR_UNKNOWN_CAP 2048U
+#define LEGACYFS_READDIR_GETATTR_CAP 16384U
+#define LEGACYFS_READDIR_UNKNOWN_CAP 16384U
 
 extern const arch_fnct_t arch_none;
 
@@ -491,12 +491,12 @@ static int lfs_dir_visitor(void *user_ctx, const char *name, uint64_t child_ino,
 
   memset(&attr, 0, sizeof(attr));
   need_getattr = (ftype == LEGACYFS_FT_UNKNOWN && pack->unknown_getattr_count < LEGACYFS_READDIR_UNKNOWN_CAP) ||
-      (ftype == LEGACYFS_FT_REG && pack->getattr_count < LEGACYFS_READDIR_GETATTR_CAP);
+      ((ftype == LEGACYFS_FT_REG || ftype == LEGACYFS_FT_DIR) && pack->getattr_count < LEGACYFS_READDIR_GETATTR_CAP);
   if (need_getattr)
   {
     if (ftype == LEGACYFS_FT_UNKNOWN)
       pack->unknown_getattr_count++;
-    else if (ftype == LEGACYFS_FT_REG)
+    else
       pack->getattr_count++;
     if (legacyfs_getattr(pack->ls->fs, child_ino, &attr) != 0)
     {

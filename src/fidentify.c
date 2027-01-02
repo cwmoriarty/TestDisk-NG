@@ -71,6 +71,7 @@ extern file_check_list_t file_check_list;
 #ifndef DISABLED_FOR_FRAMAC
 static int g_fi_json_first = 1;
 static unsigned char *g_fi_buf = NULL;
+static char *g_fi_check_buf = NULL;
 
 static void fi_json_write_str(FILE *out, const char *s)
 {
@@ -272,6 +273,7 @@ static data_check_t data_check(file_recovery_t *file_recovery, const unsigned in
 {
   char *buffer_start;
   const unsigned int buffer_size=blocksize + READ_SIZE;
+  int owns_buf = 0;
   data_check_t res;
   if( file_recovery->calculated_file_size >= PHOTOREC_MAX_FILE_SIZE )
   {
@@ -283,10 +285,22 @@ static data_check_t data_check(file_recovery_t *file_recovery, const unsigned in
     /*@ assert valid_file_recovery(file_recovery); */
     return DC_STOP;
   }
-  buffer_start=(char *)MALLOC(buffer_size);
+#ifndef DISABLED_FOR_FRAMAC
+  if(g_fi_check_buf != NULL && blocksize <= 65536U)
+  {
+    buffer_start = g_fi_check_buf;
+    memset(buffer_start, 0, blocksize);
+  }
+  else
+#endif
+  {
+    buffer_start=(char *)MALLOC(buffer_size);
+    owns_buf = 1;
+  }
   res=data_check_aux(file_recovery, blocksize, buffer_start);
   /*@ assert valid_file_recovery(file_recovery); */
-  free(buffer_start);
+  if(owns_buf)
+    free(buffer_start);
   /*@ assert valid_file_recovery(file_recovery); */
   return res;
 }
@@ -505,13 +519,119 @@ static int file_identify(const char *filename, const unsigned int options)
 }
 
 #if !defined(__AFL_COMPILER) && !defined(DISABLED_FOR_FRAMAC)
-static void file_identify_dir(const char *current_dir, const unsigned int options)
+static int fi_enable_format_or_alias(file_enable_t *list, const char *name)
+{
+  static const struct { const char *alias; const char *family; } aliases[] = {
+    {"jpeg","jpg"}, {"tiff","tif"}, {"dng","tif"}, {"cr2","tif"}, {"arw","tif"},
+    {"nef","tif"}, {"nrw","tif"}, {"pef","tif"}, {"dcr","tif"}, {"sr2","tif"},
+    {"3fr","tif"}, {"iiq","tif"}, {"arq","tif"},
+    {"mp4","mov"}, {"m4a","mov"}, {"m4v","mov"}, {"3gp","mov"}, {"3g2","mov"},
+    {"heic","mov"}, {"heif","mov"}, {"avif","mov"}, {"cr3","mov"}, {"braw","mov"},
+    {"jp2","mov"},
+    {"webp","riff"}, {"wav","riff"}, {"avi","riff"},
+    {"docx","zip"}, {"xlsx","zip"}, {"pptx","zip"}, {"odt","zip"}, {"ods","zip"},
+    {"odp","zip"}, {"epub","zip"}, {"apk","zip"}, {"jar","zip"}, {"pages","zip"}, {"numbers","zip"},
+    {"rtf","tx?"}, {"xml","tx?"}, {"svg","tx?"}, {"html","txt"}, {"csv","txt"}, {"json","txt"},
+    {"mbox","txt"}, {"eml","txt"}, {"dbx","pst"},
+    {"webm","mkv"}, {"mka","mkv"}, {"opus","ogg"}, {"mts","m2ts"},
+    {"qcow","cow"}, {"qcow2","cow"},
+    {NULL, NULL}
+  };
+  file_enable_t *fe;
+  int matched = 0;
+  if(name == NULL || name[0] == '\0')
+    return 0;
+  if(strcasecmp(name, "jxl") == 0)
+  {
+    for(fe = list; fe->file_hint != NULL; fe++)
+    {
+      if(fe->file_hint->extension != NULL &&
+         (strcasecmp(fe->file_hint->extension, "jxl") == 0 ||
+          strcasecmp(fe->file_hint->extension, "mov") == 0))
+      {
+        fe->enable = 1;
+        matched = 1;
+      }
+    }
+    return matched;
+  }
+  for(fe = list; fe->file_hint != NULL; fe++)
+  {
+    if(fe->file_hint->extension != NULL &&
+       strcasecmp(fe->file_hint->extension, name) == 0)
+    {
+      fe->enable = 1;
+      matched = 1;
+    }
+  }
+  if(matched)
+    return 1;
+  {
+    unsigned int ai;
+    for(ai = 0; aliases[ai].alias != NULL; ai++)
+    {
+      if(strcasecmp(name, aliases[ai].alias) == 0)
+      {
+        for(fe = list; fe->file_hint != NULL; fe++)
+        {
+          if(fe->file_hint->extension != NULL &&
+             strcasecmp(fe->file_hint->extension, aliases[ai].family) == 0)
+          {
+            fe->enable = 1;
+            matched = 1;
+          }
+        }
+        break;
+      }
+    }
+  }
+  return matched;
+}
+
+static void fi_print_formats(const file_enable_t *list, int json_output)
+{
+  const file_enable_t *fe;
+  if(json_output)
+  {
+    int first = 1;
+    fputs("{\n  \"tool\": \"fidentify\",\n  \"version\": ", stdout);
+    fi_json_write_str(stdout, VERSION);
+    fputs(",\n  \"formats\": [", stdout);
+    for(fe = list; fe->file_hint != NULL; fe++)
+    {
+      if(!first) fputc(',', stdout);
+      first = 0;
+      fputs("\n    {\"ext\": ", stdout);
+      fi_json_write_str(stdout, fe->file_hint->extension ? fe->file_hint->extension : "");
+      fputs(", \"description\": ", stdout);
+      fi_json_write_str(stdout, fe->file_hint->description ? fe->file_hint->description : "");
+      fputc('}', stdout);
+    }
+    if(!first) fputs("\n  ", stdout);
+    fputs("]\n}\n", stdout);
+    return;
+  }
+  printf("Supported file format families (+format, case-insensitive, aliases like +mp4/+heic/+dng/+docx supported):\n");
+  for(fe = list; fe->file_hint != NULL; fe++)
+  {
+    printf("  %-10s %s\n",
+           fe->file_hint->extension ? fe->file_hint->extension : "",
+           fe->file_hint->description ? fe->file_hint->description : "");
+  }
+}
+
+static void file_identify_dir(const char *current_dir, const unsigned int options, int *had_err)
 {
   DIR *dir;
   struct dirent *entry;
   dir=opendir(current_dir);
   if(dir==NULL)
+  {
+    fprintf(stderr, "fidentify: cannot open directory '%s': %s\n", current_dir, strerror(errno));
+    if(had_err != NULL)
+      *had_err = 1;
     return;
+  }
   while((entry=readdir(dir))!=NULL)
   {
     if(strcmp(entry->d_name,".")!=0 && strcmp(entry->d_name,"..")!=0)
@@ -528,9 +648,16 @@ static void file_identify_dir(const char *current_dir, const unsigned int option
 #endif
 	{
 	  if(S_ISDIR(buf_stat.st_mode))
-	    file_identify_dir(current_file, options);
+	    file_identify_dir(current_file, options, had_err);
 	  else if(S_ISREG(buf_stat.st_mode))
-	    file_identify(current_file, options);
+	  {
+	    if(file_identify(current_file, options) != 0)
+	    {
+	      fprintf(stderr, "fidentify: cannot open '%s': %s\n", current_file, strerror(errno));
+	      if(had_err != NULL)
+	        *had_err = 1;
+	    }
+	  }
 	}
       free(current_file);
     }
@@ -541,12 +668,13 @@ static void file_identify_dir(const char *current_dir, const unsigned int option
 
 static void display_help(void)
 {
-  printf("\nUsage: fidentify [--check] [--time] [--json] [/log] [+file_format] [directory|file]\n"\
+  printf("\nUsage: fidentify [--check] [--time] [--json] [--list-formats] [/log] [+file_format] [directory|file]\n"\
       "       fidentify --version\n" \
       "\n" \
       "fidentify determines the file type, the 'extension', by using the same database as PhotoRec.\n"
       "By default, all known file formats are searched unless one is specifically enabled.\n"
-      "Pass /log or /debug to write fidentify.log.\n");
+      "+format accepts case-insensitive family names and aliases (e.g. +mp4, +heic, +dng, +cr2, +docx).\n"
+      "Pass --log or --debug to write fidentify.log.\n");
 }
 
 static void display_version(void)
@@ -581,6 +709,7 @@ int main(int argc, char **argv)
 #endif
   int log_errno=0;
   int create_log=0;
+  int do_list_formats=0;
   int enable_all_formats=1;
   int scan_dir=1;
   int had_err=0;
@@ -610,6 +739,10 @@ int main(int argc, char **argv)
       {
         options|=OPT_JSON;
       }
+      else if( strcmp(argv[i], "/list-formats")==0 || strcmp(argv[i], "-list-formats")==0 || strcmp(argv[i], "--list-formats")==0)
+      {
+        do_list_formats=1;
+      }
       else if( strcmp(argv[i], "/log")==0 || strcmp(argv[i], "-log")==0 || strcmp(argv[i], "--log")==0 ||
                strcmp(argv[i], "/debug")==0 || strcmp(argv[i], "-debug")==0 || strcmp(argv[i], "--debug")==0)
       {
@@ -635,6 +768,33 @@ int main(int argc, char **argv)
       }
     }
   }
+  if(do_list_formats)
+  {
+    fi_print_formats(array_file_enable, (options & OPT_JSON) != 0);
+    return 0;
+  }
+  {
+    int end_of_opts = 0;
+    for(i=1; i<argc; i++)
+    {
+      if(end_of_opts)
+        break;
+      if(strcmp(argv[i], "--") == 0)
+      {
+        end_of_opts = 1;
+        continue;
+      }
+      if(argv[i][0]=='+')
+      {
+        if(!fi_enable_format_or_alias(array_file_enable, &argv[i][1]))
+        {
+          fprintf(stderr, "fidentify: unknown file format '%s' (use --list-formats to see options)\n", argv[i]);
+          return 1;
+        }
+        enable_all_formats=0;
+      }
+    }
+  }
 #endif
 #ifndef __AFL_COMPILER
   if(create_log)
@@ -655,42 +815,6 @@ int main(int argc, char **argv)
     log_flush();
   }
 #endif
-#ifndef DISABLED_FOR_FRAMAC
-  {
-    int end_of_opts = 0;
-    for(i=1; i<argc; i++)
-    {
-      if(end_of_opts)
-        break;
-      if(strcmp(argv[i], "--") == 0)
-      {
-        end_of_opts = 1;
-        continue;
-      }
-      if(argv[i][0]=='+')
-      {
-        file_enable_t *file_enable;
-        int matched = 0;
-        for(file_enable=array_file_enable;file_enable->file_hint!=NULL;file_enable++)
-        {
-          if(file_enable->file_hint->extension!=NULL &&
-             strcmp(file_enable->file_hint->extension,&argv[i][1])==0)
-          {
-            file_enable->enable=1;
-            enable_all_formats=0;
-            matched=1;
-          }
-        }
-        if(!matched)
-        {
-          fprintf(stderr, "fidentify: unknown file format '%s'\n", argv[i]);
-          log_close();
-          return 1;
-        }
-      }
-    }
-  }
-#endif
   if(enable_all_formats)
   {
     /* Enable all file formats */
@@ -701,6 +825,7 @@ int main(int argc, char **argv)
   file_stats=init_file_stats(array_file_enable);
 #ifndef DISABLED_FOR_FRAMAC
   g_fi_buf = (unsigned char *)MALLOC(65536U + READ_SIZE);
+  g_fi_check_buf = (char *)MALLOC(65536U + READ_SIZE);
   if((options & OPT_JSON) != 0)
   {
     g_fi_json_first = 1;
@@ -721,6 +846,7 @@ int main(int argc, char **argv)
          (strcmp(argv[i], "/check")==0 || strcmp(argv[i], "-check")==0 || strcmp(argv[i], "--check")==0 ||
           strcmp(argv[i], "/time")==0 || strcmp(argv[i], "-time")==0 || strcmp(argv[i], "--time")==0 ||
           strcmp(argv[i], "/json")==0 || strcmp(argv[i], "-json")==0 || strcmp(argv[i], "--json")==0 ||
+          strcmp(argv[i], "/list-formats")==0 || strcmp(argv[i], "-list-formats")==0 || strcmp(argv[i], "--list-formats")==0 ||
           strcmp(argv[i], "/log")==0 || strcmp(argv[i], "-log")==0 || strcmp(argv[i], "--log")==0 ||
           strcmp(argv[i], "/debug")==0 || strcmp(argv[i], "-debug")==0 || strcmp(argv[i], "--debug")==0 ||
           argv[i][0]=='+'))
@@ -744,7 +870,7 @@ int main(int argc, char **argv)
           }
 #ifndef __AFL_COMPILER
           else if(S_ISDIR(buf_stat.st_mode))
-            file_identify_dir(argv[i], options);
+            file_identify_dir(argv[i], options, &had_err);
 #endif
           else
           {
@@ -762,7 +888,7 @@ int main(int argc, char **argv)
   }
 #ifndef __AFL_COMPILER
   if(scan_dir)
-    file_identify_dir(".", options);
+    file_identify_dir(".", options, &had_err);
 #endif
   if((options & OPT_JSON) != 0)
   {
@@ -773,6 +899,8 @@ int main(int argc, char **argv)
   }
   free(g_fi_buf);
   g_fi_buf = NULL;
+  free(g_fi_check_buf);
+  g_fi_check_buf = NULL;
 #else
   file_identify("demo", options);
 #endif

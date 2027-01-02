@@ -565,43 +565,48 @@ void update_blocksize(const unsigned int blocksize, alloc_data_t *list_search_sp
 #ifndef DISABLED_FOR_FRAMAC
   struct td_list_head *search_walker;
   struct td_list_head *search_walker_prev = NULL;
-  log_info("blocksize=%u, offset=%u\n", blocksize, (unsigned int)(offset%blocksize));
+  const uint64_t rem = (blocksize > 0) ? (offset % blocksize) : 0ULL;
+  if(blocksize == 0 || td_list_empty(&list_search_space->list))
+    return;
+  log_info("blocksize=%u, offset=%u\n", blocksize, (unsigned int)rem);
   /* Align end of last range (round up) */
   search_walker=list_search_space->list.prev;
   {
     alloc_data_t *current_search_space;
     current_search_space=td_list_entry(search_walker, alloc_data_t, list);
     /*@ assert \valid(current_search_space); */
-    current_search_space->end=(current_search_space->end+1-offset%blocksize+blocksize-1)/blocksize*blocksize+offset%blocksize-1;
+    if(current_search_space->end + 1ULL >= rem)
+      current_search_space->end=((current_search_space->end+1ULL-rem+blocksize-1ULL)/blocksize)*blocksize+rem-1ULL;
   }
   /* Align start of each range */
   td_list_for_each_prev_safe(search_walker,search_walker_prev,&list_search_space->list)
   {
     alloc_data_t *current_search_space=td_list_entry(search_walker, alloc_data_t, list);
     /*@ assert \valid_read(current_search_space); */
-    /*@ assert current_search_space->start >= offset; */
-    const uint64_t aligned_start=(current_search_space->start-offset%blocksize+blocksize-1)/blocksize*blocksize+offset%blocksize;
+    const uint64_t aligned_start = (current_search_space->start >= rem)
+      ? (((current_search_space->start - rem + blocksize - 1ULL) / blocksize) * blocksize + rem)
+      : rem;
     if(current_search_space->start!=aligned_start)
     {
-      alloc_data_t *prev_search_space=td_list_entry(search_walker_prev, alloc_data_t, list);
-      /*@ assert \valid_read(prev_search_space); */
-      if(prev_search_space->end + 1 == current_search_space->start)
+      if(search_walker_prev != &list_search_space->list)
       {
-	/* merge with previous block */
-	prev_search_space->end = current_search_space->end;
-	td_list_del(search_walker);
-	free(current_search_space);
+        alloc_data_t *prev_search_space=td_list_entry(search_walker_prev, alloc_data_t, list);
+        if(prev_search_space->end + 1 == current_search_space->start)
+        {
+          /* merge with previous block */
+          prev_search_space->end = current_search_space->end;
+          td_list_del(search_walker);
+          free(current_search_space);
+          continue;
+        }
       }
-      else
+      current_search_space->start=aligned_start;
+      current_search_space->file_stat=NULL;
+      if(current_search_space->start>=current_search_space->end)
       {
-	current_search_space->start=aligned_start;
-	current_search_space->file_stat=NULL;
-	if(current_search_space->start>=current_search_space->end)
-	{
-	  /* block too small - delete it */
-	  td_list_del(search_walker);
-	  free(current_search_space);
-	}
+        /* block too small - delete it */
+        td_list_del(search_walker);
+        free(current_search_space);
       }
     }
   }
@@ -610,7 +615,13 @@ void update_blocksize(const unsigned int blocksize, alloc_data_t *list_search_sp
   {
     alloc_data_t *current_search_space=td_list_entry(search_walker, alloc_data_t, list);
     /*@ assert \valid_read(current_search_space); */
-    current_search_space->end=(current_search_space->end+1-offset%blocksize)/blocksize*blocksize+offset%blocksize-1;
+    if(current_search_space->end + 1ULL < rem + (uint64_t)blocksize)
+    {
+      td_list_del(search_walker);
+      free(current_search_space);
+      continue;
+    }
+    current_search_space->end=((current_search_space->end+1ULL-rem)/blocksize)*blocksize+rem-1ULL;
     if(current_search_space->start>=current_search_space->end)
     {
       /* block too small - delete it */
@@ -653,6 +664,80 @@ static void file_block_free(alloc_list_t *list_allocation)
   @ requires \separated(file_recovery, params, file_recovery->handle);
   @ decreases 0;
   @*/
+#ifndef DISABLED_FOR_FRAMAC
+static int ph_ext_matches_token(const char *ext, const char *fam_ext, const char *tok)
+{
+  if(tok == NULL || tok[0] == '\0')
+    return 0;
+  if(ext != NULL && strcasecmp(ext, tok) == 0)
+    return 1;
+  if(ext != NULL)
+  {
+    if((strcasecmp(tok, "jpg") == 0 || strcasecmp(tok, "jpeg") == 0) &&
+       (strcasecmp(ext, "jpg") == 0 || strcasecmp(ext, "jpeg") == 0))
+      return 1;
+    if((strcasecmp(tok, "tif") == 0 || strcasecmp(tok, "tiff") == 0) &&
+       (strcasecmp(ext, "tif") == 0 || strcasecmp(ext, "tiff") == 0))
+      return 1;
+    if((strcasecmp(tok, "heic") == 0 || strcasecmp(tok, "heif") == 0) &&
+       (strcasecmp(ext, "heic") == 0 || strcasecmp(ext, "heif") == 0))
+      return 1;
+    if((strcasecmp(tok, "aif") == 0 || strcasecmp(tok, "aiff") == 0) &&
+       (strcasecmp(ext, "aif") == 0 || strcasecmp(ext, "aiff") == 0))
+      return 1;
+    if((strcasecmp(tok, "qcow") == 0 || strcasecmp(tok, "qcow2") == 0) &&
+       (strcasecmp(ext, "cow") == 0 || strcasecmp(ext, "qcow") == 0 || strcasecmp(ext, "qcow2") == 0))
+      return 1;
+  }
+  /* If user explicitly asked for an umbrella family name (e.g. --only mov,dng), allow that family */
+  if(fam_ext != NULL && strcasecmp(fam_ext, tok) == 0 && strcasecmp(tok, "jxl") != 0)
+    return 1;
+  return 0;
+}
+
+static int ph_file_matches_ext_filter(const file_recovery_t *file_recovery, const char *spec)
+{
+  const char *base;
+  const char *dot;
+  const char *actual_ext = NULL;
+  const char *fam_ext = (file_recovery->file_stat != NULL && file_recovery->file_stat->file_hint != NULL)
+      ? file_recovery->file_stat->file_hint->extension : NULL;
+  const char *p = spec;
+
+  if(spec == NULL || spec[0] == '\0')
+    return 1;
+  base = strrchr(file_recovery->filename, '/');
+  base = (base != NULL) ? (base + 1) : file_recovery->filename;
+  dot = strrchr(base, '.');
+  if(dot != NULL && dot[1] != '\0')
+    actual_ext = dot + 1;
+  else if(file_recovery->extension != NULL && file_recovery->extension[0] != '\0')
+    actual_ext = file_recovery->extension;
+  else
+    actual_ext = fam_ext;
+
+  while(*p != '\0')
+  {
+    char tok[32];
+    size_t n = 0;
+    while(*p == ' ' || *p == '\t' || *p == ',')
+      p++;
+    if(*p == '.')
+      p++;
+    while(*p != '\0' && *p != ',' && *p != ' ' && *p != '\t')
+    {
+      if(n + 1 < sizeof(tok))
+        tok[n++] = *p;
+      p++;
+    }
+    tok[n] = '\0';
+    if(n > 0 && ph_ext_matches_token(actual_ext, fam_ext, tok))
+      return 1;
+  }
+  return 0;
+}
+#endif
+
 static void file_finish_aux(file_recovery_t *file_recovery, struct ph_param *params, const int paranoid)
 {
 #ifndef DISABLED_FOR_FRAMAC
@@ -672,18 +757,20 @@ static void file_finish_aux(file_recovery_t *file_recovery, struct ph_param *par
   if(file_recovery->file_size > params->disk->disk_real_size)
     file_recovery->file_size = params->disk->disk_real_size;
   if(file_recovery->file_stat!=NULL && file_recovery->file_size> 0 &&
-      file_recovery->file_size < file_recovery->min_filesize)
+      (file_recovery->file_size < file_recovery->min_filesize ||
+       (params->filter_min_size > 0 && file_recovery->file_size < params->filter_min_size) ||
+       (params->filter_max_size > 0 && file_recovery->file_size > params->filter_max_size)))
   { 
 #ifndef DISABLED_FOR_FRAMAC
-    log_info("%s File too small ( %llu < %llu), reject it\n",
+    log_info("%s File filtered by size (%llu bytes), reject it\n",
 	file_recovery->filename,
-	(long long unsigned) file_recovery->file_size,
-	(long long unsigned) file_recovery->min_filesize);
+	(long long unsigned) file_recovery->file_size);
 #endif
     file_recovery->file_size=0;
   }
   if(file_recovery->file_size==0)
   {
+    ph_report_stream_abort(params->report);
     if(paranoid==2)
       return ;
     fclose(file_recovery->handle);
@@ -712,6 +799,7 @@ static void file_finish_aux(file_recovery_t *file_recovery, struct ph_param *par
     file_recovery->handle=NULL;
     if(write_err != 0)
     {
+      ph_report_stream_abort(params->report);
       log_critical("Failed finalizing recovered file %s: %s\n", file_recovery->filename, strerror(write_err));
       unlink(file_recovery->filename);
       file_recovery->file_size = 0;
@@ -733,6 +821,13 @@ static void file_finish_aux(file_recovery_t *file_recovery, struct ph_param *par
     /*@ assert file_recovery->file_rename != \null; */
     /*@ assert \valid_function(file_recovery->file_rename); */
     file_recovery->file_rename(file_recovery);
+  }
+  if(params->filter_ext_spec != NULL && !ph_file_matches_ext_filter(file_recovery, params->filter_ext_spec))
+  {
+    ph_report_stream_abort(params->report);
+    unlink(file_recovery->filename);
+    file_recovery->filename[0] = '\0';
+    return;
   }
   {
     const int is_corrupted = (params->status==STATUS_EXT2_ON_SAVE_EVERYTHING ||
@@ -803,6 +898,7 @@ void file_recovery_aborted(file_recovery_t *file_recovery, struct ph_param *para
 {
   if(file_recovery->file_stat==NULL)
     return ;
+  ph_report_stream_abort(params->report);
   params->offset=file_recovery->location.start;
   if(file_recovery->handle)
   {
@@ -1250,47 +1346,69 @@ static void file_block_truncate_aux(const uint64_t start, const uint64_t end, al
   if(start >= end)
     return ;
 #ifndef DISABLED_FOR_FRAMAC
-  td_list_for_each(search_walker, &list_search_space->list)
+  /* Walk backwards from the tail so sequential whole-space carving inserts in O(1) instead of O(N) */
+  td_list_for_each_prev(search_walker, &list_search_space->list)
   {
-    alloc_data_t *tmp;
-    tmp=td_list_entry(search_walker, alloc_data_t, list);
-    /*@ assert \valid(tmp); */
-    if(tmp->start == end + 1 && tmp->file_stat==NULL)
-    {
-      tmp->start=start;
-      return;
-    }
+    alloc_data_t *tmp = td_list_entry(search_walker, alloc_data_t, list);
     if(tmp->end + 1 == start)
     {
-      tmp->end=end;
+      tmp->end = end;
+      if(tmp->list.next != &list_search_space->list)
+      {
+        alloc_data_t *next = td_list_entry(tmp->list.next, alloc_data_t, list);
+        if(next->start == tmp->end + 1 && next->file_stat == NULL)
+        {
+          tmp->end = next->end;
+          td_list_del(&next->list);
+          free(next);
+        }
+      }
       return;
     }
-    if(end < tmp->start)
+    if(tmp->end < start)
     {
-      alloc_data_t *new_sp;
-      new_sp=(alloc_data_t*)MALLOC(sizeof(*new_sp));
-      /*@ assert \valid(new_sp); */
-      new_sp->start=start;
-      new_sp->end=end;
-      new_sp->file_stat=NULL;
-      new_sp->data=1;
-      new_sp->list.prev=&new_sp->list;
-      new_sp->list.next=&new_sp->list;
-      td_list_add(&new_sp->list, tmp->list.prev);
+      /* Insert immediately after tmp (or coalesce into tmp->next) */
+      if(tmp->list.next != &list_search_space->list)
+      {
+        alloc_data_t *next = td_list_entry(tmp->list.next, alloc_data_t, list);
+        if(next->start == end + 1 && next->file_stat == NULL)
+        {
+          next->start = start;
+          return;
+        }
+      }
+      {
+        alloc_data_t *new_sp = (alloc_data_t *)MALLOC(sizeof(*new_sp));
+        new_sp->start = start;
+        new_sp->end = end;
+        new_sp->file_stat = NULL;
+        new_sp->data = 1;
+        new_sp->list.prev = &new_sp->list;
+        new_sp->list.next = &new_sp->list;
+        td_list_add(&new_sp->list, &tmp->list);
+        return;
+      }
+    }
+  }
+  /* Smaller than all existing entries: coalesce into head or insert at head */
+  if(!td_list_empty(&list_search_space->list))
+  {
+    alloc_data_t *first = td_list_first_entry(&list_search_space->list, alloc_data_t, list);
+    if(first->start == end + 1 && first->file_stat == NULL)
+    {
+      first->start = start;
       return;
     }
   }
   {
-    alloc_data_t *new_sp;
-    new_sp=(alloc_data_t*)MALLOC(sizeof(*new_sp));
-    /*@ assert \valid(new_sp); */
-    new_sp->start=start;
-    new_sp->end=end;
-    new_sp->file_stat=NULL;
-    new_sp->data=1;
-    new_sp->list.prev=&new_sp->list;
-    new_sp->list.next=&new_sp->list;
-    td_list_add_tail(&new_sp->list, &list_search_space->list);
+    alloc_data_t *new_sp = (alloc_data_t *)MALLOC(sizeof(*new_sp));
+    new_sp->start = start;
+    new_sp->end = end;
+    new_sp->file_stat = NULL;
+    new_sp->data = 1;
+    new_sp->list.prev = &new_sp->list;
+    new_sp->list.next = &new_sp->list;
+    td_list_add(&new_sp->list, &list_search_space->list);
   }
 #endif
 }
@@ -1306,43 +1424,54 @@ static void file_block_truncate_zero_aux(const uint64_t start, const uint64_t en
   if(start >= end)
     return ;
 #ifndef DISABLED_FOR_FRAMAC
-  td_list_for_each(search_walker, &list_search_space->list)
+  /* Walk backwards from the tail for O(1) insertion on rejected candidates */
+  td_list_for_each_prev(search_walker, &list_search_space->list)
   {
-    alloc_data_t *tmp;
-    tmp=td_list_entry(search_walker, alloc_data_t, list);
-    /*@ assert \valid(tmp); */
-    if(tmp->start == end + 1 && tmp->file_stat==NULL)
+    alloc_data_t *tmp = td_list_entry(search_walker, alloc_data_t, list);
+    if(tmp->end < start)
     {
-      tmp->start=start;
-      tmp->file_stat=file_stat;
-      return;
+      if(tmp->list.next != &list_search_space->list)
+      {
+        alloc_data_t *next = td_list_entry(tmp->list.next, alloc_data_t, list);
+        if(next->start == end + 1 && next->file_stat == NULL)
+        {
+          next->start = start;
+          next->file_stat = file_stat;
+          return;
+        }
+      }
+      {
+        alloc_data_t *new_sp = (alloc_data_t *)MALLOC(sizeof(*new_sp));
+        new_sp->start = start;
+        new_sp->end = end;
+        new_sp->file_stat = file_stat;
+        new_sp->data = 1;
+        new_sp->list.prev = &new_sp->list;
+        new_sp->list.next = &new_sp->list;
+        td_list_add(&new_sp->list, &tmp->list);
+        return;
+      }
     }
-    if(end < tmp->start)
+  }
+  if(!td_list_empty(&list_search_space->list))
+  {
+    alloc_data_t *first = td_list_first_entry(&list_search_space->list, alloc_data_t, list);
+    if(first->start == end + 1 && first->file_stat == NULL)
     {
-      alloc_data_t *new_sp;
-      new_sp=(alloc_data_t*)MALLOC(sizeof(*new_sp));
-      /*@ assert \valid(new_sp); */
-      new_sp->start=start;
-      new_sp->end=end;
-      new_sp->file_stat=file_stat;
-      new_sp->data=1;
-      new_sp->list.prev=&new_sp->list;
-      new_sp->list.next=&new_sp->list;
-      td_list_add(&new_sp->list, tmp->list.prev);
+      first->start = start;
+      first->file_stat = file_stat;
       return;
     }
   }
   {
-    alloc_data_t *new_sp;
-    new_sp=(alloc_data_t*)MALLOC(sizeof(*new_sp));
-    /*@ assert \valid(new_sp); */
-    new_sp->start=start;
-    new_sp->end=end;
-    new_sp->file_stat=file_stat;
-    new_sp->data=1;
-    new_sp->list.prev=&new_sp->list;
-    new_sp->list.next=&new_sp->list;
-    td_list_add_tail(&new_sp->list, &list_search_space->list);
+    alloc_data_t *new_sp = (alloc_data_t *)MALLOC(sizeof(*new_sp));
+    new_sp->start = start;
+    new_sp->end = end;
+    new_sp->file_stat = file_stat;
+    new_sp->data = 1;
+    new_sp->list.prev = &new_sp->list;
+    new_sp->list.next = &new_sp->list;
+    td_list_add(&new_sp->list, &list_search_space->list);
   }
 #endif
 }

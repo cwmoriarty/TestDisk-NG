@@ -77,7 +77,7 @@ static int is_valid_checksum_format(const struct tar_posix_header *h)
     @*/
   for(i = 0; i < 6; i++)
   {
-    if(h->chksum[i] >= '0' || h->chksum[i] <= '7')
+    if(h->chksum[i] >= '0' && h->chksum[i] <= '7')
     {
       space_allowed = 0;
       continue;
@@ -92,7 +92,7 @@ static int is_valid_checksum_format(const struct tar_posix_header *h)
   }
   if(h->chksum[6] == 0 || h->chksum[7] == ' ')
     return 1;
-  if((h->chksum[6] >= '0' || h->chksum[6] <= '7') && h->chksum[7] == ' ')
+  if((h->chksum[6] >= '0' && h->chksum[6] <= '7') && (h->chksum[7] == ' ' || h->chksum[7] == 0))
     return 1;
   return 0;
 }
@@ -120,6 +120,37 @@ static int header_check_tar(const unsigned char *buffer, const unsigned int buff
   const struct tar_posix_header *h = (const struct tar_posix_header *)buffer;
   if(is_valid_tar_header(h) == 0)
     return 0;
+  /* Verify actual 512-byte POSIX/GNU tar header checksum when present */
+  if(buffer_size >= 512U)
+  {
+    unsigned int stored = 0;
+    int has_digit = 0;
+    unsigned int i;
+    for(i = 0; i < 8U; i++)
+    {
+      const unsigned char c = (unsigned char)h->chksum[i];
+      if(c >= '0' && c <= '7')
+      {
+        stored = (stored << 3) | (unsigned int)(c - '0');
+        has_digit = 1;
+      }
+      else if(has_digit && (c == '\0' || c == ' '))
+        break;
+    }
+    if(has_digit)
+    {
+      unsigned int usum = 0;
+      int ssum = 0;
+      for(i = 0; i < 512U; i++)
+      {
+        const unsigned char b = (i >= 148U && i < 156U) ? (unsigned char)' ' : buffer[i];
+        usum += (unsigned int)b;
+        ssum += (int)(signed char)b;
+      }
+      if(stored != usum && (int)stored != ssum)
+        return 0;
+    }
+  }
   /*@ assert \valid_read(file_recovery); */
   if(file_recovery->file_stat != NULL && file_recovery->file_stat->file_hint == &file_hint_tar)
   {

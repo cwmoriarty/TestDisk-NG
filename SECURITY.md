@@ -6,8 +6,8 @@ Security and safety fixes are applied to the latest `v7.x-ng` release on the `ma
 
 | Version | Supported |
 | ------- | --------- |
-| `7.13.x-ng` (latest) | Yes |
-| `< 7.13.0-ng` | Upgrade to latest |
+| `7.14.x-ng` (latest) | Yes |
+| `< 7.14.0-ng` | Upgrade to latest |
 
 ## Safety & Defensive Design
 
