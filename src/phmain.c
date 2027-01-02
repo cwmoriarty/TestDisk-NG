@@ -93,6 +93,7 @@
 #include "json_out.h"
 #include "guardrails.h"
 #include "partauto.h"
+#include "mp4_repair.h"
 
 volatile sig_atomic_t need_to_stop=0;
 extern file_enable_t array_file_enable[];
@@ -374,12 +375,16 @@ static void display_help(void)
 {
   printf("\nUsage: photorec-ng [--log] [--debug] [-o recup_dir] [--only exts|preset]\n"\
       "                   [--min-size N] [--max-size N] [--dry-run]\n"\
-      "                   [--dedup] [--organize] [--no-report] [--mapfile file.map]\n"\
+      "                   [--dedup] [--organize] [--no-report] [--open] [--mapfile file.map]\n"\
+      "                   [--wizard] [--progress-json]\n"\
       "                   [--case-id ID] [--examiner NAME] [--notes TEXT]\n"\
       "                   [--list] [--list-formats] [--doctor] [--json] [file.dd|file.e01|device]\n"\
+      "       photorec-ng --repair-video <corrupt.mp4> --reference <good.mp4> -o <fixed.mp4> [--json]\n"\
       "       photorec-ng --version\n" \
       "\n" \
-      "-o, --output <dir>    : destination directory prefix (alias for /d)\n" \
+      "-o, --output <path>   : destination directory prefix (or output file for --repair-video)\n" \
+      "--repair-video <file> : reconstruct missing moov atom in an unfinalized MP4/MOV\n" \
+      "--reference <file>    : working MP4/MOV from the same camera/profile (for --repair-video)\n" \
       "--only <list>         : carve only listed extensions or presets (photos,raw,videos,audio,docs,archives)\n" \
       "--list-formats        : list all supported file families, presets, and aliases\n" \
       "--min-size <N[K|M|G]> : skip recovered files smaller than N bytes\n" \
@@ -388,6 +393,9 @@ static void display_help(void)
       "--dedup               : remove exact SHA-256 duplicate files during recovery\n" \
       "--organize            : sort recovered files into category and YYYY-MM folders\n" \
       "--no-report           : skip SHA-256 hashing and HTML/JSON dossier generation\n" \
+      "--open                : open recovery_report.html in the default browser when finished\n" \
+      "--wizard              : launch the guided 4-step TUI recovery wizard\n" \
+      "--progress-json       : stream NDJSON progress updates to stderr during recovery\n" \
       "--mapfile <path>      : skip unrescued/bad ranges from a GNU ddrescue mapfile\n" \
       "--allow-same-device   : allow non-interactive output on the same physical disk as source\n" \
       "--case-id <id>        : case identifier embedded in the recovery report\n" \
@@ -446,6 +454,9 @@ int main( int argc, char **argv )
   int end_of_opts=0;
   int syntax_err=0;
   const char *only_spec=NULL;
+  const char *repair_corrupt=NULL;
+  const char *repair_ref=NULL;
+  const char *raw_output_arg=NULL;
   int only_subfilter=0;
   int testdisk_mode=TESTDISK_O_RDONLY|TESTDISK_O_READAHEAD_32K;
   list_disk_t *element_disk;
@@ -468,6 +479,9 @@ int main( int argc, char **argv )
     .no_report=0,
     .allow_same_device=0,
     .dry_run=0,
+    .open_report=0,
+    .progress_json=0,
+    .wizard=0,
     .verbose=0,
     .json_output=0,
     .min_size=0,
@@ -605,6 +619,7 @@ int main( int argc, char **argv )
       }
       {
         const size_t len=strlen(argv[i+1]);
+        raw_output_arg=argv[i+1];
         free(params.recup_dir);
         params.recup_dir=NULL;
         if(len>0 && (argv[i+1][len-1]=='\\' || argv[i+1][len-1]=='/'))
@@ -654,6 +669,29 @@ int main( int argc, char **argv )
       free(params.recup_dir);
       return 0;
     }
+    else if((strcmp(argv[i],"--repair-video")==0) || (strcmp(argv[i],"-repair-video")==0) || (strcmp(argv[i],"/repair-video")==0))
+    {
+      if(i+1>=argc)
+      {
+        fprintf(stderr, "Missing corrupt video path for %s\n", argv[i]);
+        delete_list_disk(list_disk);
+        free(params.recup_dir);
+        return 1;
+      }
+      repair_corrupt=argv[++i];
+    }
+    else if((strcmp(argv[i],"--reference")==0) || (strcmp(argv[i],"--ref")==0) ||
+            (strcmp(argv[i],"-reference")==0) || (strcmp(argv[i],"/reference")==0))
+    {
+      if(i+1>=argc)
+      {
+        fprintf(stderr, "Missing reference video path for %s\n", argv[i]);
+        delete_list_disk(list_disk);
+        free(params.recup_dir);
+        return 1;
+      }
+      repair_ref=argv[++i];
+    }
     else if((strcmp(argv[i],"--doctor")==0) || (strcmp(argv[i],"-doctor")==0) || (strcmp(argv[i],"/doctor")==0))
     {
       do_doctor=1;
@@ -670,6 +708,12 @@ int main( int argc, char **argv )
       options.no_report=1;
     else if((strcmp(argv[i],"--dry-run")==0) || (strcmp(argv[i],"/dry-run")==0) || (strcmp(argv[i],"-dry-run")==0))
       options.dry_run=1;
+    else if((strcmp(argv[i],"--open")==0) || (strcmp(argv[i],"/open")==0) || (strcmp(argv[i],"-open")==0))
+      options.open_report=1;
+    else if((strcmp(argv[i],"--progress-json")==0) || (strcmp(argv[i],"/progress-json")==0) || (strcmp(argv[i],"-progress-json")==0))
+      options.progress_json=1;
+    else if((strcmp(argv[i],"--wizard")==0) || (strcmp(argv[i],"/wizard")==0) || (strcmp(argv[i],"-wizard")==0))
+      options.wizard=1;
     else if((strcmp(argv[i],"--list-formats")==0) || (strcmp(argv[i],"/list-formats")==0) || (strcmp(argv[i],"-list-formats")==0))
       do_list_formats=1;
     else if((strcmp(argv[i],"--allow-same-device")==0) || (strcmp(argv[i],"/allow-same-device")==0) || (strcmp(argv[i],"-allow-same-device")==0))
@@ -827,6 +871,21 @@ int main( int argc, char **argv )
 #endif
   }
 #ifndef DISABLED_FOR_FRAMAC
+  if(repair_corrupt != NULL || repair_ref != NULL)
+  {
+    int rc;
+    if(repair_corrupt == NULL || repair_ref == NULL || raw_output_arg == NULL)
+    {
+      fprintf(stderr, "Usage: photorec-ng --repair-video <corrupt.mp4> --reference <good.mp4> -o <fixed.mp4> [--json]\n");
+      delete_list_disk(list_disk);
+      free(params.recup_dir);
+      return 1;
+    }
+    rc = ph_repair_mp4_video(repair_corrupt, repair_ref, raw_output_arg, options.json_output, NULL);
+    delete_list_disk(list_disk);
+    free(params.recup_dir);
+    return rc;
+  }
   if(do_list_formats!=0)
   {
     ph_print_formats(options.list_file_format, options.json_output);

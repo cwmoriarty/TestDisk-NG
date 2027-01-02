@@ -1182,7 +1182,7 @@ if subprocess.run(["which", "node"], stdout=subprocess.DEVNULL, stderr=subproces
 # 10g. CLI consistency: -V, fidentify nonexistent file exit 1, photorec-ng --list partitions
 for b in (TD, PR, FI):
     v_out = subprocess.check_output([b, "-V"], text=True)
-    assert "7.14.0" in v_out, f"-V failed on {b}: {v_out}"
+    assert "7.15.0" in v_out, f"-V failed on {b}: {v_out}"
 p_fi_miss = subprocess.run([FI, os.path.join(TMP, "definitely_does_not_exist_999.bin")],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 assert p_fi_miss.returncode == 1 and "cannot access" in p_fi_miss.stderr, f"fidentify missing file didn't fail: {p_fi_miss}"
@@ -1452,6 +1452,253 @@ for flag, fname, exp_fmt in (("+mp4", "a.mp4", "mp4"), ("+HEIC", "b.heic", "heic
     assert fi_al["files"][0]["format"] == exp_fmt, f"fidentify {flag} failed on {fname}: {fi_al}"
 
 print("  PASS (v7.14.0-ng: carvers, --only sub-ext, --min/max-size, --dry-run, --list-formats, --inspect, --undo --dry-run, --sector-size, fidentify +alias, dossier UI)")
+
+# ========================================================================
+print("[Reg 12/12] v7.15.0-ng built-in ext4/NTFS, --repair-video, RAW thumbs, --image, encryption, --progress-json...", flush=True)
+
+# 12a. RAW thumbnail extraction verified on v714_img (.raf with embedded JPEG)
+raf_ent = by_ext14["raf"][0]
+assert raf_ent.get("thumb", "").startswith("thumbs/") and raf_ent["thumb"].endswith(".jpg"), f"Missing RAF thumb: {raf_ent}"
+thumb_disk = os.path.join(rec_v714 + ".1", raf_ent["thumb"])
+assert os.path.isfile(thumb_disk), f"Thumb file missing on disk: {thumb_disk}"
+thumb_bytes = open(thumb_disk, "rb").read()
+assert thumb_bytes[:3] == b"\xff\xd8\xff" and thumb_bytes[-2:] == b"\xff\xd9", "Extracted RAW thumb is not a valid JPEG"
+assert "thumb-badge" in html14 and "!!f.thumb" in html14, "Dossier HTML missing RAW thumbnail preview support"
+
+# 12b. photorec-ng --progress-json NDJSON output on stderr
+p_prog = subprocess.run(
+    [PR, "--json", "--progress-json", "--no-report", "-o", os.path.join(TMP, "rec_prog15"),
+     "/cmd", v714_img, "partition_none,search"],
+    capture_output=True, text=True, check=True,
+)
+ndjson_lines = [json.loads(ln) for ln in p_prog.stderr.splitlines() if ln.strip().startswith("{")]
+assert any(ev.get("event") == "done" and ev.get("tool") == "photorec-ng" for ev in ndjson_lines), f"Missing --progress-json done event: {p_prog.stderr}"
+
+# 12c. testdisk-ng --image + GNU ddrescue mapfile + same-file refusal + photorec-ng --mapfile handoff
+img_dst = os.path.join(TMP, "cloned15.img")
+img_map = os.path.join(TMP, "cloned15.map")
+p_img = subprocess.run(
+    [TD, "--allow-same-device", "--image", v714_img, img_dst, "--mapfile", img_map, "--json", "--progress-json"],
+    capture_output=True, text=True, check=True,
+)
+j_img = json.loads(p_img.stdout)
+assert j_img["ok"] is True and j_img["rescued_bytes"] == os.path.getsize(v714_img) and j_img["bad_bytes"] == 0, j_img
+assert hashlib.sha256(open(img_dst, "rb").read()).hexdigest() == hashlib.sha256(open(v714_img, "rb").read()).hexdigest()
+assert os.path.isfile(img_map) and "0x00000000" in open(img_map).read()
+p_img_prog = [json.loads(ln) for ln in p_img.stderr.splitlines() if ln.strip().startswith("{")]
+assert any(ev.get("event") == "done" and ev.get("command") == "image" for ev in p_img_prog), p_img.stderr
+# Same-file refusal
+p_same = subprocess.run([TD, "--image", v714_img, v714_img, "--json"], capture_output=True, text=True)
+assert p_same.returncode != 0 and json.loads(p_same.stdout)["ok"] is False
+# Feed generated mapfile into photorec-ng --mapfile
+j_mp = json.loads(subprocess.check_output(
+    [PR, "--json", "--no-report", "--mapfile", img_map, "-o", os.path.join(TMP, "rec_mp15"),
+     "/cmd", img_dst, "partition_none,search"], text=True
+))
+assert j_mp["files_recovered"] >= 5, j_mp
+
+# 12d. Encrypted volume detection (LUKS1 & BitLocker) in testdisk-ng --list --json
+luks_img = os.path.join(TMP, "luks15.dd")
+with open(luks_img, "wb") as f:
+    buf = bytearray(65536)
+    buf[0:6] = b"LUKS\xba\xbe"
+    struct.pack_into(">H", buf, 6, 1)
+    f.write(buf)
+j_luks = json.loads(subprocess.check_output([TD, "--list", "--json", luks_img], text=True))
+assert j_luks["disks"][0]["encrypted"] is True and j_luks["disks"][0]["encryption_type"] == "luks", j_luks
+assert "cryptsetup open --readonly" in (j_luks["disks"][0]["unlock_command"] or ""), j_luks
+
+bde_img = os.path.join(TMP, "bitlocker15.dd")
+with open(bde_img, "wb") as f:
+    buf = bytearray(65536)
+    buf[0:3] = b"\xeb\x58\x90"
+    buf[3:11] = b"-FVE-FS-"
+    buf[510:512] = b"\x55\xaa"
+    f.write(buf)
+j_bde = json.loads(subprocess.check_output([TD, "--list", "--json", bde_img], text=True))
+assert j_bde["disks"][0]["encrypted"] is True and j_bde["disks"][0]["encryption_type"] == "bitlocker", j_bde
+assert "dislocker" in (j_bde["disks"][0]["unlock_command"] or ""), j_bde
+
+# 12e. Built-in ext4_builtin & ntfs_builtin read-only browsers (synthetic spec-accurate images)
+ext4_img = os.path.join(TMP, "builtin_ext4.img")
+ext4_payload = b"TestDisk-NG built-in ext4 extent tree verification payload!\n" * 40
+with open(ext4_img, "wb") as f:
+    bs = 4096
+    img = bytearray(128 * bs)
+    # Superblock at 1024
+    sb = 1024
+    struct.pack_into("<I", img, sb + 0x00, 64)       # s_inodes_count
+    struct.pack_into("<I", img, sb + 0x04, 128)      # s_blocks_count_lo
+    struct.pack_into("<I", img, sb + 0x14, 0)        # s_first_data_block
+    struct.pack_into("<I", img, sb + 0x18, 2)        # s_log_block_size (4096)
+    struct.pack_into("<I", img, sb + 0x20, 128)      # s_blocks_per_group
+    struct.pack_into("<I", img, sb + 0x28, 64)       # s_inodes_per_group
+    struct.pack_into("<H", img, sb + 0x38, 0xEF53)   # s_magic
+    struct.pack_into("<I", img, sb + 0x4C, 1)        # s_rev_level = DYNAMIC
+    struct.pack_into("<H", img, sb + 0x58, 256)      # s_inode_size = 256
+    struct.pack_into("<I", img, sb + 0x60, 0x0042)   # s_feature_incompat = FILETYPE | EXTENTS
+    img[sb + 0x78:sb + 0x80] = b"EXT4TEST"
+    # Block group descriptor table at block 1 (offset 4096)
+    bg = 1 * bs
+    struct.pack_into("<I", img, bg + 0x08, 4)        # bg_inode_table_lo = block 4
+    # Inode table starts at block 4 (offset 16384), 256B per inode
+    # Inode 2 = root dir (offset 16384 + 1*256), points to data block 10 via extent tree
+    ino2 = 4 * bs + 1 * 256
+    struct.pack_into("<H", img, ino2 + 0x00, 0x41ED) # S_IFDIR | 0755
+    struct.pack_into("<I", img, ino2 + 0x04, bs)     # i_size_lo
+    struct.pack_into("<I", img, ino2 + 0x20, 0x80000)# EXT4_EXTENTS_FL
+    # Extent header + 1 extent -> block 10, len 1
+    struct.pack_into("<HHHHIIHHI", img, ino2 + 0x28, 0xF30A, 1, 4, 0, 0, 0, 1, 0, 10)
+    # Inode 12 = regular file hello.txt (offset 16384 + 11*256), points to block 11 via extent tree
+    ino12 = 4 * bs + 11 * 256
+    struct.pack_into("<H", img, ino12 + 0x00, 0x81A4) # S_IFREG | 0644
+    struct.pack_into("<I", img, ino12 + 0x04, len(ext4_payload))
+    struct.pack_into("<I", img, ino12 + 0x20, 0x80000)
+    struct.pack_into("<HHHHIIHHI", img, ino12 + 0x28, 0xF30A, 1, 4, 0, 0, 0, 1, 0, 11)
+    # Root dir block 10: ".", "..", "hello.txt"
+    d = 10 * bs
+    struct.pack_into("<IHBB", img, d, 2, 12, 1, 2); img[d+8:d+9] = b"."
+    struct.pack_into("<IHBB", img, d + 12, 2, 12, 2, 2); img[d+20:d+22] = b".."
+    struct.pack_into("<IHBB", img, d + 24, 12, bs - 24, 9, 1); img[d+32:d+41] = b"hello.txt"
+    # File data block 11
+    img[11 * bs:11 * bs + len(ext4_payload)] = ext4_payload
+    f.write(img)
+
+ext4_out = os.path.join(TMP, "ext4_copy")
+os.makedirs(ext4_out, exist_ok=True)
+subprocess.run(
+    [TD, "/cmd", ext4_img, "partition_none,advanced,list,filecopy,quit,quit"],
+    cwd=ext4_out, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+assert os.path.isfile(os.path.join(ext4_out, "hello.txt")), f"ext4_builtin failed to copy hello.txt: {os.listdir(ext4_out)}"
+assert open(os.path.join(ext4_out, "hello.txt"), "rb").read() == ext4_payload
+
+# 12f. Built-in ntfs_builtin read-only browser (synthetic MFT + USA fixup + resident $DATA)
+ntfs_img = os.path.join(TMP, "builtin_ntfs.img")
+ntfs_payload = b"TestDisk-NG built-in NTFS MFT + USA fixup verification!\n"
+with open(ntfs_img, "wb") as f:
+    img = bytearray(256 * 512)
+    # NTFS boot sector
+    img[0:3] = b"\xeb\x52\x90"
+    img[3:11] = b"NTFS    "
+    struct.pack_into("<H", img, 0x0B, 512)   # bytes per sector
+    img[0x0D] = 8                             # sectors per cluster (4096 B)
+    struct.pack_into("<Q", img, 0x28, 255)    # total sectors
+    struct.pack_into("<Q", img, 0x30, 4)      # MFT start cluster = 4 (offset 16384)
+    struct.pack_into("<Q", img, 0x38, 16)     # MFTMirr cluster
+    img[0x40] = 0xF6                          # -10 => 1024 B MFT record
+    img[0x44] = 1                             # 1 cluster per INDX block
+    img[510:512] = b"\x55\xaa"
+
+    def make_mft_rec(rec_num, flags, attrs_bytes):
+        rec = bytearray(1024)
+        rec[0:4] = b"FILE"
+        struct.pack_into("<H", rec, 4, 48)     # usa_ofs
+        struct.pack_into("<H", rec, 6, 3)      # usa_count (1 seq + 2 sectors)
+        struct.pack_into("<H", rec, 16, 1)     # sequence_number
+        struct.pack_into("<H", rec, 18, 1)     # link_count
+        struct.pack_into("<H", rec, 20, 56)    # attrs_offset
+        struct.pack_into("<H", rec, 22, flags) # 1=in-use, 3=in-use+dir
+        end_pos = 56 + len(attrs_bytes) + 4
+        struct.pack_into("<I", rec, 24, end_pos)
+        struct.pack_into("<I", rec, 28, 1024)
+        struct.pack_into("<I", rec, 44, rec_num)
+        # USA sequence = 0x0007
+        struct.pack_into("<H", rec, 48, 0x0007)
+        rec[56:56 + len(attrs_bytes)] = attrs_bytes
+        struct.pack_into("<I", rec, 56 + len(attrs_bytes), 0xFFFFFFFF)
+        # Apply USA fixup at 510 and 1022
+        rec[50:52] = rec[510:512]; struct.pack_into("<H", rec, 510, 0x0007)
+        rec[52:54] = rec[1022:1024]; struct.pack_into("<H", rec, 1022, 0x0007)
+        return bytes(rec)
+
+    def make_res_attr(atype, val, name=b""):
+        nlen = len(name) // 2
+        val_off = (24 + len(name) + 7) & ~7
+        total = (val_off + len(val) + 7) & ~7
+        a = bytearray(total)
+        struct.pack_into("<IIBBHHHHIHBB", a, 0, atype, total, 0, nlen, 24 if nlen else 0, 0, 0, len(val), val_off, 0, 0, 0)
+        # Fix exact header layout: type(0), len(4), non_res(8), name_len(9), name_off(10), flags(12), id(14), val_len(16), val_off(20)
+        a = bytearray(total)
+        struct.pack_into("<IIBBHHHIH", a, 0, atype, total, 0, nlen, 24 if nlen else 0, 0, 0, len(val), val_off)
+        if name:
+            a[24:24 + len(name)] = name
+        a[val_off:val_off + len(val)] = val
+        return bytes(a)
+
+    # Record 0 ($MFT): non-resident $DATA covering clusters 4..11 (32 KiB)
+    nr = bytearray(72)
+    struct.pack_into("<IIBBHHH", nr, 0, 0x80, 72, 1, 0, 0, 0, 0)
+    struct.pack_into("<QQHHQQQ", nr, 16, 0, 7, 64, 0, 32768, 32768, 32768)
+    nr[64:68] = bytes([0x11, 0x08, 0x04, 0x00])  # run: len=8 clusters at LCN 4
+    img[16384:16384 + 1024] = make_mft_rec(0, 1, bytes(nr))
+
+    # Record 5 (root dir): $INDEX_ROOT (0x90) named "$I30" containing entry for Record 16 "ntfs_ok.txt"
+    fn_name = "ntfs_ok.txt".encode("utf-16le")
+    fn_body = bytearray(66 + len(fn_name))
+    struct.pack_into("<Q", fn_body, 0, 5)                   # parent = 5
+    struct.pack_into("<Q", fn_body, 48, len(ntfs_payload))  # data_size
+    fn_body[64] = len("ntfs_ok.txt")
+    fn_body[65] = 1                                         # Win32 namespace
+    fn_body[66:] = fn_name
+    ie_len = (16 + len(fn_body) + 7) & ~7
+    ie = bytearray(ie_len)
+    struct.pack_into("<QHHBB", ie, 0, 16 | (1 << 48), ie_len, len(fn_body), 0, 0)
+    ie[16:16 + len(fn_body)] = fn_body
+    end_ie = bytearray(16)
+    struct.pack_into("<QHHBB", end_ie, 0, 0, 16, 0, 2, 0)   # INDEX_ENTRY_END
+    entries_blob = bytes(ie) + bytes(end_ie)
+    idx_root = bytearray(32 + len(entries_blob))
+    struct.pack_into("<IIII", idx_root, 0, 0x30, 1, 4096, 1)
+    struct.pack_into("<IIIB", idx_root, 16, 16, 16 + len(entries_blob), 16 + len(entries_blob), 0)
+    idx_root[32:] = entries_blob
+    img[16384 + 5 * 1024:16384 + 6 * 1024] = make_mft_rec(5, 3, make_res_attr(0x90, bytes(idx_root), "$I30".encode("utf-16le")))
+
+    # Record 16 ("ntfs_ok.txt"): $FILE_NAME + resident $DATA
+    rec16_attrs = make_res_attr(0x30, bytes(fn_body)) + make_res_attr(0x80, ntfs_payload)
+    img[16384 + 16 * 1024:16384 + 17 * 1024] = make_mft_rec(16, 1, rec16_attrs)
+    f.write(img)
+
+ntfs_out = os.path.join(TMP, "ntfs_copy")
+os.makedirs(ntfs_out, exist_ok=True)
+subprocess.run(
+    [TD, "/cmd", ntfs_img, "partition_none,advanced,list,filecopy,quit,quit"],
+    cwd=ntfs_out, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+assert os.path.isfile(os.path.join(ntfs_out, "ntfs_ok.txt")), f"ntfs_builtin failed to copy ntfs_ok.txt: {os.listdir(ntfs_out)}"
+assert open(os.path.join(ntfs_out, "ntfs_ok.txt"), "rb").read() == ntfs_payload
+
+# 12g. photorec-ng --repair-video (real ffmpeg H.264 & H.265 clips when ffmpeg is installed)
+import shutil
+if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+    def strip_moov_box(src_p, dst_p):
+        raw = open(src_p, "rb").read()
+        out_b = bytearray(); p = 0
+        while p + 8 <= len(raw):
+            sz, tg = struct.unpack(">I4s", raw[p:p+8])
+            if sz == 0: sz = len(raw) - p
+            elif sz == 1: sz = struct.unpack(">Q", raw[p+8:p+16])[0]
+            if tg != b"moov": out_b.extend(raw[p:p+sz])
+            p += sz
+        open(dst_p, "wb").write(out_b)
+
+    ref_v = os.path.join(TMP, "vid_ref.mp4")
+    good_v = os.path.join(TMP, "vid_good.mp4")
+    bad_v = os.path.join(TMP, "vid_bad.mp4")
+    fix_v = os.path.join(TMP, "vid_fix.mp4")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=1:size=320x240:rate=30",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "0", ref_v], check=True)
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=2:size=320x240:rate=30",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "0", good_v], check=True)
+    strip_moov_box(good_v, bad_v)
+    j_rep = json.loads(subprocess.check_output(
+        [PR, "--repair-video", bad_v, "--reference", ref_v, "-o", fix_v, "--json"], text=True
+    ))
+    assert j_rep["ok"] is True and j_rep["video_frames"] == 60, j_rep
+    dec = subprocess.run(["ffmpeg", "-v", "error", "-i", fix_v, "-f", "null", "-"], capture_output=True, text=True)
+    assert dec.returncode == 0 and dec.stderr.strip() == "", f"Repaired MP4 decode errors: {dec.stderr}"
+
+print("  PASS (v7.15.0-ng: ext4_builtin, ntfs_builtin, --repair-video, RAW thumbs, --image, encryption, --progress-json)")
 PY
 
 # ========================================================================

@@ -258,7 +258,41 @@ static int ph_check_dest_free_space(const struct ph_param *params, const struct 
 #endif
 
 #include <signal.h>
+#ifdef HAVE_FCNTL_H
+#include <fcntl.h>
+#endif
 extern volatile sig_atomic_t need_to_stop;
+
+#ifndef DISABLED_FOR_FRAMAC
+static void ph_open_report_in_browser(const char *path)
+{
+  if(path == NULL || path[0] == '\0')
+    return;
+#if !defined(__MINGW32__) && !defined(_WIN32) && !defined(DJGPP) && defined(HAVE_UNISTD_H)
+  {
+    pid_t pid = fork();
+    if(pid == 0)
+    {
+      int devnull = open("/dev/null", O_RDWR);
+      if(devnull >= 0)
+      {
+        (void)dup2(devnull, STDIN_FILENO);
+        (void)dup2(devnull, STDOUT_FILENO);
+        (void)dup2(devnull, STDERR_FILENO);
+        if(devnull > 2)
+          close(devnull);
+      }
+#if defined(__APPLE__)
+      execlp("open", "open", path, (char *)NULL);
+#else
+      execlp("xdg-open", "xdg-open", path, (char *)NULL);
+#endif
+      _exit(127);
+    }
+  }
+#endif
+}
+#endif
 
 static int interface_cannot_create_file(void);
 
@@ -357,6 +391,14 @@ static void recovery_finished(const struct ph_param *params, const pstatus_t ind
   }
   wmove(stdscr,22,0);
   wclrtoeol(stdscr);
+  if((ind_stop == PSTATUS_OK || ind_stop == PSTATUS_STOP) &&
+     report_html != NULL && report_html[0] != '\0')
+  {
+    wattrset(stdscr, A_REVERSE);
+    waddstr(stdscr,"[ O: Open Dossier ]");
+    wattroff(stdscr, A_REVERSE);
+    waddstr(stdscr,"  ");
+  }
   wattrset(stdscr, A_REVERSE);
   waddstr(stdscr,"[ Quit ]");
   wattroff(stdscr, A_REVERSE);
@@ -366,6 +408,12 @@ static void recovery_finished(const struct ph_param *params, const pstatus_t ind
   {
     switch(wgetch(stdscr))
     {
+      case 'o':
+      case 'O':
+	if((ind_stop == PSTATUS_OK || ind_stop == PSTATUS_STOP) &&
+	   report_html != NULL && report_html[0] != '\0')
+	  ph_open_report_in_browser(report_html);
+	break;
       case ERR:
       case KEY_ENTER:
 #ifdef PADENTER
@@ -976,6 +1024,24 @@ int photorec(struct ph_param *params, const struct ph_options *options, alloc_da
               params->recup_dir, params->dir_num);
       params->exit_status = 1;
     }
+    else if(options->open_report && !options->dry_run)
+    {
+      ph_open_report_in_browser(ph_report_html_path(params->report));
+    }
+  }
+  if(options->progress_json)
+  {
+    const time_t end_t = time(NULL);
+    const long long elapsed = (end_t >= params->real_start_time) ? (long long)(end_t - params->real_start_time) : 0LL;
+    const uint64_t total_b = (params->partition != NULL) ? params->partition->part_size : 0ULL;
+    const double mb_s = (elapsed > 0 && total_b > 0) ? ((double)total_b / (1024.0 * 1024.0 * (double)elapsed)) : 0.0;
+    fprintf(stderr,
+            "{\"event\":\"done\",\"tool\":\"photorec-ng\",\"phase\":\"done\",\"pass\":%u,"
+            "\"bytes_done\":%llu,\"bytes_total\":%llu,\"pct\":100.00,\"mb_s\":%.2f,\"eta_sec\":0,"
+            "\"files\":%u,\"bad_sectors\":%llu}\n",
+            params->pass, (unsigned long long)total_b, (unsigned long long)total_b,
+            mb_s, params->file_nbr, (unsigned long long)params->io_bad_sectors);
+    fflush(stderr);
   }
 #endif
 #ifdef HAVE_NCURSES

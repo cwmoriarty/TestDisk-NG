@@ -48,6 +48,9 @@ struct ph_options
   int no_report;
   int allow_same_device;
   int dry_run;
+  int open_report;
+  int progress_json;
+  int wizard;
   int verbose;
   int json_output;
   uint64_t min_size;

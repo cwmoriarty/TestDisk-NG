@@ -52,6 +52,7 @@
 #include "intrf.h"
 #include "dir.h"
 #include "ext2_dir.h"
+#include "ext4_builtin.h"
 #include "ext2_inc.h"
 #include "log.h"
 #include "setdate.h"
@@ -423,13 +424,13 @@ dir_partition_t dir_partition_ext2_init(disk_t *disk_car, const partition_t *par
   dir_data->private_dir_data=ls;
   return DIR_PART_OK;
 #else
-  return DIR_PART_ENOSYS;
+  return dir_partition_ext4_builtin_init(disk_car, partition, dir_data, verbose);
 #endif
 }
 
 const char*td_ext2fs_version(void)
 {
-  const char *ext2fs_version="none";
+  const char *ext2fs_version="built-in";
 #if defined(HAVE_LIBEXT2FS)
   ext2fs_get_library_version(&ext2fs_version,NULL);
 #endif

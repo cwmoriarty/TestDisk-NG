@@ -84,6 +84,7 @@
 #include "rollback.h"
 #include "json_out.h"
 #include "guardrails.h"
+#include "disk_image.h"
 
 #ifdef HAVE_SIGACTION
 volatile sig_atomic_t need_to_stop=0;
@@ -136,6 +137,8 @@ static int is_testdisk_slash_flag(const char *arg)
           strcmp(arg, "/dry-run") == 0 || strcmp(arg, "/sector-size") == 0 ||
           strcmp(arg, "/yes") == 0 || strcmp(arg, "/noconfirm") == 0 ||
           strcmp(arg, "/allow-same-device") == 0 ||
+          strcmp(arg, "/image") == 0 || strcmp(arg, "/mapfile") == 0 ||
+          strcmp(arg, "/progress-json") == 0 ||
           strcmp(arg, "/auto-snapshot") == 0 || strcmp(arg, "/handoff-report") == 0);
 }
 
@@ -149,13 +152,17 @@ static void display_help(void)
       "       testdisk-ng --auto-snapshot [--log] [--handoff-report <path>] <device>\n" \
       "       testdisk-ng --inspect <file.bin> [--json]\n" \
       "       testdisk-ng --undo <file.bin> [device] [--yes] [--dry-run]\n" \
+      "       testdisk-ng --image <src> <dst.img> [--mapfile <file.map>] [--json] [--progress-json]\n" \
       "       testdisk-ng --version\n" \
       "\n" \
       "--log, /log             : create a testdisk.log file\n" \
       "--debug, /debug         : add debug information\n" \
       "--list, -l, /list       : display current partitions\n" \
       "--doctor                : check permissions, Full Disk Access, and free space\n" \
-      "--json                  : emit machine-readable JSON output with --list, --doctor, --inspect, or --cmd\n" \
+      "--json                  : emit machine-readable JSON output with --list, --doctor, --inspect, --image, or --cmd\n" \
+      "--progress-json         : emit NDJSON progress events to stderr during --image\n" \
+      "--image <src> <dst.img> : read-only bad-sector disk clone with resumable GNU ddrescue mapfile\n" \
+      "--mapfile <path>        : mapfile path for --image (default: <dst.img>.map)\n" \
       "--sector-size <bytes>   : override logical sector size for raw disk images (512, 1024, 2048, 4096)\n" \
       "--snapshot <device>     : capture safety rollback journal before disk modifications\n" \
       "--auto-snapshot         : capture pre-recovery rollback journal and continue session\n" \
@@ -315,6 +322,10 @@ int main( int argc, char **argv )
   unsigned int forced_sector_size=0;
   const char *inspect_file=NULL;
   const char *handoff_report_path=NULL;
+  const char *image_src=NULL;
+  const char *image_dst=NULL;
+  const char *image_mapfile=NULL;
+  int progress_json=0;
 #ifdef HAVE_NCURSES
   SCREEN *json_screen=NULL;
   FILE *json_devnull_out=NULL;
@@ -425,6 +436,31 @@ int main( int argc, char **argv )
         return 1;
       }
       forced_sector_size = (unsigned int)ss_val;
+    }
+    else if(strcmp(argv[i],"--image")==0 || strcmp(argv[i],"-image")==0 || strcmp(argv[i],"/image")==0)
+    {
+      if(i+2>=argc)
+      {
+        fprintf(stderr, "Usage: testdisk-ng --image <source> <dest.img> [--mapfile <file.map>]\n");
+        delete_list_disk(list_disk);
+        return 1;
+      }
+      image_src = argv[++i];
+      image_dst = argv[++i];
+    }
+    else if(strcmp(argv[i],"--mapfile")==0 || strcmp(argv[i],"-mapfile")==0 || strcmp(argv[i],"/mapfile")==0)
+    {
+      if(i+1>=argc)
+      {
+        fprintf(stderr, "Missing path argument for --mapfile\n");
+        delete_list_disk(list_disk);
+        return 1;
+      }
+      image_mapfile = argv[++i];
+    }
+    else if(strcmp(argv[i],"--progress-json")==0 || strcmp(argv[i],"-progress-json")==0 || strcmp(argv[i],"/progress-json")==0)
+    {
+      progress_json = 1;
     }
     else if(strcmp(argv[i],"--inspect")==0 || strcmp(argv[i],"-inspect")==0 || strcmp(argv[i],"/inspect")==0)
     {
@@ -629,6 +665,13 @@ int main( int argc, char **argv )
       }
       list_disk=insert_new_disk(list_disk,disk_car);
     }
+  }
+  if(image_src != NULL)
+  {
+    int rc = testdisk_image_disk(image_src, image_dst, image_mapfile, forced_sector_size,
+                                 td_get_allow_same_device(), json_output, progress_json, verbose);
+    delete_list_disk(list_disk);
+    return rc;
   }
   if(inspect_file != NULL)
   {

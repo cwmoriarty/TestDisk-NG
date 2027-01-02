@@ -1735,6 +1735,7 @@ typedef struct {
   char *rel_path;
   char *duplicate_of;
   char *camera;
+  char *thumb_rel;
   char captured[32];
   char ext[24];
   uint8_t digest[32];
@@ -2046,11 +2047,12 @@ void ph_report_update_dir(ph_report_ctx_t *ctx, const char *recup_dir, unsigned 
     size_t i;
     for(i = 0u; i < ctx->count; i++)
     {
-      char **fields[2];
+      char **fields[3];
       int fi;
       fields[0] = &ctx->entries[i].rel_path;
       fields[1] = &ctx->entries[i].duplicate_of;
-      for(fi = 0; fi < 2; fi++)
+      fields[2] = &ctx->entries[i].thumb_rel;
+      for(fi = 0; fi < 3; fi++)
       {
         char *cur = *fields[fi];
         if(cur == NULL || cur[0] == '\0' || cur[0] == '/')
@@ -2668,8 +2670,10 @@ static int ph_report_load_manifest_from_dir(ph_report_ctx_t *ctx,
     char status_in[24] = "";
     char integrity_in[24] = "";
     char dup_of_in[2048] = "";
+    char thumb_in[256] = "";
     int rel_trunc = 0;
     int dup_trunc = 0;
+    int thumb_trunc = 0;
     uint64_t fsize = 0ULL;
     uint64_t foff = 0ULL;
     uint64_t fsec = 0ULL;
@@ -2708,6 +2712,7 @@ static int ph_report_load_manifest_from_dir(ph_report_ctx_t *ctx,
       else if(strcmp(fk, "status") == 0 && *p == '"')  ok = ph_json_parse_str(&p, status_in, sizeof(status_in), NULL);
       else if(strcmp(fk, "integrity") == 0 && *p == '"') ok = ph_json_parse_str(&p, integrity_in, sizeof(integrity_in), NULL);
       else if(strcmp(fk, "dup_of") == 0 && *p == '"')  ok = ph_json_parse_str(&p, dup_of_in, sizeof(dup_of_in), &dup_trunc);
+      else if(strcmp(fk, "thumb") == 0 && *p == '"')   ok = ph_json_parse_str(&p, thumb_in, sizeof(thumb_in), &thumb_trunc);
       else if(strcmp(fk, "size") == 0 && *p >= '0' && *p <= '9')   ok = ph_json_parse_u64(&p, &fsize);
       else if(strcmp(fk, "offset") == 0 && *p >= '0' && *p <= '9') ok = ph_json_parse_u64(&p, &foff);
       else if(strcmp(fk, "sector") == 0 && *p >= '0' && *p <= '9') ok = ph_json_parse_u64(&p, &fsec);
@@ -2746,6 +2751,8 @@ static int ph_report_load_manifest_from_dir(ph_report_ctx_t *ctx,
       continue;
     if(dup_trunc || (dup_of_in[0] != '\0' && !ph_is_safe_rel_path(dup_of_in, ctx->recup_base)))
       dup_of_in[0] = '\0';
+    if(thumb_trunc || (thumb_in[0] != '\0' && !ph_is_safe_rel_path(thumb_in, ctx->recup_base)))
+      thumb_in[0] = '\0';
 
     /* Verify prior file still exists as a non-symlink regular file with matching size */
     {
@@ -2804,6 +2811,16 @@ static int ph_report_load_manifest_from_dir(ph_report_ctx_t *ctx,
       }
       if(cam_in[0] != '\0')
         ent->camera = strdup(cam_in);
+      if(thumb_in[0] != '\0')
+      {
+        char tchk[2200];
+        if(snprintf(tchk, sizeof(tchk), "%s/%s", prior_dir, thumb_in) < (int)sizeof(tchk) && ph_file_exists(tchk))
+        {
+          char rebased_t[2200];
+          ph_rebase_rel_path(prior_dir, ctx->report_dir, thumb_in, rebased_t, sizeof(rebased_t));
+          ent->thumb_rel = strdup(rebased_t);
+        }
+      }
       if(time_in[0] != '\0')
         snprintf(ent->captured, sizeof(ent->captured), "%s", time_in);
       snprintf(ent->ext, sizeof(ent->ext), "%s", ext_in);
@@ -3074,6 +3091,344 @@ static void ph_organize_move(ph_report_ctx_t *ctx, file_recovery_t *file_recover
   }
 }
 
+static int ph_open_atomic_tmp(const char *dest_path, char *tmp_path, size_t tmp_sz, FILE **out_fp);
+static int ph_commit_atomic_tmp(FILE *fp, const char *tmp_path, const char *dest_path);
+
+#define PH_RAW_THUMB_MIN 128u
+#define PH_RAW_THUMB_MAX (4u * 1024u * 1024u)
+
+typedef struct {
+  uint64_t off;
+  uint32_t len;
+} ph_thumb_cand_t;
+
+static void ph_thumb_consider(ph_thumb_cand_t *best, uint64_t off, uint64_t len, uint64_t fsize)
+{
+  if(len < PH_RAW_THUMB_MIN || len > PH_RAW_THUMB_MAX || off >= fsize || len > fsize - off)
+    return;
+  /* Prefer a crisp medium preview (e.g. 20 KiB - 1 MiB) over tiny 5 KiB thumbs,
+   * otherwise take the largest valid preview <= 4 MiB. */
+  if(best->len == 0 || (uint32_t)len > best->len)
+  {
+    best->off = off;
+    best->len = (uint32_t)len;
+  }
+}
+
+static void ph_tiff_find_thumb_ifd(FILE *fp, uint64_t fsize, uint32_t ifd_off, int le,
+                                   int depth, uint32_t visited[32], unsigned int *nvisited,
+                                   ph_thumb_cand_t *best)
+{
+  unsigned char cnt_buf[2];
+  unsigned char ent[12];
+  uint16_t count, i;
+  uint32_t jpeg_off = 0, jpeg_len = 0;
+  uint32_t strip_off = 0, strip_len = 0;
+  uint32_t comp = 0;
+  uint32_t sub_ifds[8];
+  unsigned int n_sub = 0;
+
+  if(depth > 4 || ifd_off < 8u || (uint64_t)ifd_off + 2ULL > fsize)
+    return;
+  for(i = 0; i < *nvisited; i++)
+    if(visited[i] == ifd_off)
+      return;
+  if(*nvisited < 32u)
+    visited[(*nvisited)++] = ifd_off;
+
+  if(my_fseek(fp, (int64_t)ifd_off, SEEK_SET) != 0 || fread(cnt_buf, 1u, 2u, fp) != 2u)
+    return;
+  count = ph_tiff_u16(cnt_buf, le);
+  if(count > 256u)
+    count = 256u;
+
+  for(i = 0; i < count; i++)
+  {
+    const uint64_t eoff = (uint64_t)ifd_off + 2ULL + (uint64_t)i * 12ULL;
+    uint16_t tag, type;
+    uint32_t cnt, val_off;
+    if(eoff + 12ULL > fsize)
+      break;
+    if(my_fseek(fp, (int64_t)eoff, SEEK_SET) != 0 || fread(ent, 1u, 12u, fp) != 12u)
+      break;
+    tag = ph_tiff_u16(ent, le);
+    type = ph_tiff_u16(ent + 2u, le);
+    cnt = ph_tiff_u32(ent + 4u, le);
+    val_off = ph_tiff_u32(ent + 8u, le);
+
+    if(tag == 0x0201u && cnt == 1u && (type == 4u || type == 3u))
+      jpeg_off = (type == 3u) ? ph_tiff_u16(ent + 8u, le) : val_off;
+    else if(tag == 0x0202u && cnt == 1u && (type == 4u || type == 3u))
+      jpeg_len = (type == 3u) ? ph_tiff_u16(ent + 8u, le) : val_off;
+    else if(tag == 0x0103u && cnt == 1u && (type == 3u || type == 4u))
+      comp = (type == 3u) ? ph_tiff_u16(ent + 8u, le) : val_off;
+    else if(tag == 0x0111u && cnt == 1u && (type == 4u || type == 3u))
+      strip_off = (type == 3u) ? ph_tiff_u16(ent + 8u, le) : val_off;
+    else if(tag == 0x0117u && cnt == 1u && (type == 4u || type == 3u))
+      strip_len = (type == 3u) ? ph_tiff_u16(ent + 8u, le) : val_off;
+    else if(tag == 0x002Eu && type == 7u && cnt >= PH_RAW_THUMB_MIN) /* Panasonic RW2 JpgFromRaw */
+      ph_thumb_consider(best, val_off, cnt, fsize);
+    else if(tag == 0x014Au && (type == 4u || type == 13u) && cnt >= 1u)
+    {
+      if(cnt == 1u)
+      {
+        if(n_sub < 8u) sub_ifds[n_sub++] = val_off;
+      }
+      else
+      {
+        unsigned char sbuf[32];
+        const uint32_t take = (cnt < 8u) ? cnt : 8u;
+        if((uint64_t)val_off + (uint64_t)take * 4ULL <= fsize &&
+           my_fseek(fp, (int64_t)val_off, SEEK_SET) == 0 &&
+           fread(sbuf, 1u, (size_t)take * 4u, fp) == (size_t)take * 4u)
+        {
+          uint32_t k;
+          for(k = 0; k < take && n_sub < 8u; k++)
+            sub_ifds[n_sub++] = ph_tiff_u32(sbuf + (size_t)k * 4u, le);
+        }
+      }
+    }
+  }
+
+  if(jpeg_off > 0 && jpeg_len > 0)
+    ph_thumb_consider(best, jpeg_off, jpeg_len, fsize);
+  if((comp == 6u || comp == 7u) && strip_off > 0 && strip_len > 0)
+    ph_thumb_consider(best, strip_off, strip_len, fsize);
+
+  {
+    unsigned int k;
+    for(k = 0; k < n_sub; k++)
+      ph_tiff_find_thumb_ifd(fp, fsize, sub_ifds[k], le, depth + 1, visited, nvisited, best);
+  }
+
+  /* Walk chained top-level IFDs (IFD1 thumbnail, CR2 IFD1/IFD2, etc.) */
+  if(depth == 0)
+  {
+    unsigned char nb[4];
+    const uint64_t next_ptr = (uint64_t)ifd_off + 2ULL + (uint64_t)count * 12ULL;
+    if(next_ptr + 4ULL <= fsize && my_fseek(fp, (int64_t)next_ptr, SEEK_SET) == 0 &&
+       fread(nb, 1u, 4u, fp) == 4u)
+    {
+      const uint32_t next_ifd = ph_tiff_u32(nb, le);
+      if(next_ifd >= 8u && next_ifd != ifd_off)
+        ph_tiff_find_thumb_ifd(fp, fsize, next_ifd, le, 0, visited, nvisited, best);
+    }
+  }
+}
+
+static void ph_cr3_scan_boxes_for_thumb(FILE *fp, uint64_t start, uint64_t end, int depth, ph_thumb_cand_t *best)
+{
+  static const unsigned char uuid_cmt[16]  = {0x85,0xc0,0xb6,0x87,0x82,0x0f,0x11,0xe0,0x81,0x11,0xf4,0xce,0x46,0x2b,0x6a,0x48};
+  static const unsigned char uuid_prvw[16] = {0xea,0xf4,0x2b,0x5e,0x1c,0x98,0x4b,0x88,0xb9,0xfb,0xb7,0xdc,0x40,0x6e,0x4d,0x16};
+  uint64_t pos = start;
+  unsigned int iter = 0;
+
+  if(depth > 3)
+    return;
+  while(pos + 8ULL <= end && iter++ < 64u)
+  {
+    unsigned char hdr[16];
+    uint64_t bsize;
+    uint64_t bhdr = 8ULL;
+    if(my_fseek(fp, (int64_t)pos, SEEK_SET) != 0 || fread(hdr, 1u, 8u, fp) != 8u)
+      break;
+    bsize = td_read_be32(hdr);
+    if(bsize == 1ULL)
+    {
+      if(pos + 16ULL > end || fread(hdr + 8u, 1u, 8u, fp) != 8u)
+        break;
+      bsize = td_read_be64(hdr + 8u);
+      bhdr = 16ULL;
+    }
+    else if(bsize == 0ULL)
+      bsize = end - pos;
+    if(bsize < bhdr || bsize > end - pos)
+      break;
+
+    if(memcmp(hdr + 4u, "moov", 4u) == 0)
+    {
+      ph_cr3_scan_boxes_for_thumb(fp, pos + bhdr, pos + bsize, depth + 1, best);
+    }
+    else if(memcmp(hdr + 4u, "uuid", 4u) == 0 && bsize >= bhdr + 24ULL)
+    {
+      unsigned char u[16];
+      if(my_fseek(fp, (int64_t)(pos + bhdr), SEEK_SET) == 0 && fread(u, 1u, 16u, fp) == 16u)
+      {
+        if(memcmp(u, uuid_cmt, 16u) == 0 || memcmp(u, uuid_prvw, 16u) == 0)
+          ph_cr3_scan_boxes_for_thumb(fp, pos + bhdr + 16ULL, pos + bsize, depth + 1, best);
+      }
+    }
+    else if(memcmp(hdr + 4u, "PRVW", 4u) == 0 || memcmp(hdr + 4u, "THMB", 4u) == 0)
+    {
+      unsigned char probe[48];
+      const uint64_t plen = bsize - bhdr;
+      const size_t ptake = (plen < sizeof(probe)) ? (size_t)plen : sizeof(probe);
+      if(ptake >= 8u && my_fseek(fp, (int64_t)(pos + bhdr), SEEK_SET) == 0 &&
+         fread(probe, 1u, ptake, fp) == ptake)
+      {
+        size_t j;
+        for(j = 0; j + 3u <= ptake; j++)
+        {
+          if(probe[j] == 0xFFu && probe[j + 1u] == 0xD8u && probe[j + 2u] == 0xFFu)
+          {
+            ph_thumb_consider(best, pos + bhdr + j, plen - j, end);
+            break;
+          }
+        }
+      }
+    }
+    pos += bsize;
+  }
+}
+
+static int ph_extract_raw_thumb(ph_report_ctx_t *ctx, const char *raw_path,
+                                const uint8_t digest[32], char *out_rel, size_t out_rel_sz)
+{
+  FILE *fp;
+  unsigned char hdr[96];
+  size_t hn;
+  uint64_t fsize;
+  ph_thumb_cand_t best;
+  char hex[65];
+  char thumbs_dir[1700];
+  char dst_path[1800];
+  char tmp_path[1900];
+  unsigned char *jbuf = NULL;
+  size_t jlen;
+  FILE *ofp = NULL;
+  struct stat st;
+
+  out_rel[0] = '\0';
+  if(ctx == NULL || raw_path == NULL || raw_path[0] == '\0')
+    return 0;
+
+  ph_sha256_hex(digest, hex);
+  hex[16] = '\0';
+  snprintf(out_rel, out_rel_sz, "thumbs/%s.jpg", hex);
+  snprintf(thumbs_dir, sizeof(thumbs_dir), "%s/thumbs", ctx->report_dir);
+  snprintf(dst_path, sizeof(dst_path), "%s/%s", ctx->report_dir, out_rel);
+
+  /* Reuse already-extracted thumbnail for duplicate RAW content */
+  if(ph_file_exists(dst_path))
+    return 1;
+
+  if(stat(raw_path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < (off_t)PH_RAW_THUMB_MIN)
+  {
+    out_rel[0] = '\0';
+    return 0;
+  }
+  fsize = (uint64_t)st.st_size;
+
+  fp = fopen(raw_path, "rb");
+  if(fp == NULL)
+  {
+    out_rel[0] = '\0';
+    return 0;
+  }
+  hn = fread(hdr, 1u, sizeof(hdr), fp);
+  memset(&best, 0, sizeof(best));
+
+  if(hn >= 92u && memcmp(hdr, "FUJIFILMCCD-RAW ", 16u) == 0)
+  {
+    const uint32_t joff = td_read_be32(hdr + 84u);
+    const uint32_t jsz  = td_read_be32(hdr + 88u);
+    ph_thumb_consider(&best, joff, jsz, fsize);
+  }
+  else if(hn >= 16u && memcmp(hdr + 4u, "ftyp", 4u) == 0 &&
+          (memcmp(hdr + 8u, "crx ", 4u) == 0 || memcmp(hdr + 8u, "cr3 ", 4u) == 0))
+  {
+    ph_cr3_scan_boxes_for_thumb(fp, 0ULL, fsize, 0, &best);
+  }
+  else if(hn >= 16u && ((hdr[0] == 'I' && hdr[1] == 'I') || (hdr[0] == 'M' && hdr[1] == 'M')))
+  {
+    const int le = (hdr[0] == 'I');
+    const uint16_t magic = ph_tiff_u16(hdr + 2u, le);
+    if(magic == 42u || magic == 0x0055u || magic == 0x4F52u || magic == 0x5352u)
+    {
+      uint32_t visited[32];
+      unsigned int nvisited = 0;
+      const uint32_t ifd0 = ph_tiff_u32(hdr + 4u, le);
+      ph_tiff_find_thumb_ifd(fp, fsize, ifd0, le, 0, visited, &nvisited, &best);
+    }
+  }
+
+  if(best.len < PH_RAW_THUMB_MIN || best.len > PH_RAW_THUMB_MAX)
+  {
+    fclose(fp);
+    out_rel[0] = '\0';
+    return 0;
+  }
+
+  jbuf = (unsigned char *)malloc(best.len);
+  if(jbuf == NULL)
+  {
+    fclose(fp);
+    out_rel[0] = '\0';
+    return 0;
+  }
+  if(my_fseek(fp, (int64_t)best.off, SEEK_SET) != 0 || fread(jbuf, 1u, best.len, fp) != best.len)
+  {
+    free(jbuf);
+    fclose(fp);
+    out_rel[0] = '\0';
+    return 0;
+  }
+  fclose(fp);
+
+  /* Validate JPEG SOI (FF D8 FF) and trim trailing padding after EOI (FF D9) */
+  if(jbuf[0] != 0xFFu || jbuf[1] != 0xD8u || jbuf[2] != 0xFFu)
+  {
+    free(jbuf);
+    out_rel[0] = '\0';
+    return 0;
+  }
+  jlen = best.len;
+  {
+    size_t scan_lim = (jlen > 64u) ? (jlen - 64u) : 3u;
+    size_t k;
+    int found_eoi = 0;
+    for(k = jlen; k >= scan_lim + 2u; k--)
+    {
+      if(jbuf[k - 2u] == 0xFFu && jbuf[k - 1u] == 0xD9u)
+      {
+        jlen = k;
+        found_eoi = 1;
+        break;
+      }
+    }
+    if(!found_eoi)
+    {
+      free(jbuf);
+      out_rel[0] = '\0';
+      return 0;
+    }
+  }
+
+  if(ph_mkdir_cached(ctx, thumbs_dir) != 0 ||
+     ph_open_atomic_tmp(dst_path, tmp_path, sizeof(tmp_path), &ofp) != 0)
+  {
+    free(jbuf);
+    out_rel[0] = '\0';
+    return 0;
+  }
+  if(fwrite(jbuf, 1u, jlen, ofp) != jlen)
+  {
+    fclose(ofp);
+    (void)unlink(tmp_path);
+    free(jbuf);
+    out_rel[0] = '\0';
+    return 0;
+  }
+  if(ph_commit_atomic_tmp(ofp, tmp_path, dst_path) != 0)
+  {
+    free(jbuf);
+    out_rel[0] = '\0';
+    return 0;
+  }
+  free(jbuf);
+  return 1;
+}
+
 int ph_report_record_file(ph_report_ctx_t *ctx,
                           file_recovery_t *file_recovery,
                           const struct ph_param *params,
@@ -3186,6 +3541,12 @@ int ph_report_record_file(ph_report_ctx_t *ctx,
   ent = &ctx->entries[ctx->count++];
   memset(ent, 0, sizeof(*ent));
   ent->rel_path = strdup(rel);
+  if(cat_id == PH_CAT_RAW)
+  {
+    char thumb_rel[128];
+    if(ph_extract_raw_thumb(ctx, file_recovery->filename, digest, thumb_rel, sizeof(thumb_rel)))
+      ent->thumb_rel = strdup(thumb_rel);
+  }
   if(is_dup && existing_idx >= 0 && (size_t)existing_idx < ctx->count - 1u &&
      ctx->entries[existing_idx].rel_path != NULL)
     ent->duplicate_of = strdup(ctx->entries[existing_idx].rel_path);
@@ -3603,6 +3964,11 @@ static void ph_write_manifest_body(FILE *fp, const ph_report_ctx_t *ctx,
     }
     if(e->width > 0 && e->height > 0)
       fprintf(fp, ",\"w\":%u,\"h\":%u", e->width, e->height);
+    if(e->thumb_rel != NULL)
+    {
+      fputs(",\"thumb\":", fp);
+      ph_write_json_script_str(fp, e->thumb_rel);
+    }
     fprintf(fp, ",\"sha256\":\"%s\"", hex);
     fprintf(fp, ",\"status\":\"%s\"", e->is_corrupted ? "partial" : "verified");
     {
@@ -3776,7 +4142,8 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         ".prev-btn{padding:3px 8px;min-block-size:24px;font-size:11px;border-radius:4px;margin-left:6px;}\n"
         ".gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px;}\n"
         ".thumb{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--card);display:flex;flex-direction:column;}\n"
-        ".thumb-btn{padding:0;border:none;border-radius:0;background:var(--bg);width:100%;display:block;overflow:hidden;}\n"
+        ".thumb-btn{padding:0;border:none;border-radius:0;background:var(--bg);width:100%;display:block;overflow:hidden;position:relative;}\n"
+        ".thumb-badge{position:absolute;top:6px;left:6px;padding:2px 6px;border-radius:4px;font:600 10px/1.3 var(--mono);background:rgba(14,18,22,.78);color:#fff;}\n"
         ".thumb-btn:hover{border-color:transparent;opacity:.94;}\n"
         ".thumb img{width:100%;height:145px;object-fit:cover;display:block;background:var(--bg);}\n"
         ".thumb-media{height:145px;display:flex;flex-direction:column;align-items:center;justify-content:center;background:var(--bg);font-family:var(--mono);color:var(--accent);font-weight:700;gap:6px;}\n"
@@ -3970,7 +4337,7 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         "const fmtB=b=>b>=1073741824?(b/1073741824).toFixed(2)+' GiB':b>=1048576?(b/1048576).toFixed(2)+' MiB':b>=1024?(b/1024).toFixed(1)+' KiB':b+' B';\n"
         "const esc=s=>String(s).replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\n"
         "const encPath=p=>String(p).split('/').map(encodeURIComponent).join('/');\n"
-        "const canPreview=f=>IMG_EXT.has(f.ext)||VID_EXT.has(f.ext)||AUD_EXT.has(f.ext)||DOC_EXT.has(f.ext);\n"
+        "const canPreview=f=>!!f.thumb||IMG_EXT.has(f.ext)||VID_EXT.has(f.ext)||AUD_EXT.has(f.ext)||DOC_EXT.has(f.ext);\n"
         "const safeLink=(f,cls)=>{const u=esc(encPath(f.path));const extra=ACTIVE_EXT.has(f.ext)?'download':'target=\"_blank\" rel=\"noopener noreferrer\"';return `<a class=\"${cls}\" href=\"${u}\" ${extra}>${esc(f.path)}</a>`;};\n"
         "let cat='ALL',stFilter='ALL',camFilter='ALL',secRange=null,secLast=false,q='',sortKey='sector',sortDir=1,view='table',page=0,dupPage=0;const PAGE=200,DUP_PAGE=50;\n"
         "const themeMeta=document.querySelector('meta[name=\"color-scheme\"]'),themeMq=matchMedia('(prefers-color-scheme:dark)'),themeBtn=document.getElementById('btn-theme');\n"
@@ -4063,7 +4430,7 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         "}\n"
         "function rebuild(){\n"
         "  let list=MANIFEST.files.filter(f=>matchFilters(f,false));\n"
-        "  if(view==='gallery')list=list.filter(f=>IMG_EXT.has(f.ext)||VID_EXT.has(f.ext)||AUD_EXT.has(f.ext));\n"
+        "  if(view==='gallery')list=list.filter(f=>!!f.thumb||IMG_EXT.has(f.ext)||VID_EXT.has(f.ext)||AUD_EXT.has(f.ext));\n"
         "  const isNum=(sortKey==='size'||sortKey==='sector'||sortKey==='w');\n"
         "  list.sort((a,b)=>{const av=sortVal(a,sortKey),bv=sortVal(b,sortKey);return (isNum?(av-bv):COLL.compare(av,bv))*sortDir;});\n"
         "  curList=list;\n"
@@ -4158,7 +4525,7 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         "      const gi=page*PAGE+idx;\n"
         "      const dims=(f.w&&f.h)?(f.w+'x'+f.h):'';\n"
         "      const sub=[fmtB(f.size),dims,f.camera||''].filter(Boolean).join(' · ');\n"
-        "      const inner=IMG_EXT.has(f.ext)?`<img loading=\"lazy\" src=\"${esc(encPath(f.path))}\" alt=\"${esc(f.name)}\">`:`<div class=\"thumb-media\"><span>${esc(f.ext.toUpperCase())}</span><span style=\"font-size:11px;color:var(--muted)\">Preview</span></div>`;\n"
+        "      const inner=(IMG_EXT.has(f.ext)||f.thumb)?`<img loading=\"lazy\" src=\"${esc(encPath(f.thumb||f.path))}\" alt=\"${esc(f.name)}\">${f.thumb&&!IMG_EXT.has(f.ext)?`<span class=\"thumb-badge\">${esc(f.ext.toUpperCase())}</span>`:''}`:`<div class=\"thumb-media\"><span>${esc(f.ext.toUpperCase())}</span><span style=\"font-size:11px;color:var(--muted)\">Preview</span></div>`;\n"
         "      return `<div class=\"thumb\"><button type=\"button\" class=\"thumb-btn\" data-lb=\"${gi}\" aria-label=\"Preview ${esc(f.name)}\">${inner}</button><div class=\"thumb-cap\" title=\"${esc(f.path)}\">${esc(f.name)}</div><div class=\"thumb-sub\" title=\"${esc(sub)}\">${esc(sub)}</div></div>`;\n"
         "    }).join('')+'</div>';\n"
         "    res.querySelectorAll('[data-lb]').forEach(b=>b.onclick=()=>openLb(+b.dataset.lb));\n"
@@ -4189,7 +4556,7 @@ static int ph_write_html_report(const ph_report_ctx_t *ctx,
         "  lbTitle.textContent=f.name;\n"
         "  lbBody.replaceChildren();\n"
         "  const u=encPath(f.path);\n"
-        "  if(IMG_EXT.has(f.ext)){const el=document.createElement('img');el.src=u;el.alt=f.name;lbBody.appendChild(el);}\n"
+        "  if(IMG_EXT.has(f.ext)||f.thumb){const el=document.createElement('img');el.src=encPath(f.thumb||f.path);el.alt=f.name;lbBody.appendChild(el);}\n"
         "  else if(VID_EXT.has(f.ext)){const el=document.createElement('video');el.controls=true;el.autoplay=true;el.src=u;lbBody.appendChild(el);}\n"
         "  else if(AUD_EXT.has(f.ext)){const el=document.createElement('audio');el.controls=true;el.autoplay=true;el.src=u;lbBody.appendChild(el);}\n"
         "  else{const el=document.createElement('iframe');el.src=u;el.sandbox='';el.title='Preview of '+f.name;lbBody.appendChild(el);}\n"
@@ -4409,6 +4776,7 @@ void ph_report_destroy(ph_report_ctx_t *ctx)
     free(ctx->entries[i].rel_path);
     free(ctx->entries[i].duplicate_of);
     free(ctx->entries[i].camera);
+    free(ctx->entries[i].thumb_rel);
   }
   free(ctx->entries);
   free(ctx->ht);

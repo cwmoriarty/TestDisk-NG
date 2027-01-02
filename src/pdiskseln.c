@@ -65,6 +65,7 @@
 #include "chgarchn.h"
 #include "autoset.h"
 #include "guardrails.h"
+#include "pwizard.h"
 
 #if defined(HAVE_NCURSES)
 #define NBR_DISK_MAX 		(LINES-6-8)
@@ -316,19 +317,36 @@ static void draw_media_inspector(WINDOW *win, int top_y, int left_x, int box_h, 
     cur_y++;
   }
 
-  /* SSD / TRIM Advisory (cached per disk so redraws avoid repeated IOKit/sysfs calls) */
+  /* SSD / TRIM & Encryption Advisory (cached per disk so redraws avoid repeated I/O) */
   if(cur_y < max_y - 1)
   {
     static const disk_t *cached_disk = NULL;
     static int cached_trim = 0;
     static int cached_sup = 0;
+    static td_media_diag_t cached_enc;
+    static char cached_unlock[256];
     if(disk != cached_disk)
     {
       cached_disk = disk;
       cached_sup = 0;
       cached_trim = td_disk_trim_likely(disk, &cached_sup);
+      memset(&cached_enc, 0, sizeof(cached_enc));
+      cached_unlock[0] = '\0';
+      td_probe_encryption((disk_t *)disk, NULL, &cached_enc);
+      if(cached_enc.enc_type != TD_ENC_NONE)
+        td_format_unlock_command(cached_enc.enc_type, disk, NULL, cached_unlock, sizeof(cached_unlock));
     }
-    if(cached_trim)
+    if(cached_enc.enc_type != TD_ENC_NONE && cur_y < max_y)
+    {
+      mvwprintw(win, cur_y, left_x + 2, "Encryption:    ");
+      if(has_colors()) wattron(win, COLOR_PAIR(4) | A_BOLD);
+      wprintw(win, "%.*s", val_w, cached_enc.summary ? cached_enc.summary : "Encrypted volume");
+      if(has_colors()) wattroff(win, COLOR_PAIR(4) | A_BOLD);
+      cur_y++;
+      if(cached_unlock[0] != '\0' && cur_y < max_y)
+        mvwprintw(win, cur_y++, left_x + 2, "Unlock:        %.*s", val_w, cached_unlock);
+    }
+    if(cached_trim && cur_y < max_y)
     {
       mvwprintw(win, cur_y, left_x + 2, "TRIM Risk:     ");
       if(has_colors()) wattron(win, COLOR_PAIR(4) | A_BOLD);
@@ -556,9 +574,9 @@ static int photorec_disk_selection_ncurses(struct ph_param *params, struct ph_op
     if(filter_mode)
       tui_draw_footer(stdscr, "Type to filter   [Enter] Accept search   [Esc] Clear filter");
     else if(can_sudo)
-      tui_draw_footer(stdscr, "[Enter] Proceed  [Up/Dn j/k] Select  [/] Search  [s] Sudo  [q] Quit");
+      tui_draw_footer(stdscr, "[Enter] Proceed  [W] Wizard  [Up/Dn] Select  [/] Search  [s] Sudo  [q] Quit");
     else
-      tui_draw_footer(stdscr, "[Enter] Proceed  [Up/Dn j/k] Select  [/] Search  [q] Quit");
+      tui_draw_footer(stdscr, "[Enter] Proceed  [W] Wizard  [Up/Dn] Select  [/] Search  [q] Quit");
 
     wrefresh(stdscr);
 
@@ -703,6 +721,10 @@ do_proceed:
             menu_photorec(params, options, list_search_space);
         }
         break;
+      case 'w':
+      case 'W':
+        photorec_wizard_ncurses(params, options, list_disk, list_search_space);
+        break;
       case 's':
       case 'S':
         if(can_sudo)
@@ -797,6 +819,8 @@ int do_curses_photorec(struct ph_param *params, struct ph_options *options, cons
   }
   /*@ assert params->cmd_run == \null || valid_read_string(params->cmd_run); */
 #if defined(HAVE_NCURSES)
+  if(options->wizard)
+    return photorec_wizard_ncurses(params, options, list_disk, &list_search_space);
   return photorec_disk_selection_ncurses(params, options, list_disk, &list_search_space);
 #else
   return 0;

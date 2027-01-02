@@ -306,19 +306,36 @@ static void draw_media_inspector(WINDOW *win, int top_y, int left_x, int box_h, 
     cur_y++;
   }
 
-  /* SSD / TRIM Advisory (cached per disk so redraws avoid repeated IOKit/sysfs calls) */
+  /* SSD / TRIM & Encryption Advisory (cached per disk so redraws avoid repeated I/O) */
   if(cur_y < max_y - 1)
   {
     static const disk_t *cached_disk = NULL;
     static int cached_trim = 0;
     static int cached_sup = 0;
+    static td_media_diag_t cached_enc;
+    static char cached_unlock[256];
     if(disk != cached_disk)
     {
       cached_disk = disk;
       cached_sup = 0;
       cached_trim = td_disk_trim_likely(disk, &cached_sup);
+      memset(&cached_enc, 0, sizeof(cached_enc));
+      cached_unlock[0] = '\0';
+      td_probe_encryption((disk_t *)disk, NULL, &cached_enc);
+      if(cached_enc.enc_type != TD_ENC_NONE)
+        td_format_unlock_command(cached_enc.enc_type, disk, NULL, cached_unlock, sizeof(cached_unlock));
     }
-    if(cached_trim)
+    if(cached_enc.enc_type != TD_ENC_NONE && cur_y < max_y)
+    {
+      mvwprintw(win, cur_y, left_x + 2, "Encryption:    ");
+      if(has_colors()) wattron(win, COLOR_PAIR(4) | A_BOLD);
+      wprintw(win, "%.*s", val_w, cached_enc.summary ? cached_enc.summary : "Encrypted volume");
+      if(has_colors()) wattroff(win, COLOR_PAIR(4) | A_BOLD);
+      cur_y++;
+      if(cached_unlock[0] != '\0' && cur_y < max_y)
+        mvwprintw(win, cur_y++, left_x + 2, "Unlock:        %.*s", val_w, cached_unlock);
+    }
+    if(cached_trim && cur_y < max_y)
     {
       mvwprintw(win, cur_y, left_x + 2, "TRIM Risk:     ");
       if(has_colors()) wattron(win, COLOR_PAIR(4) | A_BOLD);

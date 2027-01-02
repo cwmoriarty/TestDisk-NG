@@ -503,10 +503,11 @@
     <div class="wrap nav">
       <a class="brand" href="#">
         TestDisk-NG
-        <span class="version-pill">v7.14.0-ng</span>
+        <span class="version-pill">v7.15.0-ng</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="#features">Features</a>
+        <a href="#guides">Guides</a>
         <a href="sample-dossier.html">Live Dossier</a>
         <a href="#install">Install</a>
         <a href="https://github.com/cwmoriarty/TestDisk-NG/releases/latest">Releases</a>
@@ -542,7 +543,7 @@
           <p class="install-note">If Homebrew reports an untrusted tap, run <code>brew trust cwmoriarty/tap</code> once first.</p>
 
           <div class="cta-row">
-            <a class="btn btn-primary" href="https://github.com/cwmoriarty/TestDisk-NG/releases/latest">Download v7.14.0-ng</a>
+            <a class="btn btn-primary" href="https://github.com/cwmoriarty/TestDisk-NG/releases/latest">Download v7.15.0-ng</a>
             <a class="btn btn-secondary" href="sample-dossier.html">Live Sample Dossier</a>
             <a class="btn btn-secondary" href="https://github.com/cwmoriarty/TestDisk-NG">View Source on GitHub</a>
           </div>
@@ -554,7 +555,7 @@
             <span>sudo testdisk-ng</span>
             <span>macOS / Linux</span>
           </div>
-          <pre class="term-body"><span class="t-accent">TestDisk-NG 7.14.0</span>  <span class="t-muted">|  Media Selection  |  root</span>
+          <pre class="term-body"><span class="t-accent">TestDisk-NG 7.15.0</span>  <span class="t-muted">|  Media Selection  |  root</span>
 <span class="t-muted">────────────────────────────────────────────────────</span>
 <span class="t-sel">&gt; [NVMe] /dev/rdisk0    1.0 TB  APPLE SSD AP1024R</span>
   [USB ] /dev/rdisk4    4.0 TB  External Backup
@@ -581,28 +582,57 @@
           </article>
 
           <article class="card">
-            <h3>Linux, BSD, Flash &amp; Pool Drives <span class="tag">legacyfs</span></h3>
-            <p>Read-only browsing and extraction across Bcachefs, F2FS, OpenZFS child datasets, Btrfs subvolumes and snapshots, XFS, ReiserFS, UFS/UFS2, JFS, UDF, SquashFS, EROFS, ISO9660, CramFS, ROMFS, Minix, and SysV.</p>
+            <h3>Linux, Windows &amp; Unix Drives <span class="tag">built-in</span></h3>
+            <p>Zero-dependency read-only browsing across ext2/3/4 (64-bit, extents, deleted entries), NTFS (MFT, INDX, LZNT1, deleted entries), Bcachefs, F2FS, OpenZFS, Btrfs, XFS, ReiserFS, UFS/UFS2, JFS, UDF, SquashFS, EROFS, and ISO9660.</p>
           </article>
 
           <article class="card">
-            <h3>Safety Rollback <span class="tag">--undo</span></h3>
-            <p>Captures critical MBR and GPT sectors before every write in portable <code>TDUNDO02</code> journals. Verify offline with <code>--inspect</code>, preview with <code>--undo --dry-run</code>, or revert in one command.</p>
+            <h3>Bad-Sector Imager &amp; Rollback <span class="tag">--image / --undo</span></h3>
+            <p>Clone failing drives with <code>--image</code> (3-phase Copy/Trim/Scrape + resumable GNU <code>ddrescue</code> mapfiles) and protect partition writes with CRC32-verified <code>TDUNDO02</code> rollback journals.</p>
           </article>
 
           <article class="card">
-            <h3>PhotoRec-NG &amp; fidentify <span class="tag">355+ families</span></h3>
-            <p>Multi-core carving across 420+ extensions (DNG, CR2, CR3, ARW, NEF, HEIC, JXL, ZIP64, PDF 2.0) with <code>--dry-run</code>, <code>--only</code> extension filters, <code>--min-size</code>/<code>--max-size</code>, <code>--list-formats</code>, <code>--mapfile</code>, <code>--dedup</code>, <code>--organize</code>, and <code>fidentify</code>.</p>
+            <h3>PhotoRec-NG, Video Repair &amp; Wizard <span class="tag">355+ families</span></h3>
+            <p>Carve 420+ extensions with <code>--wizard</code>, <code>--dry-run</code>, <code>--only</code>, <code>--dedup</code>, <code>--organize</code>, <code>--open</code>, <code>--progress-json</code>, and reconstruct unfinalized MP4/MOV clips with <code>--repair-video --reference</code>.</p>
           </article>
 
           <article class="card">
-            <h3>Forensic Recovery Dossier <span class="tag">HTML + SHA-256</span></h3>
-            <p>Every run streams inline SHA-256 hashes and writes an offline HTML dossier with EXIF camera &amp; dimensions, clickable disk heatmap, duplicate cleanup script, JSON manifest, and <code>SHA256SUMS.txt</code>. <a href="sample-dossier.html">Open live sample &rarr;</a></p>
+            <h3>Forensic Recovery Dossier <span class="tag">RAW + SHA-256</span></h3>
+            <p>Streams inline SHA-256 hashes, extracts embedded JPEG previews for RAW photos (DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2), and writes an offline HTML dossier, JSON manifest, and <code>SHA256SUMS.txt</code>. <a href="sample-dossier.html">Open live sample &rarr;</a></p>
           </article>
 
           <article class="card">
-            <h3>Hardware, Guardrails &amp; Diagnostics <span class="tag">--doctor</span></h3>
-            <p>Run <code>--doctor</code> to check permissions, Full Disk Access, and JPEG validation. Includes same-drive write blocking, bad-sector isolation, <code>--sector-size</code> overrides, and encrypted or trimmed media diagnosis.</p>
+            <h3>Hardware, Guardrails &amp; Encryption <span class="tag">--doctor</span></h3>
+            <p>Run <code>--doctor</code> to check permissions, Full Disk Access, and JPEG validation. Detects LUKS, BitLocker, and FileVault volumes with read-only unlock commands, same-drive write blocking, and TRIM diagnosis.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="guides">
+      <div class="wrap">
+        <h2>Practical recovery guides</h2>
+        <p class="section-sub">Short, verifiable workflows for common recovery scenarios and local benchmarking.</p>
+
+        <div class="steps">
+          <article class="step-card">
+            <h3><a href="guides/sd-card-raw-recovery.html">SD Card RAW Photos &amp; Video Repair</a></h3>
+            <p style="margin:0;color:var(--muted);font-size:0.92rem;">Carve camera RAWs with embedded dossier thumbnails and repair unfinalized MP4/MOV clips via <code>--repair-video</code>.</p>
+          </article>
+
+          <article class="step-card">
+            <h3><a href="guides/apple-unix-filesystems.html">Apple, Linux &amp; Windows Filesystems</a></h3>
+            <p style="margin:0;color:var(--muted);font-size:0.92rem;">Browse APFS snapshots, HFS+, ext2/3/4, NTFS, Bcachefs, F2FS, ZFS, and Btrfs read-only without mounting.</p>
+          </article>
+
+          <article class="step-card">
+            <h3><a href="guides/failing-drive-imaging.html">Failing Drive Imaging &amp; Encryption</a></h3>
+            <p style="margin:0;color:var(--muted);font-size:0.92rem;">Clone bad-sector disks with <code>testdisk-ng --image</code>, feed mapfiles to <code>photorec-ng</code>, and unlock LUKS/BitLocker/FileVault.</p>
+          </article>
+
+          <article class="step-card">
+            <h3><a href="guides/partition-rollback.html">Safe Partition Repair &amp; Rollback</a></h3>
+            <p style="margin:0;color:var(--muted);font-size:0.92rem;">Capture <code>TDUNDO02</code> snapshots, verify checksums with <code>--inspect</code>, and revert partition writes with <code>--undo</code>.</p>
           </article>
         </div>
       </div>
@@ -611,7 +641,7 @@
     <section id="install">
       <div class="wrap">
         <h2>Install in seconds</h2>
-        <p class="section-sub">Install via Homebrew on macOS or Linux, or download prebuilt archives for macOS 13+ (arm64) and Linux (x86_64, glibc 2.35+).</p>
+        <p class="section-sub">Install via Homebrew on macOS or Linux, or download prebuilt archives for macOS 13+ (arm64) and Linux (x86_64 &amp; arm64).</p>
 
         <div class="steps">
           <div class="step-card">
@@ -623,23 +653,23 @@ brew trust cwmoriarty/tap</pre>
 
           <div class="step-card">
             <h3>2. Or verify a prebuilt archive</h3>
-            <pre>shasum -a 256 -c testdisk-ng-v7.14.0-ng-macos-arm64.tar.gz.sha256
-tar -xzf testdisk-ng-v7.14.0-ng-macos-arm64.tar.gz
+            <pre>shasum -a 256 -c testdisk-ng-v7.15.0-ng-macos-arm64.tar.gz.sha256
+tar -xzf testdisk-ng-v7.15.0-ng-macos-arm64.tar.gz
 xattr -dr com.apple.quarantine ./bin  # macOS only</pre>
           </div>
 
           <div class="step-card">
-            <h3>3. Check setup &amp; estimate recovery</h3>
+            <h3>3. Image, estimate, or run the wizard</h3>
             <pre>sudo testdisk-ng --doctor
-photorec-ng --dry-run --only photos,raw disk.img
-sudo testdisk-ng</pre>
+sudo testdisk-ng --image /dev/rdisk4 ./disk4.img
+photorec-ng --wizard ./disk4.img</pre>
           </div>
 
           <div class="step-card">
-            <h3>4. Carve, inspect &amp; undo anytime</h3>
-            <pre>sudo photorec-ng --only heic,dng,cr2 -o ./recovered --dedup --organize
-testdisk-ng --inspect testdisk_undo_disk4_&lt;timestamp&gt;.bin
-sudo testdisk-ng --undo testdisk_undo_disk4_&lt;timestamp&gt;.bin /dev/rdisk4</pre>
+            <h3>4. Carve, repair video, or benchmark</h3>
+            <pre>photorec-ng --only photos,raw --dedup --organize --open ./disk4.img
+photorec-ng --repair-video bad.mp4 --reference good.mp4 -o fixed.mp4
+./tests/bench_repro.sh 256</pre>
           </div>
         </div>
       </div>

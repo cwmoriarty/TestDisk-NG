@@ -1,0 +1,55 @@
+name: Continuous Fuzzing
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  fuzz:
+    name: libFuzzer (ASan + UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake pkg-config clang \
+                                  libncurses-dev uuid-dev zlib1g-dev libjpeg-dev
+
+      - name: Configure Headers
+        run: |
+          ./autogen.sh
+          ./configure --without-ewf --without-ntfs3g --without-ext2fs --disable-qt CC=clang
+
+      - name: Build and Run Fuzz Targets
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          mkdir -p fuzz_out
+          clang -O1 -g -fsanitize=fuzzer,address,undefined -DHAVE_CONFIG_H -I. -Isrc \
+            tests/fuzz/fuzz_builtin_fs.c \
+            src/ext4_builtin.c src/ntfs_builtin.c src/dir.c src/list_sort.c src/setdate.c src/common.c src/log.c src/misc.c \
+            -o fuzz_out/fuzz_builtin_fs
+          ./fuzz_out/fuzz_builtin_fs -max_total_time=45 -max_len=65536 -artifact_prefix=fuzz_out/
+
+          clang -O1 -g -fsanitize=fuzzer,address,undefined -DHAVE_CONFIG_H -I. -Isrc \
+            tests/fuzz/fuzz_mp4_repair.c src/mp4_repair.c src/common.c src/log.c \
+            -o fuzz_out/fuzz_mp4_repair
+          ./fuzz_out/fuzz_mp4_repair -max_total_time=45 -max_len=65536 -artifact_prefix=fuzz_out/
+
+      - name: Upload Crash Artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-crashes
+          path: fuzz_out/crash-*

@@ -24,11 +24,11 @@ brew install cwmoriarty/tap/testdisk-ng
 > ```
 
 ### Prebuilt Binaries
-Download the archive for **macOS 13+ (`arm64`)** or **Linux (`x86_64`, glibc 2.35+)** from [Releases](https://github.com/cwmoriarty/TestDisk-NG/releases/latest) (Intel Macs and Linux `arm64` are supported via Homebrew or building from source):
+Download the archive for **macOS 13+ (`arm64`)**, **Linux (`x86_64`, glibc 2.35+)**, or **Linux (`arm64`)** from [Releases](https://github.com/cwmoriarty/TestDisk-NG/releases/latest) (Intel Macs are supported via Homebrew or building from source):
 ```bash
-shasum -a 256 -c testdisk-ng-v7.14.0-ng-macos-arm64.tar.gz.sha256
-tar -xzf testdisk-ng-v7.14.0-ng-macos-arm64.tar.gz
-# macOS only: clear Gatekeeper quarantine on unsigned release binaries
+shasum -a 256 -c testdisk-ng-v7.15.0-ng-macos-arm64.tar.gz.sha256
+tar -xzf testdisk-ng-v7.15.0-ng-macos-arm64.tar.gz
+# macOS only: clear Gatekeeper quarantine if unsigned
 xattr -dr com.apple.quarantine ./bin
 sudo ./bin/testdisk-ng
 ```
@@ -45,8 +45,8 @@ sudo ./bin/testdisk-ng
 
 - **Apple Drives & Time Machine (`apple-explorer` v0.4.4):** Browse and copy files from Classic HFS, HFS+/HFSX (including `Backups.backupdb` and Alternate Volume Header recovery), and APFS volumes (with cached OMAP/B-tree lookups, `/Snapshots` and `/Backups` timelines using per-snapshot OMAP trees, preserved POSIX permissions, stream-backed `decmpfs`, and LZFSE decompression).
 - **Linux, BSD, Flash & Pool Drives (`legacyfs` v0.7.1):** Browse and copy files from `Bcachefs`, `F2FS`, `OpenZFS` (with recursive child datasets, Zstd, and RAID-Z2 Q-parity), multi-device `Btrfs` pools (including subvolumes and snapshots), `XFS` (with multi-block directories), `ReiserFS`, `UFS/UFS2`, `JFS`, `UDF`, `SquashFS`, `EROFS`, `ISO9660`, `CramFS`, `ROMFS`, `Minix`, and `SysV` partitions.
-- **Standard Partitions, Fast Carving & Forensic Reports:** Built-in `[P] List Files` for `FAT`, `exFAT` (Allocation Bitmap and `NoFatChain`), Apple, and Unix filesystems on both macOS and Linux (`ext2/3/4` browsing is enabled on Linux releases and optional on macOS with `e2fsprogs`; `NTFS` browsing is available when linked against `ntfs-3g`), multi-core partition Quick Search, plus multi-core `photorec-ng` carving across 355+ file families (420+ extensions including `.dng`, `.cr2`, `.cr3`, `.arw`, `.nef`, `.raf`, `.heic`, `.braw`, `.avif`, `.jxl`, `.ivf`, `.zst`, `.lz4`, ZIP64, and PDF 2.0) with `libjpeg-turbo` JPEG validation, `--dry-run` estimation, `--only` sub-extension filtering, `--min-size`/`--max-size` bounds, `--list-formats`, GNU `ddrescue` `--mapfile` support, and automatic session-resume dossier merging. Every recovery run streams inline SHA-256 hashes and atomically writes an offline HTML recovery dossier (`recovery_report.html` with CSP isolation, EXIF/QuickTime/HEIC/CR3/RAF camera & dimensions, clickable disk heatmap, SHA-256-verified duplicate cleanup script, and sandboxed preview), `recovery_manifest.json`, and `SHA256SUMS.txt` checksums (disable with `--no-report`).
-- **Built-In Safety Guardrails:** Same-physical-device destination blocking (including macOS APFS containers and Linux LVM/Btrfs), upfront destination free-space checks, bad-sector sub-chunk isolation, `--sector-size` override, offline rollback journal verification (`--inspect`) and dry-run (`--undo --dry-run`), SSD/TRIM advisories, and automatic zero-file root-cause diagnosis for LUKS, BitLocker, FileVault/APFS, high-entropy ciphertext, and trimmed/zeroed media.
+- **Standard Partitions, Built-In ext4/NTFS, Video Repair & Forensic Reports:** Built-in read-only `[P] List Files` for `ext2/ext3/ext4` (64-bit, extent trees, deleted entries), `NTFS` (MFT, INDX, LZNT1, deleted entries), `FAT`, `exFAT`, Apple, and Unix filesystems with zero external filesystem library dependencies on macOS and Linux; `testdisk-ng --image` 3-phase read-only bad-sector cloner with resumable GNU `ddrescue` mapfiles; multi-core partition Quick Search; plus `photorec-ng` carving across 355+ file families (420+ extensions) with `--wizard` (guided 4-step TUI), `--repair-video --reference` (H.264/H.265 MP4/MOV `moov` reconstruction), `--dry-run`, `--only`, `--min-size`/`--max-size`, `--mapfile`, `--dedup`, `--organize`, `--open`, and `--progress-json`. Every recovery run streams inline SHA-256 hashes, extracts embedded JPEG previews for RAW photos (`thumbs/*.jpg`), and atomically writes `recovery_report.html`, `recovery_manifest.json`, and `SHA256SUMS.txt`.
+- **Built-In Safety Guardrails & Encryption Detection:** Same-physical-device destination blocking (including macOS APFS containers and Linux LVM/Btrfs), upfront destination free-space checks, bad-sector sub-chunk isolation, `--sector-size` override, offline rollback journal verification (`--inspect`) and dry-run (`--undo --dry-run`), SSD/TRIM advisories, and upfront LUKS/BitLocker/FileVault detection with exact read-only unlock commands in `--list --json` and the TUI Media Inspector.
 
 ## Common Commands
 
@@ -81,6 +81,18 @@ sudo testdisk-ng --snapshot /dev/rdisk2 "Pre-repair backup"
 testdisk-ng --inspect testdisk_undo_disk2_<timestamp>.bin
 sudo testdisk-ng --undo testdisk_undo_disk2_<timestamp>.bin /dev/rdisk2 --dry-run
 sudo testdisk-ng --undo testdisk_undo_disk2_<timestamp>.bin /dev/rdisk2
+
+# Clone a failing drive read-only with a resumable GNU ddrescue mapfile
+sudo testdisk-ng --image /dev/rdisk2 ./disk2.img --mapfile ./disk2.map --progress-json
+
+# Launch the guided 4-step TUI recovery wizard
+photorec-ng --wizard ./disk2.img
+
+# Repair an unfinalized MP4/MOV clip using a working reference clip from the same camera
+photorec-ng --repair-video ./corrupt.mp4 --reference ./good.mp4 -o ./repaired.mp4
+
+# Reproduce local throughput benchmarks on your hardware
+./tests/bench_repro.sh 256
 
 # Copy files non-interactively from a disk image
 testdisk-ng --log --cmd disk.img advanced,list,recursive,filecopy,quit,quit

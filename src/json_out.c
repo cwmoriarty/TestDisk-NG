@@ -164,6 +164,17 @@ static void json_write_partition_array(FILE *out, const disk_t *disk,
     const uint64_t end_sec = (sectors > 0) ? (start_sec + sectors - 1ULL) : start_sec;
     const char *tname = (part->arch != NULL && part->arch->get_partition_typename != NULL)
                         ? part->arch->get_partition_typename(part) : NULL;
+    td_media_diag_t enc_diag;
+    char unlock_cmd[320];
+
+    memset(&enc_diag, 0, sizeof(enc_diag));
+    unlock_cmd[0] = '\0';
+    if(disk != NULL)
+    {
+      td_probe_encryption((disk_t *)disk, part, &enc_diag);
+      if(enc_diag.enc_type != TD_ENC_NONE)
+        td_format_unlock_command(enc_diag.enc_type, disk, part, unlock_cmd, sizeof(unlock_cmd));
+    }
 
     if(part_idx++ > 0)
       fputc(',', out);
@@ -184,6 +195,11 @@ static void json_write_partition_array(FILE *out, const disk_t *disk,
     json_write_escaped_str(out, part->fsname[0] != '\0' ? part->fsname : NULL);
     fprintf(out, ",\n%s    \"info\": ", indent);
     json_write_escaped_str(out, part->info[0] != '\0' ? part->info : NULL);
+    fprintf(out, ",\n%s    \"encrypted\": %s,\n", indent, enc_diag.enc_type != TD_ENC_NONE ? "true" : "false");
+    fprintf(out, "%s    \"encryption_type\": ", indent);
+    json_write_escaped_str(out, td_enc_type_name(enc_diag.enc_type));
+    fprintf(out, ",\n%s    \"unlock_command\": ", indent);
+    json_write_escaped_str(out, unlock_cmd[0] != '\0' ? unlock_cmd : NULL);
     fprintf(out, "\n%s  }", indent);
   }
   if(part_idx > 0)
@@ -262,8 +278,20 @@ int json_print_disk_list(FILE *out, const char *tool_name, list_disk_t *list_dis
     json_write_escaped_str(out, disk->medium_type);
     {
       const int trim_likely = td_disk_trim_likely(disk, NULL);
+      td_media_diag_t d_enc;
+      char d_unlock[320];
+      memset(&d_enc, 0, sizeof(d_enc));
+      d_unlock[0] = '\0';
+      td_probe_encryption(disk, NULL, &d_enc);
+      if(d_enc.enc_type != TD_ENC_NONE)
+        td_format_unlock_command(d_enc.enc_type, disk, NULL, d_unlock, sizeof(d_unlock));
       fprintf(out, ",\n      \"is_ssd\": %s", (disk->is_ssd || trim_likely) ? "true" : "false");
       fprintf(out, ",\n      \"trim_likely\": %s", trim_likely ? "true" : "false");
+      fprintf(out, ",\n      \"encrypted\": %s", d_enc.enc_type != TD_ENC_NONE ? "true" : "false");
+      fputs(",\n      \"encryption_type\": ", out);
+      json_write_escaped_str(out, td_enc_type_name(d_enc.enc_type));
+      fputs(",\n      \"unlock_command\": ", out);
+      json_write_escaped_str(out, d_unlock[0] != '\0' ? d_unlock : NULL);
     }
     fprintf(out, ",\n      \"is_usb_adapter\": %s", disk->is_usb_adapter ? "true" : "false");
     fprintf(out, ",\n      \"disk_size\": %llu", (unsigned long long)disk->disk_size);
@@ -457,16 +485,8 @@ int td_run_doctor(const char *tool_name, int json_output, const char *output_dir
 #else
   const int jpeg_ok = 0;
 #endif
-#if defined(HAVE_LIBEXT2FS)
   const int ext2fs_ok = 1;
-#else
-  const int ext2fs_ok = 0;
-#endif
-#if defined(HAVE_LIBNTFS) || defined(HAVE_LIBNTFS3G)
   const int ntfs_ok = 1;
-#else
-  const int ntfs_ok = 0;
-#endif
 #if defined(HAVE_LIBEWF)
   const int ewf_ok = 1;
 #else

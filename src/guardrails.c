@@ -76,6 +76,68 @@ int td_get_filecopy_refused(void)
   return g_td_filecopy_refused;
 }
 
+const char *td_enc_type_name(td_enc_type_t enc_type)
+{
+  switch(enc_type)
+  {
+    case TD_ENC_LUKS:         return "luks";
+    case TD_ENC_BITLOCKER:    return "bitlocker";
+    case TD_ENC_FILEVAULT:    return "filevault";
+    case TD_ENC_CORESTORAGE:  return "corestorage";
+    case TD_ENC_HIGH_ENTROPY: return "high_entropy";
+    case TD_ENC_NONE:
+    default:                  return NULL;
+  }
+}
+
+void td_format_unlock_command(td_enc_type_t enc_type, const disk_t *disk,
+                              const partition_t *partition, char *out, size_t out_sz)
+{
+  char dev_buf[256];
+  const char *raw = (disk != NULL && disk->device != NULL && disk->device[0] != '\0')
+                    ? disk->device : "<device>";
+  const unsigned int ord = (partition != NULL) ? partition->order : 0u;
+
+  if(out == NULL || out_sz == 0u)
+    return;
+  out[0] = '\0';
+  if(enc_type == TD_ENC_NONE)
+    return;
+
+  if(ord > 0u && strncmp(raw, "/dev/rdisk", 10u) == 0 && strchr(raw + 10u, 's') == NULL)
+    snprintf(dev_buf, sizeof(dev_buf), "/dev/disk%ss%u", raw + 10u, ord);
+  else if(ord > 0u && strncmp(raw, "/dev/disk", 9u) == 0 && strchr(raw + 9u, 's') == NULL)
+    snprintf(dev_buf, sizeof(dev_buf), "%ss%u", raw, ord);
+  else if(ord > 0u && (strncmp(raw, "/dev/nvme", 9u) == 0 || strncmp(raw, "/dev/mmcblk", 11u) == 0 || strncmp(raw, "/dev/loop", 9u) == 0))
+    snprintf(dev_buf, sizeof(dev_buf), "%sp%u", raw, ord);
+  else if(ord > 0u && strncmp(raw, "/dev/", 5u) == 0)
+    snprintf(dev_buf, sizeof(dev_buf), "%s%u", raw, ord);
+  else
+    snprintf(dev_buf, sizeof(dev_buf), "%s", raw);
+
+  switch(enc_type)
+  {
+    case TD_ENC_LUKS:
+      snprintf(out, out_sz, "sudo cryptsetup open --readonly %s rescue_vol", dev_buf);
+      break;
+    case TD_ENC_BITLOCKER:
+      snprintf(out, out_sz, "dislocker -r -V %s -u -- /mnt/bde", dev_buf);
+      break;
+    case TD_ENC_FILEVAULT:
+      snprintf(out, out_sz, "diskutil apfs unlockVolume %s -readonly", dev_buf);
+      break;
+    case TD_ENC_CORESTORAGE:
+      snprintf(out, out_sz, "diskutil cs unlockVolume <UUID>");
+      break;
+    case TD_ENC_HIGH_ENTROPY:
+      snprintf(out, out_sz, "Unlock encrypted volume read-only at OS layer before scanning");
+      break;
+    case TD_ENC_NONE:
+    default:
+      break;
+  }
+}
+
 static void td_fill_enc_messages(td_media_diag_t *out)
 {
   switch(out->enc_type)

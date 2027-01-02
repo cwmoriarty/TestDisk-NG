@@ -70,6 +70,14 @@ double td_compute_entropy_bits(const uint64_t byte_hist[256], uint64_t total_sam
  * and SSD/TRIM status on disk/partition. */
 void td_probe_encryption(disk_t *disk, const partition_t *partition, td_media_diag_t *out);
 
+/* Return short canonical lowercase identifier ("luks", "bitlocker", "filevault",
+ * "corestorage", "high_entropy") or NULL when unencrypted. */
+const char *td_enc_type_name(td_enc_type_t enc_type);
+
+/* Format a concrete read-only unlock command for the given encryption type and disk/partition. */
+void td_format_unlock_command(td_enc_type_t enc_type, const disk_t *disk,
+                              const partition_t *partition, char *out, size_t out_sz);
+
 /* Full zero-file recovery root-cause diagnosis combining scanned block stats,
  * byte-histogram entropy, I/O bad-sector count, encryption signatures, and SSD/TRIM status. */
 void td_diagnose_zero_files(disk_t *disk, const partition_t *partition,

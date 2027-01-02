@@ -30,6 +30,10 @@ jobs:
             name: Linux (x86_64, glibc 2.35+)
             asset_os: linux
             asset_arch: x86_64
+          - os: ubuntu-24.04-arm
+            name: Linux (arm64)
+            asset_os: linux
+            asset_arch: arm64
 
     steps:
       - name: Checkout Repository
@@ -41,9 +45,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y autoconf automake pkg-config \
                                   libncurses-dev libncursesw5-dev uuid-dev zlib1g-dev libjpeg-dev libext2fs-dev \
-                                  e2fsprogs xfsprogs btrfs-progs f2fs-tools udftools \
+                                  e2fsprogs ntfs-3g xfsprogs btrfs-progs f2fs-tools udftools \
                                   squashfs-tools xorriso dosfstools exfatprogs \
-                                  zstd lz4 bzip2 gzip
+                                  zstd lz4 bzip2 gzip ffmpeg
           sudo apt-get install -y erofs-utils || true
 
       - name: Install Dependencies (macOS)
@@ -62,6 +66,8 @@ jobs:
             EXTRA_CONF="--with-jpeg-lib=${JPEG_PREFIX}/lib --with-jpeg-includes=${JPEG_PREFIX}/include"
           elif [ -f /usr/lib/x86_64-linux-gnu/libjpeg.a ]; then
             EXTRA_CONF="--with-jpeg-lib=/usr/lib/x86_64-linux-gnu --with-jpeg-includes=/usr/include"
+          elif [ -f /usr/lib/aarch64-linux-gnu/libjpeg.a ]; then
+            EXTRA_CONF="--with-jpeg-lib=/usr/lib/aarch64-linux-gnu --with-jpeg-includes=/usr/include"
           fi
           ./configure --without-ewf --without-ntfs3g --disable-qt $EXTRA_CONF
           NCPU=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
@@ -126,13 +132,61 @@ jobs:
           brew uninstall testdisk-ng
           brew untap local/verify
 
-      - name: Verify Headless (--without-ncurses) Build (Linux)
+      - name: Verify Headless & Built-in FS Build (Linux)
         if: runner.os == 'Linux'
         run: |
           mkdir -p build-headless
           git archive HEAD | tar -x -C build-headless
-          (cd build-headless && ./autogen.sh && ./configure --without-ncurses --without-ewf --without-ntfs3g --disable-qt && make -j"$(nproc)" && ./src/testdisk-ng --version && ./src/photorec-ng --version && ./src/fidentify --version)
+          (cd build-headless && ./autogen.sh && ./configure --without-ncurses --without-ext2fs --without-ewf --without-ntfs3g --disable-qt && make -j"$(nproc)" && ./src/testdisk-ng --version | grep -q 'ext2fs lib: built-in, ntfs lib: built-in' && ./src/photorec-ng --version && ./src/fidentify --version)
           rm -rf build-headless
+
+      - name: Code Sign & Notarize macOS Binaries
+        if: runner.os == 'macOS'
+        env:
+          APPLE_SIGNING_CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
+          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          if [ -z "$APPLE_SIGNING_CERT_P12" ] || [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+            echo "Notice: APPLE_SIGNING_CERT_P12 / APPLE_SIGNING_IDENTITY not set; skipping Developer ID signing (see docs/RELEASING.md)."
+            exit 0
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          CERT_PATH="$RUNNER_TEMP/devid.p12"
+          NOTARY_KEY_PATH="$RUNNER_TEMP/notary.p8"
+          NOTARY_ZIP="$RUNNER_TEMP/notary-payload.zip"
+          cleanup() {
+            security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+            rm -f "$CERT_PATH" "$NOTARY_KEY_PATH" "$NOTARY_ZIP"
+          }
+          trap cleanup EXIT
+          echo "$APPLE_SIGNING_CERT_P12" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_SIGNING_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          for bin in src/testdisk-ng src/photorec-ng src/fidentify; do
+            codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$bin"
+            codesign --verify --strict --verbose=2 "$bin"
+          done
+          if [ -n "$APPLE_NOTARY_KEY_P8" ] && [ -n "$APPLE_NOTARY_KEY_ID" ] && [ -n "$APPLE_NOTARY_ISSUER_ID" ]; then
+            echo "$APPLE_NOTARY_KEY_P8" | base64 --decode > "$NOTARY_KEY_PATH"
+            ditto -c -k --keepParent src/testdisk-ng "$NOTARY_ZIP"
+            zip -j "$NOTARY_ZIP" src/testdisk-ng src/photorec-ng src/fidentify
+            xcrun notarytool submit "$NOTARY_ZIP" \
+              --key "$NOTARY_KEY_PATH" \
+              --key-id "$APPLE_NOTARY_KEY_ID" \
+              --issuer "$APPLE_NOTARY_ISSUER_ID" \
+              --wait
+          else
+            echo "Notice: Notary API secrets not set; binaries are signed with Developer ID hardened runtime (unnotarized)."
+          fi
 
       - name: Package Release Archive
         run: |
@@ -177,9 +231,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y autoconf automake pkg-config \
                                   libncurses-dev libncursesw5-dev uuid-dev zlib1g-dev libjpeg-dev libext2fs-dev \
-                                  e2fsprogs xfsprogs btrfs-progs f2fs-tools udftools \
+                                  e2fsprogs ntfs-3g xfsprogs btrfs-progs f2fs-tools udftools \
                                   squashfs-tools erofs-utils xorriso dosfstools exfatprogs \
-                                  zstd lz4 bzip2 gzip
+                                  zstd lz4 bzip2 gzip ffmpeg
 
       - name: Configure and Build with ASan & UBSan
         run: |
@@ -209,7 +263,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y autoconf automake pkg-config \
-                                  libncurses-dev libncursesw5-dev uuid-dev zlib1g-dev libjpeg-dev libext2fs-dev
+                                  libncurses-dev libncursesw5-dev uuid-dev zlib1g-dev libjpeg-dev libext2fs-dev \
+                                  ffmpeg
 
       - name: Configure and Build with ThreadSanitizer
         run: |

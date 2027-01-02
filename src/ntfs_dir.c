@@ -83,6 +83,7 @@
 #include "list_sort.h"
 #include "dir.h"
 #include "ntfs_dir.h"
+#include "ntfs_builtin.h"
 #include "ntfs_utl.h"
 #include "ntfs_inc.h"
 #include "log.h"
@@ -565,7 +566,7 @@ dir_partition_t dir_partition_ntfs_init(disk_t *disk_car, const partition_t *par
   }
   return DIR_PART_OK;
 #else
-  return DIR_PART_ENOSYS;
+  return dir_partition_ntfs_builtin_init(disk_car, partition, dir_data, verbose, expert);
 #endif
 }
 
@@ -580,6 +581,6 @@ const char*td_ntfs_version(void)
 #elif defined(HAVE_LIBNTFS3G)
   return "libntfs-3g";
 #else
-  return "none";
+  return "built-in";
 #endif
 }

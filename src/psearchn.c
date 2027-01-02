@@ -1155,6 +1155,27 @@ pstatus_t photorec_aux(struct ph_param *params, const struct ph_options *options
 #ifdef HAVE_NCURSES
           ind_stop=photorec_progressbar(stdscr, params->pass, params, offset, current_time);
 #endif
+#ifndef DISABLED_FOR_FRAMAC
+          if(options->progress_json && params->partition != NULL)
+          {
+            const uint64_t p_off = params->partition->part_offset;
+            const uint64_t p_sz  = params->partition->part_size;
+            const uint64_t b_done = (offset >= p_off) ? (offset - p_off) : 0ULL;
+            const double pct = (p_sz > 0ULL) ? ((double)b_done * 100.0 / (double)p_sz) : 0.0;
+            const long long el = (current_time > params->real_start_time) ? (long long)(current_time - params->real_start_time) : 0LL;
+            const double mb_s = (el > 0) ? ((double)b_done / (1024.0 * 1024.0 * (double)el)) : 0.0;
+            const long long eta = (el > 0 && b_done > 0 && b_done < p_sz)
+                                  ? (long long)(((double)(p_sz - b_done) * (double)el) / (double)b_done) : 0LL;
+            fprintf(stderr,
+                    "{\"event\":\"progress\",\"tool\":\"photorec-ng\",\"phase\":\"search\",\"pass\":%u,"
+                    "\"bytes_done\":%llu,\"bytes_total\":%llu,\"pct\":%.2f,\"mb_s\":%.2f,\"eta_sec\":%lld,"
+                    "\"files\":%u,\"bad_sectors\":%llu}\n",
+                    params->pass, (unsigned long long)b_done, (unsigned long long)p_sz,
+                    pct > 100.0 ? 100.0 : pct, mb_s, eta,
+                    params->file_nbr, (unsigned long long)params->io_bad_sectors);
+            fflush(stderr);
+          }
+#endif
 	  params->offset=offset;
 	  if(need_to_stop!=0 || ind_stop!=PSTATUS_OK)
 	  {
