@@ -130,7 +130,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           mkdir -p build-headless
-          (cd build-headless && ../configure --without-ncurses --without-ewf --without-ntfs3g --disable-qt && make -j"$(nproc)" && ./src/testdisk-ng --version && ./src/photorec-ng --version && ./src/fidentify --version)
+          git archive HEAD | tar -x -C build-headless
+          (cd build-headless && ./autogen.sh && ./configure --without-ncurses --without-ewf --without-ntfs3g --disable-qt && make -j"$(nproc)" && ./src/testdisk-ng --version && ./src/photorec-ng --version && ./src/fidentify --version)
           rm -rf build-headless
 
       - name: Package Release Archive
