@@ -1519,55 +1519,58 @@ j_bde = json.loads(subprocess.check_output([TD, "--list", "--json", bde_img], te
 assert j_bde["disks"][0]["encrypted"] is True and j_bde["disks"][0]["encryption_type"] == "bitlocker", j_bde
 assert "dislocker" in (j_bde["disks"][0]["unlock_command"] or ""), j_bde
 
-# 12e. Built-in ext4_builtin & ntfs_builtin read-only browsers (synthetic spec-accurate images)
+# 12e. Built-in ext4_builtin & ntfs_builtin read-only browsers
+import shutil
 ext4_img = os.path.join(TMP, "builtin_ext4.img")
 ext4_payload = b"TestDisk-NG built-in ext4 extent tree verification payload!\n" * 40
-with open(ext4_img, "wb") as f:
-    bs = 4096
-    img = bytearray(128 * bs)
-    # Superblock at 1024
-    sb = 1024
-    struct.pack_into("<I", img, sb + 0x00, 64)       # s_inodes_count
-    struct.pack_into("<I", img, sb + 0x04, 128)      # s_blocks_count_lo
-    struct.pack_into("<I", img, sb + 0x14, 0)        # s_first_data_block
-    struct.pack_into("<I", img, sb + 0x18, 2)        # s_log_block_size (4096)
-    struct.pack_into("<I", img, sb + 0x20, 128)      # s_blocks_per_group
-    struct.pack_into("<I", img, sb + 0x28, 64)       # s_inodes_per_group
-    struct.pack_into("<H", img, sb + 0x38, 0xEF53)   # s_magic
-    struct.pack_into("<I", img, sb + 0x4C, 1)        # s_rev_level = DYNAMIC
-    struct.pack_into("<H", img, sb + 0x58, 256)      # s_inode_size = 256
-    struct.pack_into("<I", img, sb + 0x60, 0x0042)   # s_feature_incompat = FILETYPE | EXTENTS
-    img[sb + 0x78:sb + 0x80] = b"EXT4TEST"
-    # Block group descriptor table at block 1 (offset 4096)
-    bg = 1 * bs
-    struct.pack_into("<I", img, bg + 0x08, 4)        # bg_inode_table_lo = block 4
-    # Inode table starts at block 4 (offset 16384), 256B per inode
-    # Inode 2 = root dir (offset 16384 + 1*256), points to data block 10 via extent tree
-    ino2 = 4 * bs + 1 * 256
-    struct.pack_into("<H", img, ino2 + 0x00, 0x41ED) # S_IFDIR | 0755
-    struct.pack_into("<I", img, ino2 + 0x04, bs)     # i_size_lo
-    struct.pack_into("<I", img, ino2 + 0x20, 0x80000)# EXT4_EXTENTS_FL
-    # Extent header + 1 extent -> block 10, len 1
-    struct.pack_into("<HHHHIIHHI", img, ino2 + 0x28, 0xF30A, 1, 4, 0, 0, 0, 1, 0, 10)
-    # Inode 12 = regular file hello.txt (offset 16384 + 11*256), points to block 11 via extent tree
-    ino12 = 4 * bs + 11 * 256
-    struct.pack_into("<H", img, ino12 + 0x00, 0x81A4) # S_IFREG | 0644
-    struct.pack_into("<I", img, ino12 + 0x04, len(ext4_payload))
-    struct.pack_into("<I", img, ino12 + 0x20, 0x80000)
-    struct.pack_into("<HHHHIIHHI", img, ino12 + 0x28, 0xF30A, 1, 4, 0, 0, 0, 1, 0, 11)
-    # Root dir block 10: ".", "..", "hello.txt"
-    d = 10 * bs
-    struct.pack_into("<IHBB", img, d, 2, 12, 1, 2); img[d+8:d+9] = b"."
-    struct.pack_into("<IHBB", img, d + 12, 2, 12, 2, 2); img[d+20:d+22] = b".."
-    struct.pack_into("<IHBB", img, d + 24, 12, bs - 24, 9, 1); img[d+32:d+41] = b"hello.txt"
-    # File data block 11
-    img[11 * bs:11 * bs + len(ext4_payload)] = ext4_payload
-    f.write(img)
+mke2fs_bin = shutil.which("mke2fs") or shutil.which("mkfs.ext4")
+if mke2fs_bin:
+    ext4_src = os.path.join(TMP, "ext4_src")
+    os.makedirs(ext4_src, exist_ok=True)
+    open(os.path.join(ext4_src, "hello.txt"), "wb").write(ext4_payload)
+    subprocess.run([mke2fs_bin, "-t", "ext4", "-d", ext4_src, "-F", "-q", ext4_img, "2M"], check=True)
+else:
+    with open(ext4_img, "wb") as f:
+        bs = 4096
+        img = bytearray(128 * bs)
+        sb = 1024
+        struct.pack_into("<I", img, sb + 0x00, 64)       # s_inodes_count
+        struct.pack_into("<I", img, sb + 0x04, 128)      # s_blocks_count_lo
+        struct.pack_into("<I", img, sb + 0x14, 0)        # s_first_data_block
+        struct.pack_into("<I", img, sb + 0x18, 2)        # s_log_block_size (4096)
+        struct.pack_into("<I", img, sb + 0x1C, 2)        # s_log_cluster_size (4096)
+        struct.pack_into("<I", img, sb + 0x20, 128)      # s_blocks_per_group
+        struct.pack_into("<I", img, sb + 0x24, 128)      # s_clusters_per_group
+        struct.pack_into("<I", img, sb + 0x28, 64)       # s_inodes_per_group
+        struct.pack_into("<H", img, sb + 0x38, 0xEF53)   # s_magic
+        struct.pack_into("<I", img, sb + 0x4C, 1)        # s_rev_level = DYNAMIC
+        struct.pack_into("<I", img, sb + 0x54, 11)       # s_first_ino
+        struct.pack_into("<H", img, sb + 0x58, 256)      # s_inode_size = 256
+        struct.pack_into("<I", img, sb + 0x60, 0x0042)   # s_feature_incompat = FILETYPE | EXTENTS
+        img[sb + 0x78:sb + 0x80] = b"EXT4TEST"
+        bg = 1 * bs
+        struct.pack_into("<III", img, bg, 2, 3, 4)       # block_bmp=2, inode_bmp=3, inode_tbl=4
+        ino2 = 4 * bs + 1 * 256
+        struct.pack_into("<H", img, ino2 + 0x00, 0x41ED) # S_IFDIR | 0755
+        struct.pack_into("<I", img, ino2 + 0x04, bs)
+        struct.pack_into("<I", img, ino2 + 0x20, 0x80000)# EXT4_EXTENTS_FL
+        struct.pack_into("<HHHHIIHHI", img, ino2 + 0x28, 0xF30A, 1, 4, 0, 0, 0, 1, 0, 10)
+        ino12 = 4 * bs + 11 * 256
+        struct.pack_into("<H", img, ino12 + 0x00, 0x81A4)# S_IFREG | 0644
+        struct.pack_into("<I", img, ino12 + 0x04, len(ext4_payload))
+        struct.pack_into("<I", img, ino12 + 0x20, 0x80000)
+        struct.pack_into("<HHHHIIHHI", img, ino12 + 0x28, 0xF30A, 1, 4, 0, 0, 0, 1, 0, 11)
+        d = 10 * bs
+        struct.pack_into("<IHBB", img, d, 2, 12, 1, 2); img[d+8:d+9] = b"."
+        struct.pack_into("<IHBB", img, d + 12, 2, 12, 2, 2); img[d+20:d+22] = b".."
+        struct.pack_into("<IHBB", img, d + 24, 12, bs - 24, 9, 1); img[d+32:d+41] = b"hello.txt"
+        img[11 * bs:11 * bs + len(ext4_payload)] = ext4_payload
+        f.write(img)
 
 ext4_out = os.path.join(TMP, "ext4_copy")
 os.makedirs(ext4_out, exist_ok=True)
 subprocess.run(
-    [TD, "/cmd", ext4_img, "partition_none,advanced,list,filecopy,quit,quit"],
+    [TD, "--allow-same-device", "/cmd", ext4_img, "partition_none,advanced,list,filecopy,quit,quit"],
     cwd=ext4_out, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
 )
 assert os.path.isfile(os.path.join(ext4_out, "hello.txt")), f"ext4_builtin failed to copy hello.txt: {os.listdir(ext4_out)}"
@@ -1662,7 +1665,7 @@ with open(ntfs_img, "wb") as f:
 ntfs_out = os.path.join(TMP, "ntfs_copy")
 os.makedirs(ntfs_out, exist_ok=True)
 subprocess.run(
-    [TD, "/cmd", ntfs_img, "partition_none,advanced,list,filecopy,quit,quit"],
+    [TD, "--allow-same-device", "/cmd", ntfs_img, "partition_none,advanced,list,filecopy,quit,quit"],
     cwd=ntfs_out, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
 )
 assert os.path.isfile(os.path.join(ntfs_out, "ntfs_ok.txt")), f"ntfs_builtin failed to copy ntfs_ok.txt: {os.listdir(ntfs_out)}"
