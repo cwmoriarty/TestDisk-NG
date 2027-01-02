@@ -150,6 +150,8 @@ static errcode_t my_open(const char *dev, int flags, io_channel *channel)
 
 static errcode_t my_close(io_channel channel)
 {
+  if(shared_ioch == channel)
+    shared_ioch = NULL;
   free(channel->private_data);
   free(channel->name);
   free(channel);
@@ -394,13 +396,18 @@ dir_partition_t dir_partition_ext2_init(disk_t *disk_car, const partition_t *par
   my_data->partition=partition;
   my_data->disk_car=disk_car;
   ioch=alloc_io_channel(disk_car,my_data);
+  if(ioch==NULL)
+  {
+    free(my_data);
+    free(ls);
+    return DIR_PART_EIO;
+  }
   shared_ioch=ioch;
   /* An alternate superblock may be used if the calling function has set an IO redirection */
   if(ext2fs_open ("/dev/testdisk", 0, 0, 0, &my_struct_manager, &ls->current_fs)!=0)
   {
-    free(ioch);
-    free(my_data);
-    shared_ioch=NULL;
+    if(shared_ioch != NULL)
+      my_close(shared_ioch);
     free(ls);
     return DIR_PART_EIO;
   }
